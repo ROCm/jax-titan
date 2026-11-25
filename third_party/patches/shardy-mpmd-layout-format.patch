@@ -1,0 +1,58 @@
+diff --git a/shardy/integrations/python/jax/mpmd/types.py b/shardy/integrations/python/jax/mpmd/types.py
+index 534114e6..5ffcb8ef 100644
+--- a/shardy/integrations/python/jax/mpmd/types.py
++++ b/shardy/integrations/python/jax/mpmd/types.py
+@@ -20,6 +20,7 @@ import dataclasses
+ 
+ from absl import logging
+ import jax
++from jax.experimental import layout as jax_layout
+ import jaxtyping
+ 
+ from shardy.integrations.python.jax.mpmd import partitioning_options as part_options
+@@ -297,6 +298,7 @@ def mesh_names(
+     pytree: PyTree[
+         jax.Array
+         | jax.ShapeDtypeStruct
++        | jax_layout.Format
+         | jax.sharding.NamedSharding
+         | jax.sharding.Mesh
+     ],
+@@ -322,6 +324,8 @@ def mesh_names(
+       return None
+     if isinstance(x, (jax.Array, jax.ShapeDtypeStruct)):
+       return _get_mesh_name(x.sharding)
++    if isinstance(x, jax_layout.Format):
++      return _get_mesh_name(x.sharding)
+     if isinstance(x, jax.sharding.NamedSharding):
+       return _get_name(x.mesh)
+     if isinstance(x, (jax.sharding.Mesh, jax.sharding.AbstractMesh)):
+diff --git a/shardy/integrations/python/jax/mpmd/types_test.py b/shardy/integrations/python/jax/mpmd/types_test.py
+index 46bf7d4c..54e03df2 100644
+--- a/shardy/integrations/python/jax/mpmd/types_test.py
++++ b/shardy/integrations/python/jax/mpmd/types_test.py
+@@ -19,6 +19,7 @@ from absl.testing import absltest
+ from absl.testing import parameterized
+ import chex
+ import jax
++from jax.experimental import layout as jax_layout
+ import numpy as np
+ 
+ from shardy.integrations.python.jax.mpmd import types
+@@ -164,13 +165,14 @@ class UtilsTest(absltest.TestCase):
+     topology = {'mesh1': m1, 'mesh2': m2}
+ 
+     sharding = jax.sharding.NamedSharding(m1, jax.sharding.PartitionSpec())
++    formatted = jax_layout.Format(jax_layout.Layout((1, 0)), sharding)
+     x = jax.ShapeDtypeStruct((4, 4), np.float32, sharding=sharding)
+     x_no_sharding = jax.ShapeDtypeStruct((4, 4), np.float32, sharding=None)
+ 
+-    pytree = (x, (m2, sharding), None, m1.abstract_mesh, x_no_sharding)
++    pytree = (x, (m2, sharding, formatted), None, m1.abstract_mesh, x_no_sharding)
+ 
+     result = types.mesh_names(pytree=pytree, topology=topology)
+-    self.assertEqual(result, ('mesh1', ('mesh2', 'mesh1'), None, None, None))
++    self.assertEqual(result, ('mesh1', ('mesh2', 'mesh1', 'mesh1'), None, None, None))
+ 
+   def test_mesh_names_raises_error_when_mesh_not_in_topology(self):
+     pytree = jax.sharding.Mesh(jax.devices(), 'x')

@@ -65,6 +65,7 @@ SHARDY_REV=$(sed -n 's/.*SHARDY_COMMIT = "\([0-9a-f]*\)".*/\1/p' "$SRC/xla/third
 [[ -n $SHARDY_REV ]] || { echo "no SHARDY_COMMIT in $SRC/xla/third_party/shardy/workspace.bzl" >&2; exit 1; }
 tree shardy /nonexistent https://github.com/openxla/shardy "$SHARDY_REV"
 if $CREATED; then
-  patch_tree "$SRC/shardy" shardy-mpmd-oss-mlir-import.patch shardy-mpmd-parse-partitioning-options.patch
+  patch_tree "$SRC/shardy" shardy-mpmd-oss-mlir-import.patch \
+    shardy-mpmd-parse-partitioning-options.patch shardy-mpmd-layout-format.patch
 fi
 echo "sources ready in $SRC"

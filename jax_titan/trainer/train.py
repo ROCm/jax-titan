@@ -307,6 +307,26 @@ def _stage_layers(args):
   return tuple(int(n) for n in args.stage_layers.split(",")) if args.stage_layers else None
 
 
+_GLUON_INTRA_WEIGHTS = frozenset(("wq", "wo", "w_gate", "w_up"))
+
+
+def _gluon_intra_formats(args, shapes, shardings):
+  """Column-major matrix weights for `gluon_intra`; all other leaves unchanged."""
+  if "gluon_intra" not in args.ops:
+    return shardings
+  import jax  # pylint: disable=g-import-not-at-top
+  from jax.experimental import layout  # pylint: disable=g-import-not-at-top
+
+  def physical(path, shape, sharding):
+    keys = [k.key for k in path if isinstance(k, jax.tree_util.DictKey)]
+    if not keys or keys[-1] not in _GLUON_INTRA_WEIGHTS:
+      return sharding
+    major_to_minor = tuple(range(shape.ndim - 2)) + (shape.ndim - 1, shape.ndim - 2)
+    return layout.Format(layout.Layout(major_to_minor), sharding)
+
+  return jax.tree_util.tree_map_with_path(physical, shapes, shardings)
+
+
 def _build_mpmd(args, cfg, devices, optimizer) -> Layout:
   """Shardy MPMD pipeline: one mesh per stage, DP, FSDP and TP inside each."""
   import jax  # pylint: disable=g-import-not-at-top
@@ -373,6 +393,10 @@ def _build_mpmd(args, cfg, devices, optimizer) -> Layout:
   ]
   shardings = [
       jax.tree.map(lambda s, m=meshes[i]: NamedSharding(m, s), specs[i])
+      for i in range(num_stages)
+  ]
+  shardings = [
+      (_gluon_intra_formats(args, shapes[i][0], shardings[i][0]), shardings[i][1])
       for i in range(num_stages)
   ]
 
@@ -470,6 +494,10 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
       parallel.tree_specs(
           shapes, llama.logical_axes, mesh.shape, fsdp=args.parallel == "fsdp"
       ),
+  )
+  shardings = (
+      _gluon_intra_formats(args, shapes[0], shardings[0]),
+      shardings[1],
   )
 
   def init():

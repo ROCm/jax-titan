@@ -390,7 +390,7 @@ def _intra_linear_2d_fwd(x, w):
 
 def _intra_linear_2d_bwd(residuals, dy):
   x, w = residuals
-  return _intra_gemm(dy, w, ()), _intra_gemm(x.T, dy.T, ())
+  return dy @ w.T, x.T @ dy
 
 
 _intra_linear_2d.defvjp(_intra_linear_2d_fwd, _intra_linear_2d_bwd)
@@ -401,9 +401,29 @@ def intra_linear(x, w):
   return y.reshape(*x.shape[:-1], w.shape[-1])
 
 
+def _intra_linear_supports(x, w):
+  reason = _linear_supports(x, w)
+  if reason is not None:
+    return reason
+  if w.shape[1] < w.shape[0]:
+    return f"needs a square or expanding weight, not {w.shape}"
+  return None
+
+
 def intra_swiglu(x, w_gate, w_up, w_down):
-  return intra_linear(
-      jax.nn.silu(intra_linear(x, w_gate)) * intra_linear(x, w_up), w_down)
+  hidden = jax.nn.silu(intra_linear(x, w_gate)) * intra_linear(x, w_up)
+  return hidden @ w_down.astype(hidden.dtype)
+
+
+def _intra_swiglu_supports(x, w_gate, w_up, w_down):
+  reason = _linear_supports(x, w_gate, w_up)
+  if reason is not None:
+    return reason
+  if w_down.ndim != 2:
+    return "needs a 2-D down-projection weight"
+  if w_gate.shape != w_up.shape or w_down.shape != (w_gate.shape[1], w_gate.shape[0]):
+    return f"needs matching gate/up and inverse down weights, not {w_gate.shape}, {w_up.shape}, {w_down.shape}"
+  return None
 
 
 # AITER Triton GEMM: c [m, n] = a [m, k] times b [k, n], either operand stored
@@ -552,7 +572,10 @@ def gluon_intra():
         "(triton-lang/triton tag gfx950-tutorial-v3.0 or later)")
   _gluon_intra_gemm()
   return {
-      "linear": Impl(intra_linear, "Gluon intra-wave BF16 GEMM", _linear_supports),
-      "swiglu": Impl(intra_swiglu, "Gluon intra-wave BF16 GEMMs with XLA SiLU-and-mul",
-                     _linear_supports),
+      "linear": Impl(
+          intra_linear, "Gluon intra-wave forward GEMM with XLA backward",
+          _intra_linear_supports),
+      "swiglu": Impl(
+          intra_swiglu, "Gluon intra-wave gate/up GEMMs with XLA down projection",
+          _intra_swiglu_supports),
   }

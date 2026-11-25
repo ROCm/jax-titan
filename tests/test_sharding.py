@@ -3,6 +3,7 @@ import optax
 
 from jax_titan import parallel
 from jax_titan.models import llama
+from jax_titan.trainer import train
 
 P = jax.sharding.PartitionSpec
 
@@ -43,6 +44,24 @@ def test_optimizer_state_follows_parameters():
   adam = state_specs[0]
   assert adam.mu == param_specs and adam.nu == param_specs
   assert adam.count == P()
+
+
+def test_gluon_intra_weights_use_column_major_matrix_slices():
+  shapes = {
+      "layers": {
+          "wq": jax.ShapeDtypeStruct((2, 4, 8), "float32"),
+          "wk": jax.ShapeDtypeStruct((2, 4, 2), "float32"),
+      },
+      "embed": jax.ShapeDtypeStruct((16, 4), "float32"),
+  }
+  sharding = jax.sharding.make_single_device_sharding(jax.devices()[0])
+  shardings = jax.tree.map(lambda _: sharding, shapes)
+  formatted = train._gluon_intra_formats(  # pylint: disable=protected-access
+      type("Args", (), {"ops": "linear=gluon_intra"})(), shapes, shardings)
+
+  assert formatted["layers"]["wq"].layout.major_to_minor == (0, 2, 1)
+  assert formatted["layers"]["wk"] == sharding
+  assert formatted["embed"] == sharding
 
 
 def test_without_axis():
