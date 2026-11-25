@@ -380,8 +380,22 @@ _intra_gemm = partitioned(
 
 
 @jax.custom_vjp
+@jax.custom_batching.custom_vmap
 def _intra_linear_2d(x, w):
   return _intra_gemm(x, w.T, ())
+
+
+@_intra_linear_2d.def_vmap
+def _intra_linear_2d_vmap(axis_size, in_batched, x, w):
+  del axis_size
+  x_batched, w_batched = in_batched
+  if x_batched and w_batched:
+    return jax.lax.map(lambda pair: _intra_linear_2d(*pair), (x, w)), True
+  if x_batched:
+    return jax.lax.map(lambda xi: _intra_linear_2d(xi, w), x), True
+  if w_batched:
+    return jax.lax.map(lambda wi: _intra_linear_2d(x, wi), w), True
+  return _intra_linear_2d(x, w), False
 
 
 def _intra_linear_2d_fwd(x, w):
@@ -402,9 +416,14 @@ def intra_linear(x, w):
 
 
 def _intra_linear_supports(x, w):
-  reason = _linear_supports(x, w)
-  if reason is not None:
-    return reason
+  if x.dtype != jnp.bfloat16:
+    return f"needs bf16 x, not {x.dtype}"
+  if w.ndim != 2:
+    return "needs a 2-D weight"
+  rows = x.size // x.shape[-1]
+  if not (_gemm_fits(rows, w.shape[1], w.shape[0])
+          and _gemm_fits(rows, w.shape[0], w.shape[1])):
+    return f"{rows} rows by weight {w.shape} is not in 256x256 tiles with K a multiple of 128"
   if w.shape[1] < w.shape[0]:
     return f"needs a square or expanding weight, not {w.shape}"
   return None
@@ -416,9 +435,10 @@ def intra_swiglu(x, w_gate, w_up, w_down):
 
 
 def _intra_swiglu_supports(x, w_gate, w_up, w_down):
-  reason = _linear_supports(x, w_gate, w_up)
-  if reason is not None:
-    return reason
+  for w in (w_gate, w_up):
+    reason = _intra_linear_supports(x, w)
+    if reason is not None:
+      return reason
   if w_down.ndim != 2:
     return "needs a 2-D down-projection weight"
   if w_gate.shape != w_up.shape or w_down.shape != (w_gate.shape[1], w_gate.shape[0]):
