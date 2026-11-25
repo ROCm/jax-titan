@@ -94,3 +94,16 @@ def gluon_gemm(kind: str) -> types.ModuleType:
   # The kernel files import their shared helpers as `common`.
   with _modules_while_importing(common=common, torch=_torch_placeholder()):
     return _load(name, gemm / "inter_wave" / kind / "matmul_kernel.py")
+
+
+def gluon_intra_gemm() -> types.ModuleType:
+  """The final intra-wave Gluon BF16 GEMM from the gfx950 tutorial."""
+  name = "jax_titan_gluon_intra_gemm_a16w16"
+  if name in sys.modules:
+    return sys.modules[name]
+  gemm = _root("JAX_TITAN_GLUON_TUTORIALS",
+               _REPO / "third_party/gfx950-gluon-tutorials") / "kernels" / "gemm"
+  common = _load("jax_titan_gluon_intra_gemm_common", gemm / "utils" / "common.py")
+  kernel = gemm / "intra_wave" / "a16w16" / "v9_beyond_hotloop" / "matmul_kernel.py"
+  with _modules_while_importing(common=common, torch=_torch_placeholder()):
+    return _load(name, kernel)

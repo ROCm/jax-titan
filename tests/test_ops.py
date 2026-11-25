@@ -151,7 +151,7 @@ def test_partitioned_contraction_is_summed_or_gathered():
 
 
 def test_triton_providers_fall_back_off_gpu():
-  ops.set_policy("rms_norm=triton,rope=triton,linear=gluon")
+  ops.set_policy("rms_norm=triton,rope=triton,linear=gluon:gluon_intra")
   x = jnp.ones((2, 8, 4, 16))
   ops.rms_norm(x, jnp.ones(16), 1e-6)
   ops.rope(x, jnp.ones((8, 8)), jnp.zeros((8, 8)))
@@ -159,6 +159,8 @@ def test_triton_providers_fall_back_off_gpu():
   for s in ops.selections():
     assert s.provider == "native"
     assert s.skipped[0][0] in ("triton", "gluon") and s.skipped[0][1], s
+    if s.op == "linear":
+      assert [p for p, _ in s.skipped] == ["gluon", "gluon_intra"], s
 
 
 def test_conformance_native_on_cpu():

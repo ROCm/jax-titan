@@ -13,6 +13,7 @@ custom_partitioning op inside a custom_vjp.
 
 import functools
 import importlib
+import inspect
 
 import jax
 import jax.numpy as jnp
@@ -353,6 +354,58 @@ def gluon_swiglu(x, w_gate, w_up, w_down):
   return linear(jax.nn.silu(linear(x, w_gate)) * linear(x, w_up), w_down)
 
 
+# Intra-wave Gluon GEMM: the final gfx950 tutorial kernel, with its MFMA
+# scheduler and AGPR-pinned accumulators.
+
+_INTRA_GEMM = {"BLOCK_M": 256, "BLOCK_N": 256, "BLOCK_K": 64,
+               "NUM_XCDS": 8, "GROUP_SIZE_M": 4}
+_INTRA_GEMM_OPTIONS = {"schedule_hint": "mfma-schedule"}
+
+
+def _intra_gemm_local(a, b_t, params):
+  del params
+  (m, k), n = a.shape, b_t.shape[0]
+  if not _gemm_fits(m, n, k):
+    return jax.lax.dot_general(a, b_t, (((1,), (1,)), ((), ())))
+  grid_mn = (m // 256) * (n // 256)
+  return jt.triton_call(
+      kernel=_gluon_intra_gemm().a16w16, a_ptr=a, b_ptr=b_t, M=m, N=n, K=k,
+      GRID_MN=grid_mn, **_INTRA_GEMM, num_warps=4,
+      backend_options=_INTRA_GEMM_OPTIONS, grid=(grid_mn,),
+      out_type=_out((m, n), a.dtype))
+
+
+_intra_gemm = partitioned(
+    _intra_gemm_local, (("r", "k"), ("c", "k")), (("r", "c"),))
+
+
+@jax.custom_vjp
+def _intra_linear_2d(x, w):
+  return _intra_gemm(x, w.T, ())
+
+
+def _intra_linear_2d_fwd(x, w):
+  return _intra_linear_2d(x, w), (x, w)
+
+
+def _intra_linear_2d_bwd(residuals, dy):
+  x, w = residuals
+  return _intra_gemm(dy, w, ()), _intra_gemm(x.T, dy.T, ())
+
+
+_intra_linear_2d.defvjp(_intra_linear_2d_fwd, _intra_linear_2d_bwd)
+
+
+def intra_linear(x, w):
+  y = _intra_linear_2d(x.reshape(-1, x.shape[-1]), w.astype(x.dtype))
+  return y.reshape(*x.shape[:-1], w.shape[-1])
+
+
+def intra_swiglu(x, w_gate, w_up, w_down):
+  return intra_linear(
+      jax.nn.silu(intra_linear(x, w_gate)) * intra_linear(x, w_up), w_down)
+
+
 # AITER Triton GEMM: c [m, n] = a [m, k] times b [k, n], either operand stored
 # transposed, with AITER's tiles for the shape.
 
@@ -451,6 +504,10 @@ def _gluon_gemm():
   return importlib.import_module("jax_titan.ops.providers._gluon_gemm")
 
 
+def _gluon_intra_gemm():
+  return importlib.import_module("jax_titan.ops.providers._gluon_intra_gemm")
+
+
 def _triton_gemm():
   return importlib.import_module("jax_titan.ops.providers._triton_gemm")
 
@@ -480,5 +537,22 @@ def gluon():
   return {
       "linear": Impl(linear, "Gluon inter-wave BF16 GEMM", _linear_supports),
       "swiglu": Impl(gluon_swiglu, "Gluon inter-wave BF16 GEMMs with XLA SiLU-and-mul",
+                     _linear_supports),
+  }
+
+
+def gluon_intra():
+  _require_rocm()
+  if _arch() != "gfx950":
+    raise RuntimeError(f"the intra-wave Gluon GEMM is written for gfx950, not {_arch()}")
+  from triton.backends.amd.compiler import HIPBackend  # pylint: disable=g-import-not-at-top
+  if "add_mfma_schedule_pass" not in inspect.getsource(HIPBackend.make_llir):
+    raise RuntimeError(
+        "the intra-wave Gluon GEMM needs Triton's gfx950 MFMA scheduler "
+        "(triton-lang/triton tag gfx950-tutorial-v3.0 or later)")
+  _gluon_intra_gemm()
+  return {
+      "linear": Impl(intra_linear, "Gluon intra-wave BF16 GEMM", _linear_supports),
+      "swiglu": Impl(intra_swiglu, "Gluon intra-wave BF16 GEMMs with XLA SiLU-and-mul",
                      _linear_supports),
   }
