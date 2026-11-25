@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Creates the jax, xla and shardy source trees in ${JAX_TITAN_ROOT}/src at the
+# Creates the jax, xla, shardy and Triton source trees in ${JAX_TITAN_ROOT}/src at the
 # tested revisions and applies the patches from third_party/patches, as in
 # docs/getting_started.md section 2. Git only, so it runs on the login node;
 # scripts/build_jax_rocm.sh (or scripts/slurm_job.sh) builds from these trees.
 # A tree that exists is left as it is.
 #
-# jax and xla become detached worktrees of existing checkouts when JAX_REPO and
-# XLA_REPO name them (default: sibling ../jax and ../xla, if they are git
+# jax, xla and Triton become detached worktrees of existing checkouts when their
+# *_REPO variables name them (default: sibling checkouts, if they are git
 # repositories), so no checkout of yours changes; otherwise they are cloned.
 #
-# Environment: JAX_TITAN_ROOT, JAX_REPO, XLA_REPO, JAX_REV, XLA_REV.
+# Environment: JAX_TITAN_ROOT, JAX_REPO, XLA_REPO, TRITON_REPO,
+# JAX_REV, XLA_REV, TRITON_REV.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
@@ -20,8 +21,10 @@ SRC=$JAX_TITAN_ROOT/src
 # Tested revisions (docs/getting_started.md). XLA must be at or after dfca2c9.
 JAX_REV=${JAX_REV:-6b39d495e5}
 XLA_REV=${XLA_REV:-d23c30982a}
+TRITON_REV=${TRITON_REV:-3b0c7f081a3fc8471cae4941d1c579f2348bcbca}
 JAX_REPO=${JAX_REPO:-$WORKSPACE/jax}
 XLA_REPO=${XLA_REPO:-$WORKSPACE/xla}
+TRITON_REPO=${TRITON_REPO:-$WORKSPACE/triton}
 mkdir -p "$SRC" "$JAX_TITAN_ROOT/logs"
 
 # tree NAME LOCAL_REPO URL REV: sets CREATED=true when it made the tree.
@@ -68,4 +71,5 @@ if $CREATED; then
   patch_tree "$SRC/shardy" shardy-mpmd-oss-mlir-import.patch \
     shardy-mpmd-parse-partitioning-options.patch
 fi
+tree triton "$TRITON_REPO" https://github.com/triton-lang/triton "$TRITON_REV"
 echo "sources ready in $SRC"

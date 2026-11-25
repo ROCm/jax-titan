@@ -27,8 +27,9 @@ dependencies = [
 test = ["chex", "pytest"]
 # Figures of training runs (jax_titan.observability.plot).
 plots = ["matplotlib>=3.8"]
-# The `triton` and `gluon` operator providers. JAX-Triton itself comes from the
-# third_party/jax-triton submodule; see docs/getting_started.md.
+# The `triton` and `gluon` operator providers. `gluon_intra` needs the tested
+# Triton source revision, and JAX-Triton comes from its submodule; see
+# docs/getting_started.md.
 triton = ["triton>=3.7"]
 # MaxText models (jax_titan.models.adapters.maxtext). The maxtext package
 # declares no dependencies; these are what its model code imports.
