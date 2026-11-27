@@ -209,6 +209,9 @@ def run(specs: list[dict], backends: list[str], trials: int, iters: int, rounds:
     for trial in range(trials):
       for backend in backends[trial % len(backends):] + backends[:trial % len(backends)]:
         env = dict(os.environ)
+        # A cached executable retains its selected algorithm and can hide a tuning override.
+        env["JAX_ENABLE_COMPILATION_CACHE"] = "false"
+        env.pop("JAX_COMPILATION_CACHE_DIR", None)
         flags = BACKENDS.get(backend, _LEVEL0)
         env["XLA_FLAGS"] = f"{base} {flags}".strip()
         env.pop("HIPBLASLT_TUNING_OVERRIDE_FILE", None)
