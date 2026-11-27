@@ -95,6 +95,33 @@ def test_scoped_and_stage_policies():
   assert [s.provider for s in ops.selections()] == ["fake", "native"]
 
 
+def test_gluon_intra_prepares_transposed_swiglu_compute_weights():
+  one = (
+      jnp.arange(32, dtype=jnp.float32).reshape(4, 8),
+      jnp.arange(32, dtype=jnp.float32).reshape(4, 8),
+      jnp.arange(32, dtype=jnp.float32).reshape(8, 4),
+  )
+  weights = tuple(jnp.stack((w, w)) for w in one)
+  ops.set_policy("swiglu=gluon_intra")
+  fn, regular = ops.prepare_swiglu(*one, jnp.bfloat16)
+  assert fn is ops.swiglu
+  assert [w.shape for w in regular] == [(4, 8), (4, 8), (8, 4)]
+
+  selected = []
+
+  def prepare(*args):
+    fn, prepared = ops.prepare_swiglu(*args, jnp.bfloat16)
+    selected.append(fn)
+    return prepared
+
+  prepared = jax.vmap(prepare)(*weights)
+  assert selected == [ops.swiglu_transposed]
+  assert [w.shape for w in prepared] == [(2, 8, 4), (2, 8, 4), (2, 4, 8)]
+  for original, packed in zip(weights, prepared):
+    np.testing.assert_array_equal(
+        packed, jnp.swapaxes(original, -1, -2).astype(jnp.bfloat16))
+
+
 @pytest.mark.parametrize("shape", [(5, 4), (2, 5, 4)], ids=["shared", "per-sample"])
 def test_native_rope_rotates_pairs(shape):
   rng = np.random.default_rng(0)

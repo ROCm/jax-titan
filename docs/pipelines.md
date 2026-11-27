@@ -298,6 +298,34 @@ Training with the same layouts and batches as above:
   which check finiteness, pass. JAX-AITER exposes no MoE kernels at its pin,
   and `flash_attn_varlen` waits for a packed-sequence data path.
 
+## Compiler-scheduled intra-wave Gluon SwiGLU (2026-11-27, 8x MI355X)
+
+`swiglu=gluon_intra` uses the gfx950 tutorial's 256x256x64 intra-wave BF16
+GEMM for the three forward projections and native XLA for the backward pass.
+The temporary BF16 scan weights are produced transposed during their mandatory
+FP32-to-BF16 conversion; FP32 parameters and checkpoints remain `[in, out]`.
+Under the pipeline's data-rank `vmap`, one shardable batched launch replaces a
+`lax.map` over parameter copies, and the underfilled down projection uses
+two-way Split-K. Outside `vmap` the provider declines SwiGLU, preserving the
+native no-pipeline path.
+
+| Layout | `--ops` | Step p50 | Throughput | Peak HBM |
+|---|---|---:|---:|---:|
+| Llama 3.1 8B, 2 stages | native | 1.625 s | 40.3k tokens/s | 186.7 GiB |
+| Llama 3.1 8B, 2 stages | `swiglu=gluon_intra` | 1.586 s | 41.3k tokens/s | 186.7 GiB |
+
+These are one exploratory A/B pair, not a three-repeat published result. The
+pipeline custom op is 1.025x faster; its loss and gradient norm track native.
+The per-step records are in [results/2026-11-27](results/2026-11-27).
+Batching cut the profiled custom launches from 2,560 to 640 and all compute
+launches from 20,398 to 12,590. rocprofv3 ATT on the batched
+2048x14336x4096 gate projection reports 93.89% hot-loop MFMA efficiency and
+no scratch instructions; the remaining step cost is outside the GEMM hot
+loop. That exact projection is 0.1780 ms against hipBLASLt's 0.1924 ms
+(1.081x). A same-day 10-step FSDP
+check selected native SwiGLU as intended and stayed within 0.2% of the native
+run.
+
 ## Quantized GEMMs compiled by XLA (2026-11-11, 8x MI350X)
 
 `xla_fp8`, `xla_mxfp8` and `xla_mxfp4` quantize `linear` and the three GEMMs

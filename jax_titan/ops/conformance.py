@@ -32,7 +32,7 @@ import numpy as np
 # Relative error allowed per quantized GEMM; ops multiply it by their GEMM count.
 TOLERANCE = {"te_mxfp8": 0.06, "te_fp8": 0.06, "aiter_mxfp4": 0.25,
              "xla_fp8": 0.06, "xla_mxfp8": 0.06, "xla_mxfp4": 0.25}
-GEMMS = {"swiglu": 2}
+GEMMS = {"swiglu": 2, "swiglu_transposed": 2}
 MODES = ("single", "vmap", "sharded", "manual", "mpmd", "bench")
 
 
@@ -79,6 +79,13 @@ def _swiglu_case(name, s, e, f, batch, quick=False):
   return Case("swiglu", name, make, (0,), quick)
 
 
+def _swiglu_transposed_case(name, s, e, f, batch, quick=False):
+  def make(rng, b=batch):
+    return (_normal(rng, (b, s, e)), _normal(rng, (f, e), e ** -0.5),
+            _normal(rng, (f, e), e ** -0.5), _normal(rng, (e, f), f ** -0.5)), {}
+  return Case("swiglu_transposed", name, make, (0,), quick)
+
+
 def _linear_case(name, s, e, n, batch, quick=False):
   def make(rng, b=batch):
     return (_normal(rng, (b, s, e)), _normal(rng, (e, n), e ** -0.5)), {}
@@ -105,6 +112,8 @@ CASES = [
     _norm_case("llama3.1-8b", 2048, 4096, 2),
     _swiglu_case("small", 64, 256, 512, 2, quick=True),
     _swiglu_case("llama3.1-8b", 2048, 4096, 14336, 2),
+    _swiglu_transposed_case("small", 64, 256, 512, 2, quick=True),
+    _swiglu_transposed_case("llama3.1-8b", 2048, 4096, 14336, 2),
     _linear_case("small", 64, 256, 256, 2, quick=True),
     _linear_case("llama3.1-8b-wq", 2048, 4096, 4096, 2),
     _linear_case("llama3.1-8b-wk", 2048, 4096, 1024, 2),
@@ -112,7 +121,7 @@ CASES = [
     _rope_case("llama3.1-8b", 2048, 32, 128, 2),
     _rope_case("per-sample", 64, 4, 64, 2, quick=True, per_sample=True),
 ]
-OPS = ("attention", "rms_norm", "swiglu", "linear", "rope")
+OPS = ("attention", "rms_norm", "swiglu", "swiglu_transposed", "linear", "rope")
 
 
 def _array_positions(args) -> list[int]:

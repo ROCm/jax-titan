@@ -360,6 +360,19 @@ def gluon_swiglu(x, w_gate, w_up, w_down):
 _INTRA_GEMM = {"BLOCK_M": 256, "BLOCK_N": 256, "BLOCK_K": 64,
                "NUM_XCDS": 8, "GROUP_SIZE_M": 4}
 _INTRA_GEMM_OPTIONS = {"schedule_hint": "mfma-schedule"}
+_INTRA_SPLIT_K = 2
+_INTRA_VMAP = "only enabled under jax.vmap, where batched launches amortize its boundaries"
+
+
+def _intra_gemm_config(m: int, n: int, k: int) -> dict[str, int]:
+  """Return the measured tile mapping for an intra-wave GEMM shape."""
+  group_size_m = 1 if (m, n, k) == (16384, 4096, 14336) else 4
+  return {**_INTRA_GEMM, "GROUP_SIZE_M": group_size_m}
+
+
+def _intra_split_k_wins(m: int, n: int, k: int) -> bool:
+  """Whether the measured pipeline down projection benefits from two K slices."""
+  return (m, n, k) == (2048, 4096, 14336)
 
 
 def _intra_gemm_local(a, b_t, params):
@@ -370,13 +383,118 @@ def _intra_gemm_local(a, b_t, params):
   grid_mn = (m // 256) * (n // 256)
   return jt.triton_call(
       kernel=_gluon_intra_gemm().a16w16, a_ptr=a, b_ptr=b_t, M=m, N=n, K=k,
-      GRID_MN=grid_mn, **_INTRA_GEMM, num_warps=4,
+      GRID_MN=grid_mn, **_intra_gemm_config(m, n, k), num_warps=4,
       backend_options=_INTRA_GEMM_OPTIONS, grid=(grid_mn,),
       out_type=_out((m, n), a.dtype))
 
 
 _intra_gemm = partitioned(
     _intra_gemm_local, (("r", "k"), ("c", "k")), (("r", "c"),))
+
+
+def _intra_split_k_local(a, b_t, params):
+  del params
+  (m, k), n = a.shape, b_t.shape[0]
+  grid_mn = (m // 256) * (n // 256)
+  partials = jt.triton_call(
+      kernel=_gluon_intra_gemm().a16w16_split_k,
+      a_ptr=a,
+      b_ptr=b_t,
+      M=m,
+      N=n,
+      K=k,
+      GRID_MN=grid_mn,
+      **_intra_gemm_config(m, n, k),
+      SPLIT_K=_INTRA_SPLIT_K,
+      num_warps=4,
+      backend_options=_INTRA_GEMM_OPTIONS,
+      grid=(grid_mn, _INTRA_SPLIT_K),
+      out_type=_out((_INTRA_SPLIT_K, m, n), a.dtype),
+  )
+  return partials[0] + partials[1]
+
+
+_intra_split_k_gemm = partitioned(
+    _intra_split_k_local, (("r", "k"), ("c", "k")), (("r", "c"),))
+
+
+def _intra_batched_gemm_local(a, b_t, params):
+  del params
+  batch, m, k = a.shape
+  n = b_t.shape[1]
+  grid_mn = (m // 256) * (n // 256)
+  return jt.triton_call(
+      kernel=_gluon_intra_gemm().a16w16_batched,
+      a_ptr=a,
+      b_ptr=b_t,
+      M=m,
+      N=n,
+      K=k,
+      GRID_MN=grid_mn,
+      **_intra_gemm_config(m, n, k),
+      num_warps=4,
+      backend_options=_INTRA_GEMM_OPTIONS,
+      grid=(grid_mn, batch),
+      out_type=_out((batch, m, n), a.dtype),
+  )
+
+
+_intra_batched_gemm = partitioned(
+    _intra_batched_gemm_local,
+    (("b", "r", "k"), ("b", "c", "k")),
+    (("b", "r", "c"),),
+)
+
+
+def _intra_batched_split_k_local(a, b_t, params):
+  del params
+  batch, m, k = a.shape
+  n = b_t.shape[1]
+  grid_mn = (m // 256) * (n // 256)
+  partials = jt.triton_call(
+      kernel=_gluon_intra_gemm().a16w16_batched_split_k,
+      a_ptr=a,
+      b_ptr=b_t,
+      M=m,
+      N=n,
+      K=k,
+      GRID_MN=grid_mn,
+      **_intra_gemm_config(m, n, k),
+      SPLIT_K=_INTRA_SPLIT_K,
+      num_warps=4,
+      backend_options=_INTRA_GEMM_OPTIONS,
+      grid=(grid_mn, _INTRA_SPLIT_K, batch),
+      out_type=_out((batch, _INTRA_SPLIT_K, m, n), a.dtype),
+  )
+  return partials[:, 0] + partials[:, 1]
+
+
+_intra_batched_split_k_gemm = partitioned(
+    _intra_batched_split_k_local,
+    (("b", "r", "k"), ("b", "c", "k")),
+    (("b", "r", "c"),),
+)
+
+
+def _intra_batched_independent_weights(x, w_t):
+  _, m, k = x.shape
+  n = w_t.shape[1]
+  if _intra_split_k_wins(m, n, k):
+    return _intra_batched_split_k_gemm(x, w_t, ())
+  return _intra_batched_gemm(x, w_t, ())
+
+
+def _intra_batched_transposed_weight(x, w_t):
+  flat = x.reshape(-1, x.shape[-1])
+  if _intra_split_k_wins(flat.shape[0], w_t.shape[0], w_t.shape[1]):
+    y = _intra_split_k_gemm(flat, w_t, ())
+  else:
+    y = _intra_gemm(flat, w_t, ())
+  return y.reshape(*x.shape[:-1], w_t.shape[0])
+
+
+def _intra_batched_shared_weight(x, w):
+  return _intra_batched_transposed_weight(x, w.T)
 
 
 @jax.custom_vjp
@@ -392,7 +510,7 @@ def _intra_linear_2d_vmap(axis_size, in_batched, x, w):
   if x_batched and w_batched:
     return jax.lax.map(lambda pair: _intra_linear_2d(*pair), (x, w)), True
   if x_batched:
-    return jax.lax.map(lambda xi: _intra_linear_2d(xi, w), x), True
+    return _intra_batched_shared_weight(x, w), True
   if w_batched:
     return jax.lax.map(lambda wi: _intra_linear_2d(x, wi), w), True
   return _intra_linear_2d(x, w), False
@@ -410,9 +528,48 @@ def _intra_linear_2d_bwd(residuals, dy):
 _intra_linear_2d.defvjp(_intra_linear_2d_fwd, _intra_linear_2d_bwd)
 
 
+@jax.custom_vjp
+@jax.custom_batching.custom_vmap
+def _intra_linear_transposed_2d(x, w_t):
+  return _intra_gemm(x, w_t, ())
+
+
+@_intra_linear_transposed_2d.def_vmap
+def _intra_linear_transposed_2d_vmap(axis_size, in_batched, x, w_t):
+  del axis_size
+  x_batched, w_batched = in_batched
+  if x_batched and w_batched:
+    return _intra_batched_independent_weights(x, w_t), True
+  if x_batched:
+    return _intra_batched_transposed_weight(x, w_t), True
+  if w_batched:
+    return jax.lax.map(
+        lambda wi: _intra_linear_transposed_2d(x, wi), w_t), True
+  return _intra_linear_transposed_2d(x, w_t), False
+
+
+def _intra_linear_transposed_2d_fwd(x, w_t):
+  return _intra_linear_transposed_2d(x, w_t), (x, w_t)
+
+
+def _intra_linear_transposed_2d_bwd(residuals, dy):
+  x, w_t = residuals
+  return dy @ w_t, dy.T @ x
+
+
+_intra_linear_transposed_2d.defvjp(
+    _intra_linear_transposed_2d_fwd, _intra_linear_transposed_2d_bwd)
+
+
 def intra_linear(x, w):
   y = _intra_linear_2d(x.reshape(-1, x.shape[-1]), w.astype(x.dtype))
   return y.reshape(*x.shape[:-1], w.shape[-1])
+
+
+def _intra_linear_transposed(x, w_t):
+  y = _intra_linear_transposed_2d(
+      x.reshape(-1, x.shape[-1]), w_t.astype(x.dtype))
+  return y.reshape(*x.shape[:-1], w_t.shape[0])
 
 
 def _intra_linear_supports(x, w):
@@ -429,12 +586,55 @@ def _intra_linear_supports(x, w):
   return None
 
 
+@jax.custom_vjp
+@jax.custom_batching.custom_vmap
+def _intra_down_2d(x, w):
+  return x @ w
+
+
+@_intra_down_2d.def_vmap
+def _intra_down_2d_vmap(axis_size, in_batched, x, w):
+  del axis_size
+  x_batched, w_batched = in_batched
+  if x_batched and w_batched:
+    return jax.lax.map(lambda pair: _intra_down_2d(*pair), (x, w)), True
+  if x_batched:
+    return _intra_batched_shared_weight(x, w), True
+  if w_batched:
+    return jax.lax.map(lambda wi: _intra_down_2d(x, wi), w), True
+  return _intra_down_2d(x, w), False
+
+
+def _intra_down_2d_fwd(x, w):
+  return _intra_down_2d(x, w), (x, w)
+
+
+def _intra_down_2d_bwd(residuals, dy):
+  x, w = residuals
+  return dy @ w.T, x.T @ dy
+
+
+_intra_down_2d.defvjp(_intra_down_2d_fwd, _intra_down_2d_bwd)
+
+
 def intra_swiglu(x, w_gate, w_up, w_down):
   hidden = jax.nn.silu(intra_linear(x, w_gate)) * intra_linear(x, w_up)
-  return hidden @ w_down.astype(hidden.dtype)
+  y = _intra_down_2d(
+      hidden.reshape(-1, hidden.shape[-1]), w_down.astype(hidden.dtype))
+  return y.reshape(*hidden.shape[:-1], w_down.shape[-1])
+
+
+def intra_swiglu_transposed(x, w_gate_t, w_up_t, w_down_t):
+  hidden = (
+      jax.nn.silu(_intra_linear_transposed(x, w_gate_t))
+      * _intra_linear_transposed(x, w_up_t)
+  )
+  return _intra_linear_transposed(hidden, w_down_t)
 
 
 def _intra_swiglu_supports(x, w_gate, w_up, w_down):
+  if not registry.under_vmap(x, w_gate, w_up, w_down):
+    return _INTRA_VMAP
   for w in (w_gate, w_up):
     reason = _intra_linear_supports(x, w)
     if reason is not None:
@@ -443,6 +643,30 @@ def _intra_swiglu_supports(x, w_gate, w_up, w_down):
     return "needs a 2-D down-projection weight"
   if w_gate.shape != w_up.shape or w_down.shape != (w_gate.shape[1], w_gate.shape[0]):
     return f"needs matching gate/up and inverse down weights, not {w_gate.shape}, {w_up.shape}, {w_down.shape}"
+  return None
+
+
+def _intra_swiglu_transposed_supports(x, w_gate_t, w_up_t, w_down_t):
+  if not registry.under_vmap(x, w_gate_t, w_up_t, w_down_t):
+    return _INTRA_VMAP
+  if x.dtype != jnp.bfloat16:
+    return f"needs bf16 x, not {x.dtype}"
+  if w_gate_t.ndim != 2 or w_up_t.shape != w_gate_t.shape:
+    return (
+        "needs matching 2-D transposed gate/up weights, not "
+        f"{w_gate_t.shape} and {w_up_t.shape}")
+  features, embed = w_gate_t.shape
+  if x.shape[-1] != embed or w_down_t.shape != (embed, features):
+    return (
+        "needs transposed [hidden, embed] gate/up and [embed, hidden] down "
+        f"weights for x {x.shape}, not {w_gate_t.shape}, {w_up_t.shape}, "
+        f"{w_down_t.shape}")
+  rows = x.size // embed
+  if not (_gemm_fits(rows, features, embed)
+          and _gemm_fits(rows, embed, features)):
+    return (
+        f"{rows} rows and transposed weights {w_gate_t.shape}, "
+        f"{w_down_t.shape} are not in 256x256 tiles with K a multiple of 128")
   return None
 
 
@@ -596,6 +820,10 @@ def gluon_intra():
           intra_linear, "Gluon intra-wave forward GEMM with XLA backward",
           _intra_linear_supports),
       "swiglu": Impl(
-          intra_swiglu, "Gluon intra-wave gate/up GEMMs with XLA down projection",
+          intra_swiglu, "Gluon intra-wave forward GEMMs with XLA backward",
           _intra_swiglu_supports),
+      "swiglu_transposed": Impl(
+          intra_swiglu_transposed,
+          "Gluon intra-wave pretransposed forward GEMMs with XLA backward",
+          _intra_swiglu_transposed_supports),
   }

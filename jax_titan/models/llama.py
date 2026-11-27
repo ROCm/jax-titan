@@ -192,7 +192,9 @@ def _rope_tables(cfg: LlamaConfig, seq: int) -> tuple[jax.Array, jax.Array]:
   return jnp.cos(angles), jnp.sin(angles)
 
 
-def _decoder_layer(cfg: LlamaConfig, h: jax.Array, p: dict) -> jax.Array:
+def _decoder_layer(
+    cfg: LlamaConfig, h: jax.Array, p: dict, swiglu_fn=ops.swiglu
+) -> jax.Array:
   b, s, _ = h.shape
   x = ops.rms_norm(h, p["attn_norm"], cfg.norm_eps)
   q = ops.linear(x, p["wq"]).reshape(b, s, cfg.num_query_heads, cfg.head_dim)
@@ -203,20 +205,29 @@ def _decoder_layer(cfg: LlamaConfig, h: jax.Array, p: dict) -> jax.Array:
   attn = ops.attention(q, k, v).reshape(b, s, cfg.num_query_heads * cfg.head_dim)
   h = h + ops.linear(attn, p["wo"])
   x = ops.rms_norm(h, p["mlp_norm"], cfg.norm_eps)
-  return h + ops.swiglu(x, p["w_gate"], p["w_up"], p["w_down"])
+  return h + swiglu_fn(x, p["w_gate"], p["w_up"], p["w_down"])
 
 
 def _run_layers(
     cfg: LlamaConfig, layers: dict, h: jax.Array, remat: bool, compute_dtype
 ):
+  swiglu_fn, swiglu_weights = ops.prepare_swiglu(
+      layers["w_gate"], layers["w_up"], layers["w_down"], compute_dtype)
+
   def body(carry, p):
-    return _decoder_layer(cfg, carry, p), None
+    return _decoder_layer(cfg, carry, p, swiglu_fn), None
 
   if remat:
     body = jax.checkpoint(body, policy=jax.checkpoint_policies.nothing_saveable)
   # Casting inside the rematerialized body instead costs a second cast in
   # the backward pass: on MI355X, 2-3% slower and 5-10 GiB more per GPU.
-  layers = jax.tree.map(lambda w: w.astype(compute_dtype), layers)
+  swiglu_names = ("w_gate", "w_up", "w_down")
+  layers = {
+      name: weight.astype(compute_dtype)
+      for name, weight in layers.items()
+      if name not in swiglu_names
+  }
+  layers.update(dict(zip(swiglu_names, swiglu_weights, strict=True)))
   h, _ = jax.lax.scan(body, h, layers)
   return h
 

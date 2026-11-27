@@ -26,6 +26,13 @@ def swiglu(
   return (jax.nn.silu(x @ w_gate) * (x @ w_up)) @ w_down
 
 
+def swiglu_transposed(
+    x: jax.Array, w_gate_t: jax.Array, w_up_t: jax.Array, w_down_t: jax.Array
+) -> jax.Array:
+  """SwiGLU whose three weights are stored [out, in]."""
+  return (jax.nn.silu(x @ w_gate_t.T) * (x @ w_up_t.T)) @ w_down_t.T
+
+
 def linear(x: jax.Array, w: jax.Array) -> jax.Array:
   """x [..., in] times w [in, out]."""
   return x @ w
