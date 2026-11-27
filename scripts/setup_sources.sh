@@ -72,4 +72,7 @@ if $CREATED; then
     shardy-mpmd-parse-partitioning-options.patch
 fi
 tree triton "$TRITON_REPO" https://github.com/triton-lang/triton "$TRITON_REV"
+if $CREATED; then
+  patch_tree "$SRC/triton" triton-mfma-schedule-transposed-lds.patch
+fi
 echo "sources ready in $SRC"
