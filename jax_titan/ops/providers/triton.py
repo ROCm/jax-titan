@@ -379,6 +379,23 @@ _intra_gemm = partitioned(
     _intra_gemm_local, (("r", "k"), ("c", "k")), (("r", "c"),))
 
 
+def _intra_gemm_kn_local(a, b, params):
+  del params
+  (m, k), n = a.shape, b.shape[1]
+  if not _gemm_fits(m, n, k):
+    return a @ b
+  grid_mn = (m // 256) * (n // 256)
+  return jt.triton_call(
+      kernel=_gluon_intra_gemm().a16w16_kn, a_ptr=a, b_ptr=b, M=m, N=n, K=k,
+      GRID_MN=grid_mn, **_INTRA_GEMM, num_warps=4,
+      backend_options=_INTRA_GEMM_OPTIONS, grid=(grid_mn,),
+      out_type=_out((m, n), a.dtype))
+
+
+_intra_gemm_kn = partitioned(
+    _intra_gemm_kn_local, (("r", "k"), ("k", "c")), (("r", "c"),))
+
+
 @jax.custom_vjp
 @jax.custom_batching.custom_vmap
 def _intra_linear_2d(x, w):
