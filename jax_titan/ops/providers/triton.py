@@ -360,6 +360,7 @@ def gluon_swiglu(x, w_gate, w_up, w_down):
 _INTRA_GEMM = {"BLOCK_M": 256, "BLOCK_N": 256, "BLOCK_K": 64,
                "NUM_XCDS": 8, "GROUP_SIZE_M": 4}
 _INTRA_GEMM_OPTIONS = {"schedule_hint": "mfma-schedule"}
+_INTRA_SPLIT_K = 2
 
 
 def _intra_gemm_local(a, b_t, params):
@@ -394,6 +395,48 @@ def _intra_gemm_kn_local(a, b, params):
 
 _intra_gemm_kn = partitioned(
     _intra_gemm_kn_local, (("r", "k"), ("k", "c")), (("r", "c"),))
+
+
+def _intra_gemm_kn_split_local(a, b, params):
+  del params
+  (m, k), n = a.shape, b.shape[1]
+  grid_mn = (m // 256) * (n // 256)
+  partials = jt.triton_call(
+      kernel=_gluon_intra_gemm().a16w16_kn_split_k,
+      a_ptr=a, b_ptr=b, M=m, N=n, K=k, GRID_MN=grid_mn,
+      **_INTRA_GEMM, SPLIT_K=_INTRA_SPLIT_K, num_warps=4,
+      backend_options=_INTRA_GEMM_OPTIONS, grid=(grid_mn, _INTRA_SPLIT_K),
+      out_type=_out((_INTRA_SPLIT_K, m, n), a.dtype))
+  return partials[0] + partials[1]
+
+
+_intra_gemm_kn_split = partitioned(
+    _intra_gemm_kn_split_local,
+    (("r", "k"), ("k", "c")),
+    (("r", "c"),),
+)
+
+
+def _intra_gemm_kn_batched_split_local(a, b, params):
+  del params
+  batch, m, k = a.shape
+  n = b.shape[2]
+  grid_mn = (m // 256) * (n // 256)
+  partials = jt.triton_call(
+      kernel=_gluon_intra_gemm().a16w16_kn_batched_split_k,
+      a_ptr=a, b_ptr=b, M=m, N=n, K=k, GRID_MN=grid_mn,
+      **_INTRA_GEMM, SPLIT_K=_INTRA_SPLIT_K, num_warps=4,
+      backend_options=_INTRA_GEMM_OPTIONS,
+      grid=(grid_mn, _INTRA_SPLIT_K, batch),
+      out_type=_out((batch, _INTRA_SPLIT_K, m, n), a.dtype))
+  return partials[:, 0] + partials[:, 1]
+
+
+_intra_gemm_kn_batched_split = partitioned(
+    _intra_gemm_kn_batched_split_local,
+    (("b", "r", "k"), ("b", "k", "c")),
+    (("b", "r", "c"),),
+)
 
 
 @jax.custom_vjp
@@ -446,20 +489,61 @@ def _intra_linear_supports(x, w):
   return None
 
 
+@jax.custom_vjp
+@jax.custom_batching.custom_vmap
+def _intra_down_kn_2d(x, w):
+  return _intra_gemm_kn_split(x, w, ())
+
+
+@_intra_down_kn_2d.def_vmap
+def _intra_down_kn_2d_vmap(axis_size, in_batched, x, w):
+  del axis_size
+  x_batched, w_batched = in_batched
+  if x_batched and w_batched:
+    return _intra_gemm_kn_batched_split(x, w, ()), True
+  if x_batched:
+    return jax.lax.map(lambda xi: _intra_down_kn_2d(xi, w), x), True
+  if w_batched:
+    return jax.lax.map(lambda wi: _intra_down_kn_2d(x, wi), w), True
+  return _intra_down_kn_2d(x, w), False
+
+
+def _intra_down_kn_2d_fwd(x, w):
+  return _intra_down_kn_2d(x, w), (x, w)
+
+
+def _intra_down_kn_2d_bwd(residuals, dy):
+  x, w = residuals
+  return dy @ w.T, x.T @ dy
+
+
+_intra_down_kn_2d.defvjp(_intra_down_kn_2d_fwd, _intra_down_kn_2d_bwd)
+
+
 def intra_swiglu(x, w_gate, w_up, w_down):
-  hidden = jax.nn.silu(intra_linear(x, w_gate)) * intra_linear(x, w_up)
-  return hidden @ w_down.astype(hidden.dtype)
+  hidden = (
+      jax.nn.silu(x @ w_gate.astype(x.dtype))
+      * (x @ w_up.astype(x.dtype))
+  )
+  y = _intra_down_kn_2d(
+      hidden.reshape(-1, hidden.shape[-1]), w_down.astype(hidden.dtype))
+  return y.reshape(*hidden.shape[:-1], w_down.shape[-1])
 
 
 def _intra_swiglu_supports(x, w_gate, w_up, w_down):
-  for w in (w_gate, w_up):
-    reason = _intra_linear_supports(x, w)
-    if reason is not None:
-      return reason
+  if x.dtype != jnp.bfloat16:
+    return f"needs bf16 x, not {x.dtype}"
+  if w_gate.ndim != 2 or w_gate.shape != w_up.shape:
+    return f"needs matching 2-D gate/up weights, not {w_gate.shape} and {w_up.shape}"
   if w_down.ndim != 2:
     return "needs a 2-D down-projection weight"
   if w_gate.shape != w_up.shape or w_down.shape != (w_gate.shape[1], w_gate.shape[0]):
     return f"needs matching gate/up and inverse down weights, not {w_gate.shape}, {w_up.shape}, {w_down.shape}"
+  rows = x.size // x.shape[-1]
+  if (rows, w_down.shape[1], w_down.shape[0]) != (2048, 4096, 14336):
+    return (
+        "needs the measured pipeline down projection with 2048 local rows "
+        f"and weight [14336,4096], not {rows} rows and {w_down.shape}")
   return None
 
 
@@ -613,6 +697,6 @@ def gluon_intra():
           intra_linear, "Gluon intra-wave forward GEMM with XLA backward",
           _intra_linear_supports),
       "swiglu": Impl(
-          intra_swiglu, "Gluon intra-wave gate/up GEMMs with XLA down projection",
+          intra_swiglu, "Gluon native-layout Split-K down GEMM with XLA gate/up and backward",
           _intra_swiglu_supports),
   }

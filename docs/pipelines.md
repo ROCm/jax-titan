@@ -298,6 +298,26 @@ Training with the same layouts and batches as above:
   which check finiteness, pass. JAX-AITER exposes no MoE kernels at its pin,
   and `flash_attn_varlen` waits for a packed-sequence data path.
 
+## Native-layout intra-wave Gluon down projection (2026-11-27, 8x MI355X)
+
+`swiglu=gluon_intra` keeps Llama's parameters, checkpoints and model code
+unchanged. Gate/up and the complete backward pass stay native XLA; only the
+local `2048x4096x14336` down projection is replaced by a JAX-Titan
+row-major `[K,N]` Gluon kernel with two-way Split-K. The provider declines
+other shapes.
+
+The complete operator call, including the BF16 partial reduction, measured
+0.1855 ms against tuned hipBLASLt at 0.1869 ms (1.008x). Its relative L2
+error against FP32 is 2.45e-3, versus hipBLASLt's 1.66e-3. Operator
+conformance passes prediction and every gradient; forward plus backward is
+1.99 ms versus native's 2.03 ms (1.02x).
+
+Two 10-step pipeline repeats measured median p50 step times of 1.592 s native
+and 1.585 s Gluon (1.004x), at the same 186.7 GiB peak HBM. The per-step
+records are in [results/2026-11-27](results/2026-11-27). ATT reports that
+charging `ds_read_b64_tr_b16` a full MFMA issue slot raises hot-loop MFMA
+efficiency from 77.92% to 82.97%. Work stealing is not part of this result.
+
 ## Quantized GEMMs compiled by XLA (2026-11-11, 8x MI350X)
 
 `xla_fp8`, `xla_mxfp8` and `xla_mxfp4` quantize `linear` and the three GEMMs

@@ -104,6 +104,7 @@ CASES = [
     _norm_case("small", 64, 256, 2, quick=True),
     _norm_case("llama3.1-8b", 2048, 4096, 2),
     _swiglu_case("small", 64, 256, 512, 2, quick=True),
+    _swiglu_case("llama3.1-8b-local", 2048, 4096, 14336, 1),
     _swiglu_case("llama3.1-8b", 2048, 4096, 14336, 2),
     _linear_case("small", 64, 256, 256, 2, quick=True),
     _linear_case("llama3.1-8b-wq", 2048, 4096, 4096, 2),
