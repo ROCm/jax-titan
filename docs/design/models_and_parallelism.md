@@ -25,10 +25,18 @@ implement yet: data parallelism (DP), fully sharded data parallelism (FSDP), ten
 - [3. SPMD: DP, FSDP and TP (proposed)](#3-spmd-dp-fsdp-and-tp-proposed)
   - [3.1 The flags](#31-the-flags)
   - [3.2 From the flags to the program](#32-from-the-flags-to-the-program)
+    - [3.2.1 The `Parallelism`](#321-the-parallelism)
+    - [3.2.2 The device mesh](#322-the-device-mesh)
+    - [3.2.3 The tensor placement](#323-the-tensor-placement)
+    - [3.2.4 The program](#324-the-program)
   - [3.3 A model's part: logical axes](#33-a-models-part-logical-axes)
 - [4. MPMD: PP (proposed)](#4-mpmd-pp-proposed)
   - [4.1 The flags](#41-the-flags)
   - [4.2 From the flags to the program](#42-from-the-flags-to-the-program)
+    - [4.2.1 The `Parallelism`](#421-the-parallelism)
+    - [4.2.2 The device meshes](#422-the-device-meshes)
+    - [4.2.3 The tensor placement](#423-the-tensor-placement)
+    - [4.2.4 The program](#424-the-program)
   - [4.3 A model's part: stages](#43-a-models-part-stages)
 - [5. Parallelism: examples (proposed)](#5-parallelism-examples-proposed)
   - [5.1 The `Parallelism`](#51-the-parallelism)
@@ -535,41 +543,9 @@ What the first version leaves out is in 6.1.
 
 ### 3.2 From the flags to the program
 
-| The user writes | Device mesh | Tensor placement | Left to the compiler |
-|---|---|---|---|
-| nothing | a `data` axis over the devices left | the batch sharded along `data` | |
-| `--no-fsdp` | | the parameters and the optimizer state replicated | every gradient reduced along `data` |
-| `--fsdp`, the default | | the parameters and the optimizer state sharded along `data` | a weight gathered before its use, its gradient reduced back into slices |
-| `--tensor_parallel=N` | a `tensor` axis of size N | the dimensions a model names `heads`, `kv_heads`, `mlp` or `vocab` sharded along `tensor` | the reductions along `tensor` inside every layer |
-
-The flags go down in four steps:
-
-1. **The `Parallelism`.** `parallel.resolve` turns the flags and the devices into one object, the
-   `Parallelism` (5.1): the degrees, the policy and the device mesh. It refuses devices that the
-   degrees do not divide.
-2. **The device mesh** is a `jax.sharding.Mesh` with the axes `data` and `tensor`, in that order,
-   so that neighbouring devices share the layers. A user writes none.
-
-   ```
-   8 GPUs = 4 along data × 2 along tensor
-
-               tensor ->
-     data    GPU 0  GPU 1
-       |     GPU 2  GPU 3
-             GPU 4  GPU 5
-             GPU 6  GPU 7
-   ```
-
-3. **The tensor placement** says along which axis each dimension of a tensor is sharded, as a
-   `PartitionSpec`. A user writes none, and neither does a model: a model names the dimensions of
-   its parameters, and one rule derives the tensor placement from the names (3.3).
-4. **The program** is one `jax.jit` step that takes and returns the parameters and the optimizer
-   state in these tensor placements. Every axis of the device mesh is `AxisType.Auto`: Shardy
-   propagates the tensor placements to every other tensor, and XLA inserts the communication. A
-   model calls no collective. An operator kernel of `jax_titan.ops` is the exception, and brings
-   its own rule of partitioning.
-
-One command, down to the program:
+A user writes flags, and neither a device mesh nor a tensor placement. JAX-Titan turns the flags
+into the compiled training step in four steps, one subsection each below. One command, down to the
+program:
 
 ```
 flags           --model=llama3.1-8b --tensor_parallel=2        on 8 GPUs, a batch of 32 sequences
@@ -584,10 +560,65 @@ left to the     Shardy and XLA: a weight gathered along data before its use and 
 compiler        reduced back into slices; the reductions along tensor inside every layer
 ```
 
-- **A user sees what was derived.** A run prints its `Parallelism`, and `--show_placement` prints
-  the device mesh and the tensor placement of every parameter and stops before the run.
-- **A checkpoint is not tied to the degrees or to FSDP.** Restoring places the parameters and the
-  optimizer state on the tensor placements of the current run.
+A user sees what was derived: a run prints its `Parallelism`, and `--show_placement` prints the
+device mesh and the tensor placement of every parameter and stops before the run.
+
+#### 3.2.1 The `Parallelism`
+
+`parallel.resolve` turns the flags and the devices of the run into one object, the `Parallelism`
+(5.1): the degrees and the policy, FSDP or DP. It derives the degree of DP,
+`devices / tensor_parallel`, and refuses devices that the degrees do not divide. A builder and the
+layout read the `Parallelism`, and no flag of parallelism (5.2).
+
+#### 3.2.2 The device mesh
+
+The device mesh is a `jax.sharding.Mesh` over the devices of the run, with the axes `data` and
+`tensor`, in that order, so that neighbouring devices share the layers. `parallel.resolve` builds
+it from the degrees and keeps it in the `Parallelism`. A user writes none.
+
+- **`--tensor_parallel=N`** is the size of the `tensor` axis, 1 without the flag.
+- **The `data` axis** takes the devices that are left.
+- **`--fsdp` and `--no-fsdp`** do not change the device mesh.
+
+```
+8 GPUs = 4 along data × 2 along tensor
+
+            tensor ->
+  data    GPU 0  GPU 1
+    |     GPU 2  GPU 3
+          GPU 4  GPU 5
+          GPU 6  GPU 7
+```
+
+#### 3.2.3 The tensor placement
+
+A tensor placement says along which axis of the device mesh each dimension of a tensor is sharded,
+as a `PartitionSpec`. A user writes none, and neither does a model: a model names the dimensions
+of its parameters, and one rule derives the tensor placement from the names (3.3).
+
+- **The batch** is sharded on its batch dimension along `data`, with every flag.
+- **`--no-fsdp`:** the parameters and the optimizer state are replicated, a copy on each device
+  along `data`.
+- **`--fsdp`,** the default: they are sharded along `data`.
+- **`--tensor_parallel=N`:** the dimensions a model names `heads`, `kv_heads`, `mlp` or `vocab`
+  are sharded along `tensor` as well.
+
+A checkpoint is not tied to the degrees or to FSDP. Restoring places the parameters and the
+optimizer state on the tensor placements of the current run.
+
+#### 3.2.4 The program
+
+The program is one `jax.jit` step that takes and returns the parameters and the optimizer state in
+these tensor placements. Every axis of the device mesh is `AxisType.Auto`: Shardy propagates the
+tensor placements to every other tensor, and XLA inserts the communication. A model calls no
+collective. An operator kernel of `jax_titan.ops` is the exception, and brings its own rule of
+partitioning.
+
+Left to the compiler, by flag:
+
+- **`--no-fsdp`:** every gradient reduced along `data`.
+- **`--fsdp`:** a weight gathered before its use, and its gradient reduced back into slices.
+- **`--tensor_parallel=N`:** the reductions along `tensor` inside every layer.
 
 ### 3.3 A model's part: logical axes
 
@@ -625,7 +656,7 @@ The other tensors:
 - **The optimizer state** follows its parameter, by the same names.
 - **The batch:** its builder gives the tensor placement, the batch dimension along `data`.
 - **The activations and the gradients** have no names, and the compiler derives their tensor
-  placement (3.2). One constraint, `parallelism.constrain`, keeps an activation in the batch's
+  placement (3.2.4). One constraint, `parallelism.constrain`, keeps an activation in the batch's
   tensor placement where a model applies it, so that under FSDP the weights are gathered and not
   the activations.
 
@@ -678,7 +709,7 @@ Shardy MPMD program.
 | `--stage_layers` | an even split | the layers of each stage | |
 | `--microbatches` | 8 | the microbatches of a step, which go through the stages one after another | `num_pp_microbatches` |
 | `--schedule` | `ZERO_BUBBLE_H1` | the order of the microbatches' forward and backward passes, a name of Shardy's registry | `pipeline_parallel_schedule`, `1F1B` by default |
-| `--reduce_grads` | by the model | when a stage reduces its gradients across its `data` axis: `microbatch` or `step` (4.2) | |
+| `--reduce_grads` | by the model | when a stage reduces its gradients across its `data` axis: `microbatch` or `step` (4.2.4) | |
 
 - **The devices** are `pipeline_parallel × data_parallel × tensor_parallel`, and the degree of
   DP is still the one derived.
@@ -696,54 +727,8 @@ On 8 GPUs, after `python -m jax_titan.trainer.train --model=llama3.1-8b`:
 
 ### 4.2 From the flags to the program
 
-| The user writes | It becomes | Left to the compiler |
-|---|---|---|
-| `--pipeline_parallel=N` | N device meshes of one shape, each with the configuration of section 3 | |
-| `--num_stages`, `--stage_layers` | the model's stages, a parameter tree and a function each; stage `i` on device mesh `i % N` | the transfers between device meshes: the activations forward, their gradients back |
-| `--microbatches` | one call of the stages per microbatch | the fragments: a stage's forward or backward pass for one microbatch, or a part of one |
-| `--schedule` | handed to Shardy MPMD | the order of the fragments |
-| `--reduce_grads` | `microbatch`: nothing more. `step`: a copy of a stage's parameters for each device of its `data` axis | |
-
-What a pipeline adds to the four steps of 3.2:
-
-1. **The `Parallelism`** also holds the stages, the schedule and the time of the reduction.
-2. **The device meshes.** `parallel.resolve` builds `--pipeline_parallel` of them, `mesh0`, `mesh1`
-   and so on, each over the next `data_parallel × tensor_parallel` devices and all of one shape.
-   Shardy MPMD assumes as much: it partitions every stage against one representative mesh.
-
-   ```
-   8 GPUs = 2 device meshes, each 2 along data and 2 along tensor
-
-                  mesh0                 mesh1
-                  tensor ->             tensor ->
-     data      GPU 0  GPU 1          GPU 4  GPU 5
-       |       GPU 2  GPU 3          GPU 6  GPU 7
-   ```
-
-3. **The tensor placement.** The rule of 3.3 places every stage's parameters and optimizer state
-   on that stage's device mesh, and the layout initializes them there. The inputs are placed on the
-   first device mesh and the targets on the last.
-4. **The program** is one Shardy MPMD program. Every stage is a named computation on its device
-   mesh, and every microbatch a call with its own counter. Shardy cuts the step into fragments,
-   orders them by the schedule and inserts the transfers. The gradient norm is one norm over all
-   stages, and every stage updates its own parameters with it.
-
-**When gradients are reduced.** A step runs many microbatches, and one flag says when a stage
-reduces its gradients across its `data` axis:
-
-| `--reduce_grads` | The gradient of a weight | A weight under FSDP |
-|---|---|---|
-| `microbatch` | reduced in the backward pass of every microbatch | gathered in every pass that uses it |
-| `step` | kept by each device until the last microbatch, then reduced once | gathered once in a step, and kept for it |
-
-- **The default goes by the model,** as on `main`: `step` for a model that takes it (4.3), and
-  `microbatch` for the others. `step` is what TorchTitan and Megatron-LM do by default.
-- **`step` was the faster where both were measured,** and held more memory. With FSDP inside the
-  stages of Llama 3.1 8B, [../pipelines.md](../pipelines.md) has 1.528 s a step at 141 to 143 GiB
-  per GPU with `step` under zero-bubble H1, and 2.550 s at 43 to 47 GiB with `microbatch` under
-  1F1B.
-
-One command, down to the program. `mpmd` is Shardy's module, and `jt_mpmd` is `jax_titan.mpmd`.
+A pipeline goes through the four steps of 3.2 and adds to each, one subsection each below. One
+command, down to the program, where `mpmd` is Shardy's module and `jt_mpmd` is `jax_titan.mpmd`:
 
 ```
 flags           --model=llama3.1-8b --pipeline_parallel=2      on 8 GPUs, 8 microbatches of 4 sequences
@@ -763,12 +748,76 @@ compiler        the transfers of the activations and of their gradients between 
                 Shardy and XLA, in each device mesh: what section 3 leaves to them
 ```
 
-- **Stages without a pipeline.** `--num_stages=N` alone holds the parameters stage by stage in one
-  `jax.jit` program on one device mesh. It trains the same stages on the same weights and batches,
-  and is the reference a pipeline is tested against.
-- **A checkpoint is tied to the stages** and to the layers of each, and to nothing else of the
-  `Parallelism`: a run resumes with other degrees, and with or without a pipeline over the same
-  stages. Today a checkpoint also tells a pipeline from none.
+#### 4.2.1 The `Parallelism`
+
+The `Parallelism` also holds the number of device meshes, the stages and the layers of each, the
+schedule and the time of the reduction (5.1). `parallel.resolve` derives the degree of DP from
+what the pipeline leaves: `devices / (pipeline_parallel × tensor_parallel)`.
+
+#### 4.2.2 The device meshes
+
+`parallel.resolve` builds the device meshes, `mesh0`, `mesh1` and so on, each over the next
+`data_parallel × tensor_parallel` devices. All have one shape and the configuration of section 3.
+Shardy MPMD assumes as much: it partitions every stage against one representative mesh.
+
+- **`--pipeline_parallel=N`** is the number of device meshes.
+- **`--num_stages`:** stage `i` runs on device mesh `i % N`, so with more stages than device
+  meshes several stages run on each.
+
+```
+8 GPUs = 2 device meshes, each 2 along data and 2 along tensor
+
+               mesh0                 mesh1
+               tensor ->             tensor ->
+  data      GPU 0  GPU 1          GPU 4  GPU 5
+    |       GPU 2  GPU 3          GPU 6  GPU 7
+```
+
+#### 4.2.3 The tensor placement
+
+The rule of 3.3 places every stage's parameters and optimizer state on that stage's device mesh,
+and the layout initializes them there. The inputs are placed on the first device mesh and the
+targets on the last.
+
+A checkpoint is tied to the stages and to the layers of each, and to nothing else of the
+`Parallelism`: a run resumes with other degrees, and with or without a pipeline over the same
+stages. Today a checkpoint also tells a pipeline from none.
+
+#### 4.2.4 The program
+
+The program is one Shardy MPMD program. Every stage is a named computation on its device mesh, and
+every microbatch a call of the stages with its own counter. The gradient norm is one norm over all
+stages, and every stage updates its own parameters with it.
+
+Left to Shardy MPMD:
+
+- **The fragments.** It cuts the step into them, each a stage's forward or backward pass for one
+  microbatch, or a part of one.
+- **Their order,** by the schedule that `--schedule` names.
+- **The transfers between device meshes:** the activations forward, and their gradients back.
+
+Inside each device mesh, Shardy and XLA do what section 3 leaves to them.
+
+**When gradients are reduced.** A step runs many microbatches, and one flag says when a stage
+reduces its gradients across its `data` axis:
+
+| `--reduce_grads` | The gradient of a weight | A weight under FSDP |
+|---|---|---|
+| `microbatch` | reduced in the backward pass of every microbatch | gathered in every pass that uses it |
+| `step` | kept by each device until the last microbatch, then reduced once | gathered once in a step, and kept for it |
+
+- **With `step`** the program holds a copy of a stage's parameters for each device of its `data`
+  axis.
+- **The default goes by the model,** as on `main`: `step` for a model that takes it (4.3), and
+  `microbatch` for the others. `step` is what TorchTitan and Megatron-LM do by default.
+- **`step` was the faster where both were measured,** and held more memory. With FSDP inside the
+  stages of Llama 3.1 8B, [../pipelines.md](../pipelines.md) has 1.528 s a step at 141 to 143 GiB
+  per GPU with `step` under zero-bubble H1, and 2.550 s at 43 to 47 GiB with `microbatch` under
+  1F1B.
+
+**Stages without a pipeline.** `--num_stages=N` alone holds the parameters stage by stage in one
+`jax.jit` program on one device mesh. It trains the same stages on the same weights and batches,
+and is the reference a pipeline is tested against.
 
 ### 4.3 A model's part: stages
 
@@ -944,7 +993,7 @@ Each is held one way in the proposal, and a reviewer may want it the other way:
 - **One data axis with a policy.** DP and FSDP are one axis, with FSDP the default. TorchTitan and
   MaxText give each a degree of its own (3.1).
 - **The default of `--reduce_grads` goes by the model:** once per step for a model that takes it,
-  in every microbatch for the others (4.2).
+  in every microbatch for the others (4.2.4).
 - **The names of the flags** are today's where one exists, and long (3.1, 4.1).
 - **A degree of TP is checked by a model's builder** against its configuration, and not through a
   new member of the contract (3.3).
