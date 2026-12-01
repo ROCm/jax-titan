@@ -299,7 +299,7 @@ def _llama(args, devices, make_optimizer):
   cfg = config.resolve(llama, args.model, overrides=_overrides(args))
   _needs_own_tokens(args, cfg.vocab_size)
   mesh = _data_mesh(devices)
-  model = llama.Model(cfg, dtype=jnp.dtype(args.dtype), remat=args.remat,
+  model = llama.Model(cfg, dtype=_dtype(args), remat=args.remat,
                       constrain=_keep_batch_sharded(mesh))
   tokens, _ = _token_batches(args)                # the spec of a step's token windows
   layout = spmd_layout(args, mesh, model, make_optimizer(model.decays), tokens, tokens,
@@ -425,7 +425,7 @@ def _transformers(args, devices, make_optimizer):
   vocab_size = hf.vocab_size(cfg)
   _needs_own_tokens(args, vocab_size)
   model = hf.causal_lm(AdapterConfig("transformers", name, tuple(overrides.items())), cfg,
-                       seed=args.seed, dtype=jnp.dtype(args.dtype), remat=args.remat,
+                       seed=args.seed, dtype=_dtype(args), remat=args.remat,
                        init_from=args.init_from)
   tokens, split_batch = _token_batches(args)
   layout = spmd_layout(args, _data_mesh(devices), model, make_optimizer(model.decays),
@@ -459,7 +459,7 @@ def _diffusers(args, devices, make_optimizer):
   _one_stage(args)
   cfg = hfd.config(name, **overrides)             # refused unless its class is verified
   model = hfd.denoiser(AdapterConfig("diffusers", name, tuple(overrides.items())), cfg,
-                       seed=args.seed, dtype=jnp.dtype(args.dtype), remat=args.remat)
+                       seed=args.seed, dtype=_dtype(args), remat=args.remat)
   c = model.module.config
   batches, _ = _flux_batches(args, in_channels=c.in_channels, ...)
   inputs, targets = _batch_specs(batches)
