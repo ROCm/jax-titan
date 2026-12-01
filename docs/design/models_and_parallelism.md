@@ -33,8 +33,8 @@ without a pipeline stay the reference for a pipeline.
 
 | Pull request | Holds | For a user |
 |---|---|---|
-| Models | sections 1 and 2, and their code | the run options `--dtype`, `--freeze`, `--image_tiles`, `--timestep_mean` and `--timestep_std` as flags of their own; a checkpoint records the model's configuration, and a run with another one does not resume from it. Llama trains as one stage here: its pipeline, which `main` has, returns with the other pull request. No other run's step changes |
-| Parallelism | sections 3 and 4, and their code | the flags of 3.1 in place of `--parallel`, `--stage_fsdp` and `--stages_per_mesh`. With no flag a run is FSDP on one device mesh, where today's default is a pipeline of two stages. Llama's pipeline, tensor parallelism, FSDP inside stages and the reduction of gradients once per step run through the trainer again |
+| Models | sections 1 and 2, and their code | the run options `--dtype`, `--freeze`, `--image_tiles`, `--timestep_mean` and `--timestep_std` as flags of their own; a checkpoint records the model's configuration, and a run with another one does not resume from it. Llama trains as one stage here: its pipeline, which `main` has, returns with the other pull request. Every other model compiles the step it compiled before, but for one default: without a pipeline `--num_stages` is 1 for every model |
+| Parallelism | sections 3 and 4, and their code | the flags of 3.1 in place of `--parallel`, `--stage_fsdp` and `--stages_per_mesh`. With no flag a run is FSDP on one device mesh, where today's default is a pipeline of two stages. Llama's pipeline, tensor parallelism, FSDP inside stages and the reduction of gradients once per step run through the trainer again. A degree of tensor parallelism that a model does not take is refused, and `--show_placement` is new |
 
 **Open choices.** Each is held one way in the proposal, and a reviewer may want it the other way:
 
@@ -566,7 +566,7 @@ The same in the mainstream:
 | the degree of DP under `--fsdp` | `data_parallel_shard_degree`, `-1` by default | `ici_fsdp_parallelism`, `-1` by default |
 | the degree of DP under `--no-fsdp` | `data_parallel_replicate_degree` | `ici_data_parallelism` |
 | `--tensor_parallel` | `tensor_parallel_degree` | `ici_tensor_parallelism` |
-| `--pipeline_parallel` | `pipeline_parallel_degree` | none: its pipeline is written inside one SPMD program |
+| `--pipeline_parallel` | `pipeline_parallel_degree` | `ici_pipeline_parallelism`, for a pipeline written inside one SPMD program |
 
 Both give FSDP an axis and a degree of its own, beside those of DP, and FSDP is the one that takes
 the devices left over. JAX-Titan has one data axis until hybrid sharding comes.
@@ -655,9 +655,11 @@ tensor axis. The builder's specification of the batch says so.
 
 **The activations.** One constraint, `parallelism.constrain` (3.7), holds an activation in the
 batch's tensor placement where a model applies it: Llama where a stage begins and ends, and FLUX.1,
-Ideogram 4 and Command A+ after every block too. With it FSDP gathers the weights and not the
-activations. Between two constraints the compiler chooses (3.4). Today three of the four models
-get the constraint under FSDP alone. Proposed: every run gets it, but for one case in 3.6.
+Ideogram 4 and Command A+ after every block too. It is there so that under FSDP the weights are
+gathered, and not the activations. Under TP every device of a group of the tensor axis holds such an activation whole
+for its slice of the batch: a higher degree of TP does not make it smaller, as sequence
+parallelism would. Between two constraints the compiler chooses (3.4). Today three of the four
+models get the constraint under FSDP alone. Proposed: every run gets it, but for one case in 3.6.
 
 ### 3.4 Propagation and partitioning
 
@@ -685,7 +687,7 @@ The conversions that the tensor placements of 3.3 ask for:
 |---|---|
 | DP | the gradient of every parameter, partial along the data axis, is reduced |
 | FSDP | a weight is gathered along the data axis before its use, and its gradient is reduced into slices |
-| TP | the output of a pair of projections, partial along the tensor axis, is reduced, and so is the gradient of the pair's input in the backward pass |
+| TP | the output of a pair of projections, partial along the tensor axis, is reduced, and so is the gradient of the pair's input in the backward pass. The loss normalizes over the whole vocabulary, so the logits of a head sharded on the vocabulary take one more |
 
 Which collectives XLA issues for them, and when it frees a gathered weight, is the compiler's. This
 document has not read them from a compiled step.
@@ -702,7 +704,7 @@ it. Every stage runs on a device mesh, with the whole configuration of 3.1 to 3.
 | `--num_stages` | `--pipeline_parallel` | the stages the model is cut into, a multiple of the device meshes |
 | `--stage_layers` | an even split | the layers of each stage |
 | `--microbatches` | 8 | the microbatches of a step |
-| `--schedule` | `ZERO_BUBBLE_H1` | the pipeline schedule, a name of Shardy's registry |
+| `--schedule` | `ZERO_BUBBLE_H1` | the pipeline schedule, a name of Shardy's registry, or empty for Shardy's own order, as today |
 | `--mpmd_options` | none | options handed on to Shardy MPMD's partitioner, as today |
 
 The step is one Shardy MPMD program:
@@ -743,7 +745,8 @@ The step is one Shardy MPMD program:
   device of a group of that axis. Sharding them before the transfer is left out.
 - **Across the device meshes.** The gradient norm is one norm over all stages. Every stage sums
   the squares of its gradients on its own device mesh, the sums cross the device meshes, and every
-  stage updates with the one norm.
+  stage updates with the one norm. The norm and the update of a stage are fragments of the step,
+  outside every microbatch.
 - **Stages without a pipeline.** `--num_stages=N` with `--pipeline_parallel=1` holds the training
   state stage by stage in one `jax.jit` program, and no schedule is read. It trains the same
   stages on the same weights and batches, and is the reference a pipeline is tested against. Its
@@ -759,16 +762,17 @@ both with one flag.
 
 | `--reduce_grads` | The gradient of a weight | A weight under FSDP |
 |---|---|---|
-| `microbatch` | reduced in the backward fragment of every microbatch | gathered inside every fragment that uses it |
+| `microbatch` | reduced in the backward fragment of every microbatch | gathered where the compiler places it, inside every fragment that uses it |
 | `step` | partial along the data axis until the last microbatch, then reduced once | gathered once in a step, and kept for the step |
 
 - **The default goes by the model,** as on `main`: `step` for a model that takes it, which today
   is Llama, and `microbatch` for the others, which take that alone.
-- **`step` is the mainstream's default.** TorchTitan and Megatron-LM reduce a gradient once for
-  the microbatches of a run of the schedule, and keep the gathered weights for them. MaxText's
-  pipeline gathers in every iteration unless `pipeline_fsdp_ag_once` is set.
-- **`step` is the faster one where both were measured,** and holds more. Llama 3.1 8B, 2 stages of
-  4 GPUs, from [../pipelines.md](../pipelines.md):
+- **`step` is the mainstream's default.** TorchTitan reduces a gradient once for the microbatches
+  of a run of the schedule and keeps its gathered weights for them. Megatron-LM reduces once a
+  step, with its default data parallelism and with its distributed optimizer. MaxText's pipeline
+  gathers in every iteration unless `pipeline_fsdp_ag_once` is set.
+- **`step` is the faster one where both were measured,** and holds more. Llama 3.1 8B on 8 GPUs,
+  from [../pipelines.md](../pipelines.md); the rows of 2026-11-05 are 2 stages of 4 GPUs:
 
   | Date | Schedule | Inside a stage | `--reduce_grads` | Step | Peak memory per GPU |
   |---|---|---|---|---|---|
@@ -789,13 +793,16 @@ both with one flag.
   device's slice, a loss that is a mean over the same count of targets on every device, and no
   frozen parameter. Where a device's copy is stacked follows from the logical axes: after a
   leading `layers`, and in front otherwise. Where a stage runs per device,
-  `parallelism.constrain` does nothing.
+  `parallelism.constrain` does nothing. The validation step runs the same stage functions on whole
+  microbatches, so with `step` it runs without the constraint, as on `main`.
 - **`--per_device`** says how a stage runs per device: `vmap` over the copies, or `shard_map`
   over the data axis, for an operator without a batching rule. `shard_map` has two limits. Shardy
   does not split a backward fragment that holds it, so a zero-bubble schedule runs like 1F1B. And
-  with TP above 1 it covers the data axis alone, where an operator kernel with its own rule of
-  partitioning cannot be partitioned, so that combination is refused.
-- **Without a pipeline** a step is one batch and has one reduction, and the flag is not read.
+  with TP above 1 it covers the data axis alone, where an operator kernel that brings its own rule
+  of partitioning cannot be partitioned: a run that routes an operator to such a kernel is refused
+  there. JAX-Titan's own operators run under it, with TP or without.
+- **Without a pipeline** a step is one batch and has one reduction. There is nothing to choose, and
+  `--reduce_grads=step` is refused.
 
 ### 3.7 The `Parallelism`
 
@@ -832,10 +839,13 @@ class Parallelism:
 
   def constrain(self, x): ...   # the constraint of 3.3
 
+def degrees(num_devices, *, pipeline_parallel=1, data_parallel=None, tensor_parallel=1) -> tuple:
+  ...                           # the three degrees, the derived one too; refuses what does not divide
+
 def resolve(devices, *, pipeline_parallel=1, data_parallel=None, tensor_parallel=1, fsdp=True,
             num_stages=None, stage_layers=None, schedule="ZERO_BUBBLE_H1", reduce_grads=None,
             per_device="vmap", mpmd_options=()) -> Parallelism:
-  ...                           # derives data_parallel, builds the device meshes
+  ...                           # degrees, then the device meshes
 ```
 
 - **Made once, before the builder.** `build` resolves the `Parallelism` from the flags and the
@@ -850,24 +860,28 @@ def resolve(devices, *, pipeline_parallel=1, data_parallel=None, tensor_parallel
   schedule and the time of the reduction. Both call `parallel.tree_specs` for every stage, whatever
   the policy. Today `spmd_layout` calls it under FSDP alone and `mpmd_layout` replicates the
   training state of every stage.
-- **The layout initializes a stage on its device mesh.** It traces a JAX-Titan model's `init` with
-  the stage's tensor placements as the outputs, as the Llama builders of `main` did. Today the
-  layouts place what `init` returns, which a model made on one device. An adapter model places its
-  own parameters, as today.
+- **The layout initializes a stage on its device mesh.** For every stage it compiles a JAX-Titan
+  model's `init` with that stage's tensor placements as the outputs, as the Llama builders of
+  `main` did. Today the layouts place what `init` returns, which a model made on one device. What
+  such an initializer holds at its peak has not been measured, and has to be before a model
+  larger than one device is promised. An adapter model is initialized as today: MaxText's and
+  MaxDiffusion's place their own parameters, and the layout places what the others return.
 
 What cannot run is refused before the training state is made:
 
 | Refused | By |
 |---|---|
-| a degree, a number of stages or a number of microbatches below 1 | `resolve` |
+| a degree or a number of stages below 1 | `resolve` |
 | devices that the degrees do not divide, and stages that the device meshes do not divide | `resolve` |
-| a schedule that Shardy's registry does not have | `resolve` |
+| a schedule that is neither empty nor in Shardy's registry | `resolve` |
 | `--reduce_grads=step` or `--per_device=shard_map` without a pipeline | `resolve` |
-| a batch that the degree of DP does not divide: the step's without a pipeline, a microbatch in one | `build` |
-| in a pipeline, a validation batch other than a step's | `build` |
-| more than one stage, TP, or the reduction once per step, for a model whose builder does not name it | the builder, through `_takes` |
+| a number of microbatches below 1, and a batch that the degree of DP does not divide: the step's without a pipeline, a microbatch in one | `build` |
+| a validation batch that the degree of DP does not divide, and in a pipeline one other than a step's. Without a pipeline it can have another size, as Llama's can today | `build` |
+| more than one stage, FSDP inside a pipeline, TP, or the reduction once per step, for a model whose builder does not name it | the builder, through `_takes` (3.8) |
+| a parameter that two stages use, unless it is frozen | the model |
 | a degree of TP that does not divide the counts of the model's configuration | the builder |
-| frozen parameters with `--reduce_grads=step`; the combination of `shard_map` in 3.6 | the layout |
+| MaxText's own degrees, `ici_` and `dcn_`, among `--model_overrides`, which its device mesh ignores today | MaxText's builder |
+| frozen parameters with `--reduce_grads=step`; `--per_device=shard_map` with TP above 1 and an operator kernel that brings its own rule of partitioning | the layout |
 
 The files of the parallelism half:
 
@@ -876,10 +890,13 @@ jax_titan/
   parallel/
     parallelism.py           Parallelism, resolve: new; the device meshes, today's mpmd.make_topology
     sharding.py              tree_specs, which refuses a degree of TP that does not divide; the copy axes
+  mpmd/pipeline.py           make_topology goes into resolve
+  models/llama.py            the class takes the stages (4.3)
   trainer/
     train.py                 the flags
     builders.py              build resolves the Parallelism; _takes; the builders take it
     layout.py                make_layout; spmd_layout and mpmd_layout take the Parallelism
+  mlperf/, planning/, observability/    the readers of the flags (3.9)
 ```
 
 ### 3.8 A model's part
@@ -894,30 +911,36 @@ What a model gives, strategy by strategy. The contract (1.3) keeps its members.
 | PP | its layers cut into stages, with a parameter tree and a function for each | its class takes the number of stages and the layers of each; `init`, `abstract`, `stage_fns` |
 | `--reduce_grads=step` | what 3.6 asks | its stage functions |
 
-- **A builder says what its model takes.** `_takes(args.model, parallelism, "num_stages",
-  "tensor_parallel", "reduce_grads")` names the fields its model has been run with away from their
-  base: more than one stage, a degree of TP above 1, the reduction once per step. It refuses a
-  `Parallelism` that asks for another, in one wording, and settles the default of `reduce_grads`.
-  It takes the place of `_one_stage`, whose refusal of `--ops` for a model that `jax_titan.ops`
-  cannot reach stays a check of its own.
+- **A builder says what its model takes,** beyond DP and FSDP on one device mesh:
+  `_takes(args.model, parallelism, "stages", "pipeline_fsdp", "tensor_parallel",
+  "reduce_per_step")`. It names what its model has been run with, refuses a `Parallelism` that
+  asks for anything else, in one wording, and settles the default of `reduce_grads`. It takes the
+  place of `_one_stage`, whose refusal of `--ops` for a model that `jax_titan.ops` cannot reach
+  stays a check of its own.
 
-What each model has been run with:
+What each model has been run with, which is what its builder names:
 
-| Model | More than one stage | TP | `--reduce_grads=step` |
-|---|---|---|---|
-| Llama | yes, with DP, FSDP and TP inside stages, on the trainer of `main` | yes | yes |
-| Ideogram 4 | yes, with DP inside stages | no; its logical axes name `heads` and `mlp` | no: several tensors cross its stage boundary |
-| Command A+ | yes, with its embedding frozen and DP inside stages | no; its logical axes name the four | no: frozen parameters |
-| FLUX.1 | no | no: its logical axes name none of the four | no |
-| an adapter model | no | no | no |
-| `maxdiffusion:ideogram4` | yes, with DP inside stages | no | no |
+| Model | `"stages"`: more than one stage | `"pipeline_fsdp"`: FSDP inside a pipeline | `"tensor_parallel"` | `"reduce_per_step"` |
+|---|---|---|---|---|
+| Llama, on the trainer of `main` | yes | yes | yes | yes |
+| Ideogram 4 | yes | no | no; its logical axes name `heads` and `mlp` | no: several tensors cross its stage boundary |
+| Command A+ | yes, with its embedding frozen | no | no; its logical axes name the four | no: frozen parameters |
+| FLUX.1 | no | no | no: its logical axes name none of the four | no |
+| an adapter model | no | no | no | no |
+| `maxdiffusion:ideogram4` | yes | no | no | no |
+
+- **FSDP inside a pipeline is new for every model but Llama.** With FSDP the default, a pipeline
+  of Ideogram 4, of Command A+ or of `maxdiffusion:ideogram4` asks for it, and is refused until the
+  model has run with it. `--no-fsdp` gives the pipeline these models run today.
 
 - **An adapter model takes DP and FSDP alone.** The exception is `maxdiffusion:ideogram4`, the
   one adapter model with stages, which keeps the pipeline it has today.
 - **An adapter model can bring a device mesh.** MaxText's model places its parameters itself, on a
   device mesh under MaxText's own axis names. Its builder builds that device mesh over
   `parallelism.devices` and gives it to the model and to `make_layout`, which uses it in place of
-  the `Parallelism`'s. This is the one place where a builder makes a device mesh.
+  the `Parallelism`'s. This is the one place where a builder makes a device mesh. MaxDiffusion's
+  models place their parameters too, and their builder gives them `parallelism.fsdp` and the
+  `Parallelism`'s device mesh.
 
 ### 3.9 The record of a run
 
@@ -927,15 +950,16 @@ What each model has been run with:
   device meshes and the tensor placement of every parameter, the frozen ones too, and stops before
   the training state is made and the step compiled.
 - **The tools that read the flags move with them:** `jax_titan/mlperf`, whose configuration passes
-  `--parallel=fsdp` today, `jax_titan/planning` and `jax_titan/observability`. The arithmetic of
-  `resolve` needs the number of devices and no device, so a tool runs it on the flags of a
-  recorded run, and reads a run recorded before the change by today's rule.
+  `--parallel=fsdp` today, `jax_titan/planning` and `jax_titan/observability`.
+  `parallel.degrees` needs the number of devices and no device, so a tool runs it on the flags of
+  a recorded run, and reads a run recorded before the change by today's rule.
 - **A checkpoint is tied to the cut of the model.** Proposed: it records the number of stages and
-  the layers of each, a run with another cut is refused before anything is restored, and nothing
-  else of the `Parallelism` ties it. Restoring places the training state on the tensor placements
+  the layers of each, as the model resolved them, a run with another cut is refused before anything
+  is restored, and nothing else of the `Parallelism` ties it. Restoring places the training state on the tensor placements
   of the current `Parallelism`, so a run can resume with other degrees, with or without FSDP, and
   with or without a pipeline over the same stages. Today a checkpoint also tells a pipeline from
-  none, and does not record the layers.
+  none, and does not record the layers. A checkpoint of Llama written by the trainer of `main`
+  holds one tree for the whole model and no such record: it is refused, and not converted.
 
 ## 4. Parallelism: examples (proposed)
 
@@ -951,7 +975,7 @@ On 8 GPUs, the flags after `python -m jax_titan.trainer.train --model=llama3.1-8
 | `--num_stages=2` | 1 × 8 × 1 | one of 8, both stages on it | a stage's, sharded along `data` | one `jax.jit` program, the reference of the next row |
 | `--pipeline_parallel=2` | 2 × 4 × 1 | two of 4 | a stage's, sharded along `data` of its device mesh | one MPMD program |
 | `--pipeline_parallel=2 --no-fsdp` | 2 × 4 × 1 | two of 4 | a stage's, replicated on its device mesh | one MPMD program |
-| `--pipeline_parallel=2 --reduce_grads=microbatch` | 2 × 4 × 1 | two of 4 | a stage's, sharded along `data` | one MPMD program, the weights gathered in every fragment |
+| `--pipeline_parallel=2 --reduce_grads=microbatch` | 2 × 4 × 1 | two of 4 | a stage's, sharded along `data` | one MPMD program, with the gather of the weights left to the compiler in every fragment |
 | `--pipeline_parallel=2 --tensor_parallel=2` | 2 × 2 × 2 | two of 2 × 2 | a stage's, sharded along both axes | one MPMD program |
 | `--pipeline_parallel=2 --num_stages=4 --schedule=CIRCULAR` | 2 × 4 × 1 | two of 4, two stages on each | a stage's, sharded along `data` | one MPMD program |
 
@@ -964,14 +988,16 @@ From today's flags:
 | no flag, or `--parallel=mpmd`: a pipeline of two stages | `--pipeline_parallel=2 --no-fsdp` |
 | `--num_stages=N`, a pipeline today, since `--parallel` is `mpmd` by default | `--pipeline_parallel=N --no-fsdp`. `--num_stages=N` alone now gives stages without a pipeline |
 | `--num_stages=N --stage_fsdp` | `--pipeline_parallel=N` |
+| `--stage_fsdp` alone, or `--tensor_parallel=N` alone: pipelines of two stages today | `--pipeline_parallel=2`, or `--pipeline_parallel=2 --no-fsdp --tensor_parallel=N` |
 | `--num_stages=N --stages_per_mesh=K` | `--pipeline_parallel=N/K --num_stages=N --no-fsdp` |
 | `--parallel=dp --num_stages=N` | `--num_stages=N --no-fsdp` |
 | `--parallel=fsdp --num_stages=N` | `--num_stages=N` |
 | `--parallel=mpmd --num_stages=1` | none (3.1) |
 | `--tensor_parallel`, `--stage_layers`, `--schedule`, `--reduce_grads`, `--per_device`, `--mpmd_options` | the same |
 
-`--stage_fsdp`, `--tensor_parallel` above 1 and `--reduce_grads=step` are flags of the trainer of
-`main`. The trainer of this draft refuses the three until the parallelism half is implemented.
+For Llama the rows with stages, `--stage_fsdp`, `--tensor_parallel` above 1 and
+`--reduce_grads=step` are of the trainer of `main`. The trainer of this draft runs Llama as one
+stage and refuses the three flags for every model, until the parallelism half is implemented.
 
 ### 4.2 The `Parallelism` in `build` and in a builder
 
@@ -987,7 +1013,8 @@ def build(args, devices, make_optimizer) -> tuple[Layout, Workload]:
   return BUILDERS[models.module_of(args.model)](args, parallelism, make_optimizer)
 
 def _llama(args, parallelism, make_optimizer):
-  parallelism = _takes(args.model, parallelism, "num_stages", "tensor_parallel", "reduce_grads")
+  parallelism = _takes(args.model, parallelism, "stages", "pipeline_fsdp", "tensor_parallel",
+                       "reduce_per_step")
   cfg = config.resolve(llama, args.model, overrides=_overrides(args))
   _divides(args.model, parallelism.tensor_parallel, query_heads=cfg.num_query_heads,
            kv_heads=cfg.num_kv_heads, mlp=cfg.mlp_dim, vocab=cfg.vocab_size)
@@ -1074,7 +1101,8 @@ batch           tokens     [8, 4, 2048]                                P(None, "
 step            mpmd.jit(jt_mpmd.make_train_step(model.stage_fns(), optimizer, max_grad_norm=...,
                                                  copy_axes=..., param_specs=..., mesh=mesh0,
                                                  per_device="vmap"),
-                         jt_mpmd.make_config(meshes, "ZERO_BUBBLE_H1", options, num_stages=2),
+                         jt_mpmd.make_config({"mesh0": mesh0, "mesh1": mesh1}, "ZERO_BUBBLE_H1",
+                                             options, num_stages=2),
                          in_shardings=(parameters, optimizer state, tokens, targets),
                          out_shardings=(parameters, optimizer state, loss, gradient norm))
 asked of the    Shardy MPMD: the fragments of 2 stages and 8 microbatches in the schedule's order, and
