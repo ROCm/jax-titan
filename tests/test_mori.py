@@ -202,3 +202,47 @@ def test_mori_gluon_exact_dw_and_reused_epochs():
       assert float(error) <= 5e-4
   finally:
     runtime.close()
+
+
+@pytest.mark.gpu(8)
+def test_mori_gluon_pathb_dw_and_reused_epochs():
+  pytest.importorskip("mori.cco")
+  os.environ.setdefault("MORI_ENABLE_SDMA", "1")
+  from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
+  from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
+
+  devices = jax.devices()[:8]
+  mesh = jax.sharding.Mesh(
+      np.asarray(devices).reshape(8, 1),
+      (parallel.DATA_AXIS, parallel.TENSOR_AXIS),
+  )
+  sharding = jax.sharding.NamedSharding(
+      mesh, jax.sharding.PartitionSpec(parallel.DATA_AXIS, None)
+  )
+  runtime = mori.Runtime.create(devices, mesh)
+  try:
+    x = jax.jit(
+        lambda: jnp.full((65536, 4096), 0.001, jnp.bfloat16),
+        out_shardings=sharding,
+    )()
+    dy = jax.jit(
+        lambda: jnp.full((65536, 14336), 0.001, jnp.bfloat16),
+        out_shardings=sharding,
+    )()
+    fused = jax.jit(
+        _mori_gluon.dw_reduce_scatter_pathb,
+        out_shardings=sharding,
+    )
+    expected = jax.jit(lambda a, b: a.T @ b, out_shardings=sharding)(
+        x, dy
+    )
+    for _ in range(2):
+      actual = fused(x, dy, runtime.packet)
+      error = jax.jit(
+          lambda a, b: jnp.max(
+              jnp.abs(a.astype(jnp.float32) - b.astype(jnp.float32))
+          )
+      )(actual, expected)
+      assert float(error) <= 5e-4
+  finally:
+    runtime.close()

@@ -43,6 +43,16 @@ _V9 = _kernel_sources.gluon_intra_gemm().v9_beyond_hotloop
 _INTER_WAVE = _kernel_sources.gluon_gemm("a16w16").a16w16_kernel
 _REGISTER_MODULE = _kernel_sources.gluon_register_pipeline_gemm()
 _REGISTER_PIPELINE = _REGISTER_MODULE.a16w16_inter_wave_gfx942
+_GET_PIDS = _REGISTER_MODULE.get_pids
+
+_PATHB_WORKERS = 248
+_PATHB_MOVERS = _WORLD
+_PATHB_DONE_OFFSET = _WORLD * _DW_BAND_BYTES + 256
+_PATHB_EPOCH_OFFSET = _PATHB_DONE_OFFSET + 64
+_PATHB_TILES_PER_BAND = (
+    (_DW_ROWS_PER_RANK // _DW_GEMM["BLOCK_M"])
+    * (_DW_N // _DW_GEMM["BLOCK_N"])
+)
 
 
 def _cco_query(symbol):
@@ -769,6 +779,150 @@ def _dw_partial_persistent(x, dy, workers: int):
   )
 
 
+@gluon.jit
+def _dw_persistent_sdma_kernel(
+    x_ptr,
+    dy_ptr,
+    packet,
+    output_ptr,
+    M: gl.constexpr,
+    N: gl.constexpr,
+    K: gl.constexpr,
+    BLOCK_M: gl.constexpr,
+    BLOCK_N: gl.constexpr,
+    BLOCK_K: gl.constexpr,
+    GRID_MN: gl.constexpr,
+    NUM_XCDS: gl.constexpr,
+    GROUP_SIZE_M: gl.constexpr,
+    WORKERS: gl.constexpr,
+    MOVERS: gl.constexpr,
+    DONE_OFFSET: gl.constexpr,
+    EPOCH_OFFSET: gl.constexpr,
+    TILES_PER_BAND: gl.constexpr,
+    M_TILES_PER_BAND: gl.constexpr,
+    BAND_ELEMENTS: gl.constexpr,
+    BAND_BYTES: gl.constexpr,
+):
+  program = gl.program_id(0)
+  local_ptr = _gluon_packet_u64(packet, 4)
+  done = (local_ptr + DONE_OFFSET).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+  epochs = (local_ptr + EPOCH_OFFSET).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+  if program < WORKERS:
+    tile = program
+    while tile < GRID_MN:
+      _REGISTER_PIPELINE(
+          x_ptr,
+          dy_ptr,
+          output_ptr,
+          M,
+          N,
+          K,
+          1,
+          M,
+          N,
+          1,
+          N,
+          1,
+          BLOCK_M,
+          BLOCK_N,
+          BLOCK_K,
+          2,
+          4,
+          GRID_MN,
+          NUM_XCDS,
+          GROUP_SIZE_M,
+          B_ROW_MAJOR_KN=True,
+          A_COLUMN_MAJOR_MK=True,
+          TILE_ID=tile,
+      )
+      gl.barrier()
+      pid_m, _ = _GET_PIDS(
+          M,
+          N,
+          BLOCK_M,
+          BLOCK_N,
+          GRID_MN,
+          NUM_XCDS,
+          GROUP_SIZE_M,
+          tile,
+      )
+      band = pid_m // M_TILES_PER_BAND
+      gl.atomic_add(done + band, 1, sem="release", scope="sys")
+      tile += WORKERS
+  else:
+    band = program - WORKERS
+    if band < MOVERS:
+      epoch = (
+          gl.atomic_add(
+              epochs + band, 1, sem="acq_rel", scope="sys"
+          )
+          + 1
+      )
+      expected = epoch * TILES_PER_BAND
+      while gl.atomic_add(
+          done + band, 0, sem="acquire", scope="sys"
+      ) < expected:
+        pass
+      dev_comm = _gluon_packet_u64(packet, 0)
+      window = _gluon_packet_u64(packet, 2)
+      rank = gluon_cco.DevComm.rank(dev_comm)
+      if band != rank:
+        dst = gluon_cco.Window.lsa_ptr(
+            window, band, rank * BAND_BYTES
+        )
+        src = (output_ptr + band * BAND_ELEMENTS).to(
+            gl.uint64, bitcast=True
+        )
+        nbytes = src - src + BAND_BYTES
+        gluon_cco.Sdma.put_ptr(
+            dev_comm,
+            band,
+            dst,
+            src,
+            nbytes,
+            0,
+            coop=gluon_cco.CoopScope.BLOCK,
+            remote_signal=True,
+        )
+        gluon_cco.Sdma.quiet_queue(dev_comm, band, 0)
+
+
+def _dw_partial_persistent_sdma(x, dy, packet, workers: int = _PATHB_WORKERS):
+  if workers + _PATHB_MOVERS > 256:
+    raise ValueError(
+        f"workers + movers must fit 256 CUs, got {workers} + "
+        f"{_PATHB_MOVERS}"
+    )
+  return jt.triton_call(
+      x,
+      dy,
+      packet,
+      kernel=_dw_persistent_sdma_kernel,
+      M=_DW_M,
+      N=_DW_N,
+      K=_DW_K_LOCAL,
+      **_DW_GEMM,
+      WORKERS=workers,
+      MOVERS=_PATHB_MOVERS,
+      DONE_OFFSET=_PATHB_DONE_OFFSET,
+      EPOCH_OFFSET=_PATHB_EPOCH_OFFSET,
+      TILES_PER_BAND=_PATHB_TILES_PER_BAND,
+      M_TILES_PER_BAND=_DW_ROWS_PER_RANK // _DW_GEMM["BLOCK_M"],
+      BAND_ELEMENTS=_DW_BAND_ELEMENTS,
+      BAND_BYTES=_DW_BAND_BYTES,
+      extern_libs=_extern_libs(),
+      has_side_effect=True,
+      num_warps=8,
+      backend_options={"llvm_fn_attrs": (("amdgpu-agpr-alloc", "0,0"),)},
+      grid=(workers + _PATHB_MOVERS,),
+      out_type=jax.ShapeDtypeStruct((_DW_M, _DW_N), x.dtype),
+  )
+
+
 def _dw_partial(x, dy):
   if x.shape != (_DW_K_LOCAL, _DW_M) or dy.shape != (_DW_K_LOCAL, _DW_N):
     raise ValueError(f"unsupported local dW operands {x.shape} and {dy.shape}")
@@ -884,6 +1038,27 @@ def _dw_wait_kernel(
 
 
 @triton.jit
+def _dw_pathb_wait_kernel(
+    packet,
+    partial,
+    ready_out,
+    world: tl.constexpr,
+    epoch_offset: tl.constexpr,
+):
+  dev_comm = _packet_u64(packet, 0)
+  local_ptr = _packet_u64(packet, 4)
+  rank = tl.load(packet + 6).to(tl.int32)
+  epochs = (local_ptr + epoch_offset).to(
+      tl.pointer_type(tl.uint32), bitcast=True
+  )
+  epoch = tl.load(epochs + rank).to(tl.uint64)
+  for source in tl.static_range(0, world):
+    if source != rank:
+      _wait_sdma_acquire(dev_comm, source, epoch)
+  tl.store(ready_out, epoch.to(tl.uint32))
+
+
+@triton.jit
 def _dw_reduce_kernel(
     packet,
     partial,
@@ -963,6 +1138,40 @@ def _dw_reduce_scatter_local(x, dy, packet):
   )
 
 
+def _dw_reduce_scatter_local_pathb(x, dy, packet):
+  partial = _dw_partial_persistent_sdma(x, dy, packet)
+  ready = jt.triton_call(
+      packet,
+      partial,
+      kernel=_dw_pathb_wait_kernel,
+      world=_WORLD,
+      epoch_offset=_PATHB_EPOCH_OFFSET,
+      extern_libs=_extern_libs(),
+      has_side_effect=True,
+      num_warps=1,
+      grid=(1,),
+      out_type=jax.ShapeDtypeStruct((1,), jnp.uint32),
+  )
+  return jt.triton_call(
+      packet,
+      partial,
+      ready,
+      kernel=_dw_reduce_kernel,
+      world=_WORLD,
+      band_elements=_DW_BAND_ELEMENTS,
+      band_bytes=_DW_BAND_BYTES,
+      block=_DW_BLOCK,
+      num_programs=_DW_REDUCE_GRID,
+      extern_libs=_extern_libs(),
+      has_side_effect=True,
+      num_warps=4,
+      grid=(_DW_REDUCE_GRID,),
+      out_type=jax.ShapeDtypeStruct(
+          (_DW_ROWS_PER_RANK, _DW_N), x.dtype
+      ),
+  )
+
+
 @functools.partial(custom_partitioning, static_argnums=(3,))
 def _dw_reduce_scatter(x, dy, packet, params):
   del params
@@ -1025,6 +1234,68 @@ def dw_reduce_scatter(x, dy, packet):
   if dy.shape != (_DW_K_LOCAL * _WORLD, _DW_N):
     raise ValueError(f"unsupported global dy shape {dy.shape}")
   return _dw_reduce_scatter(x, dy, packet, ())
+
+
+@functools.partial(custom_partitioning, static_argnums=(3,))
+def _dw_reduce_scatter_pathb(x, dy, packet, params):
+  del params
+  marker = packet[0, 0].astype(x.dtype) * jnp.asarray(0, x.dtype)
+  return (x.T @ dy + marker).astype(x.dtype)
+
+
+def _dw_partition_pathb(params, mesh, arg_shapes, result_shapes):
+  del params, result_shapes
+  x, dy, packet = arg_shapes
+  x_spec = tuple(x.sharding.spec) + (None,) * (
+      x.ndim - len(x.sharding.spec)
+  )
+  dy_spec = tuple(dy.sharding.spec) + (None,) * (
+      dy.ndim - len(dy.sharding.spec)
+  )
+  if x_spec[0] is None or x_spec[0] != dy_spec[0]:
+    raise ValueError(
+        "Path B dW needs matching row shardings, got "
+        f"{x.sharding} and {dy.sharding}"
+    )
+  out_sharding = jax.sharding.NamedSharding(
+      mesh, jax.sharding.PartitionSpec(x_spec[0], None)
+  )
+
+  def lowered(local_x, local_dy, local_packet):
+    return _dw_reduce_scatter_local_pathb(
+        local_x, local_dy, local_packet
+    )
+
+  return (
+      mesh,
+      lowered,
+      out_sharding,
+      (x.sharding, dy.sharding, packet.sharding),
+  )
+
+
+_dw_reduce_scatter_pathb.def_partition(
+    _dw_partition_pathb,
+    infer_sharding_from_operands=_dw_infer,
+    sharding_rule=(
+        "(device local_rows) input_feature, "
+        "(device local_rows) output_feature, device word -> "
+        "(device local_feature) output_feature"
+    ),
+    reduction_factors=("local_rows",),
+    need_replication_factors=("input_feature", "word"),
+    local_rows=_DW_K_LOCAL,
+    local_feature=_DW_ROWS_PER_RANK,
+)
+
+
+def dw_reduce_scatter_pathb(x, dy, packet):
+  """Path B persistent GEMM with in-kernel SDMA publication."""
+  if x.shape != (_DW_K_LOCAL * _WORLD, _DW_M):
+    raise ValueError(f"unsupported global x shape {x.shape}")
+  if dy.shape != (_DW_K_LOCAL * _WORLD, _DW_N):
+    raise ValueError(f"unsupported global dy shape {dy.shape}")
+  return _dw_reduce_scatter_pathb(x, dy, packet, ())
 
 
 @triton.jit
