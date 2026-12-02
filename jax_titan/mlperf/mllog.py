@@ -25,26 +25,27 @@ import math
 import sys
 
 from jax_titan.mlperf import contract as contract_lib
+from jax_titan.observability import records
 
 # Operator providers that run GEMMs below bf16 (jax_titan.ops.providers).
 _LOW_PRECISION = ("fp8", "mxfp", "fp4")
 
 
-def run_shape(args: dict, num_devices: int) -> dict:
+def run_shape(start: dict) -> dict:
   """A trainer run's global batch, gradient accumulation, per-GPU micro-batch and
-  parallelism, as MLLOG counts them."""
+  parallelism, as MLLOG counts them, from its `start` event."""
+  args = start["args"]
+  p = records.parallelism(start)
   gbs = args["microbatches"] * args["microbatch_size"]
-  tp = args.get("tensor_parallel", 1)
-  if args.get("parallel") == "mpmd":
-    meshes = args["num_stages"] // args.get("stages_per_mesh", 1)
-    data_parallel = num_devices // meshes // tp
+  data = p["data_parallel"] * p["fsdp_parallel"]
+  if p["pipeline_parallel"] > 1:
     return {"global_batch_size": gbs, "gradient_accumulation_steps": args["microbatches"],
-            "micro_batch_size": args["microbatch_size"] // data_parallel,
-            "tensor_parallelism": tp, "pipeline_parallelism": meshes}
-  # dp and fsdp run the global batch as one batch over all devices.
-  data_parallel = num_devices // tp
+            "micro_batch_size": args["microbatch_size"] // data,
+            "tensor_parallelism": p["tensor_parallel"],
+            "pipeline_parallelism": p["pipeline_parallel"]}
+  # Without a pipeline the global batch runs as one batch over all devices.
   return {"global_batch_size": gbs, "gradient_accumulation_steps": 1,
-          "micro_batch_size": gbs // data_parallel, "tensor_parallelism": tp,
+          "micro_batch_size": gbs // data, "tensor_parallelism": p["tensor_parallel"],
           "pipeline_parallelism": 1}
 
 
@@ -107,7 +108,7 @@ class Listener:
   def _start(self, record: dict) -> None:
     c, log = self._c, self._log
     args = record["args"]
-    shape = run_shape(args, record["num_devices"])
+    shape = run_shape(record)
     self._check(args, shape)
     self._gbs = shape["global_batch_size"]
     t = _ms(record["main_start"])

@@ -1,11 +1,15 @@
 """Training FLOPs and communication of a Llama-family step, per op and per stage.
 
-  python -m jax_titan.observability.flops --model=llama3.1-8b --num_stages=2
-      [--stage_layers=17,15] [--seq_len=2048] [--microbatches=8] [--microbatch_size=4]
-      [--devices=8] [--tensor_parallel=1] [--reduce_grads=step] [--stage_fsdp] [--no-remat]
-      [--peak_tflops=1436] [--busbw_gbs=160] [--json OUT]
+  python -m jax_titan.observability.flops --model=llama3.1-8b --pipeline_parallel=2
+      [--num_stages=2] [--stage_layers=17,15] [--seq_len=2048] [--microbatches=8]
+      [--microbatch_size=4] [--devices=8] [--data_parallel=1] [--fsdp_parallel=4]
+      [--tensor_parallel=1] [--reduce_grads=step] [--no-remat] [--peak_tflops=1436]
+      [--busbw_gbs=160] [--json OUT]
 
-`--model` is a JAX-Titan Llama or `maxtext:<name>` (with MaxText installed).
+`--model` is a JAX-Titan Llama or `maxtext:<name>` (with MaxText installed). The
+parallelism takes the trainer's flags: the degrees multiply to `--devices`, and FSDP's is
+what the others leave unless given (`jax_titan.parallel.degrees`). The default is a
+pipeline of 2 device meshes with FSDP inside each.
 
 Model FLOPs follow the usual convention: a matmul's backward pass costs twice its forward
 (activation and weight gradients), so training costs three forward passes, and causal
@@ -16,10 +20,11 @@ softmax, the loss) are left out.
 
 Per stage it gives FLOPs, the time they take at `--peak_tflops` per GPU, and the layer
 split that balances executed FLOPs across stages (the last stage also holds the output
-head). Communication is the bytes each GPU sends per step: the gradient reduction inside a
-stage (a ring all-reduce, or with `--stage_fsdp` an all-gather of the weights and a
-reduce-scatter of the gradients), tensor-parallel all-reduces of activations, and the
-activations and gradients passed between stages. `--busbw_gbs` turns bytes into time.
+head). Communication is the bytes each GPU sends per step: the gradient reduction along
+the data axis of a device mesh (a ring all-reduce under data parallelism, or under FSDP an
+all-gather of the weights and a reduce-scatter of the gradients), tensor-parallel
+all-reduces of activations, and the activations and gradients passed between the stages
+of a pipeline. `--busbw_gbs` turns bytes into time.
 """
 
 import argparse
@@ -119,29 +124,32 @@ def stage_params(d: Dims, stage_layers) -> list[int]:
 
 
 def communication(d: Dims, seq_len: int, stage_layers, *, microbatches: int,
-                  microbatch_size: int, devices: int, tensor_parallel: int = 1,
-                  reduce_grads: str = "step", stage_fsdp: bool = False,
+                  microbatch_size: int, pipeline_parallel: int, data_parallel: int,
+                  fsdp_parallel: int, tensor_parallel: int = 1, reduce_grads: str = "step",
                   remat: bool = True) -> list[dict]:
-  """Bytes each GPU of each stage sends per step, by kind."""
+  """Bytes each GPU of each stage sends per step, by kind, under the degrees that
+  `jax_titan.parallel.degrees` gives. Without a pipeline a step reduces its gradients
+  once and no stage sends to another."""
   num_stages = len(stage_layers)
   tp = tensor_parallel
-  dp = devices // num_stages // tp
-  reductions = microbatches if reduce_grads == "microbatch" else 1
-  local_tokens = microbatch_size // dp * seq_len
+  pipeline = pipeline_parallel > 1
+  ranks = data_parallel * fsdp_parallel
+  reductions = microbatches if pipeline and reduce_grads == "microbatch" else 1
+  local_tokens = microbatch_size // ranks * seq_len
   out = []
   for i, (n, p) in enumerate(zip(stage_layers, stage_params(d, stage_layers))):
     # A ring all-reduce, or with FSDP an all-gather of the weights and a reduce-scatter
     # of the gradients: the same bytes either way.
-    grads = 2 * (dp - 1) / dp * (p / tp * PARAM_BYTES) * reductions
+    grads = 2 * (ranks - 1) / ranks * (p / tp * PARAM_BYTES) * reductions
     # Two all-reduces per layer forward (attention and MLP outputs), two backward, and
     # two more for the rematerialized forward.
     tp_bytes = (n * microbatches * (6 if remat else 4) * 2 * (tp - 1) / tp
                 * local_tokens * d.emb * ACT_BYTES) if tp > 1 else 0.0
     boundary = microbatches * local_tokens * d.emb * ACT_BYTES
-    pipeline = boundary * ((i < num_stages - 1) + (i > 0))
+    sent = boundary * ((i < num_stages - 1) + (i > 0)) if pipeline else 0.0
     out.append({"stage": i, "gradient_bytes": grads, "tensor_parallel_bytes": tp_bytes,
-                "pipeline_bytes": pipeline, "data_parallel": dp, "params": p,
-                "fsdp": stage_fsdp})
+                "pipeline_bytes": sent, "data_parallel": data_parallel,
+                "fsdp_parallel": fsdp_parallel, "params": p})
   return out
 
 
@@ -158,19 +166,29 @@ def model_dims(model: str):
   return Dims.of(cfg), cfg
 
 
-def report(model: str, *, num_stages: int = 2, stage_layers=None, seq_len: int = 2048,
+def report(model: str, *, pipeline_parallel: int = 2, data_parallel: int = 1,
+           fsdp_parallel: int | None = None, tensor_parallel: int = 1,
+           num_stages: int | None = None, stage_layers=None, seq_len: int = 2048,
            microbatches: int = 8, microbatch_size: int = 4, devices: int = 8,
-           tensor_parallel: int = 1, reduce_grads: str = "step", stage_fsdp: bool = False,
-           remat: bool = True, peak_tflops: float = 2500.0, busbw_gbs: float | None = None) -> dict:
+           reduce_grads: str = "step", remat: bool = True, peak_tflops: float = 2500.0,
+           busbw_gbs: float | None = None) -> dict:
+  """FLOPs and communication per op and per stage of a step on `devices` devices, with
+  the trainer's degrees of parallelism; `num_stages` defaults to `pipeline_parallel`."""
+  from jax_titan import parallel  # pylint: disable=g-import-not-at-top
+
+  pp, dp, fsdp, tp = parallel.degrees(
+      devices, pipeline_parallel=pipeline_parallel, data_parallel=data_parallel,
+      fsdp_parallel=fsdp_parallel, tensor_parallel=tensor_parallel)
+  num_stages = num_stages or pp
   d, _ = model_dims(model)
   stage_layers = list(stage_layers or even_split(d.layers, num_stages))
   tokens = microbatches * microbatch_size * seq_len
-  gpus_per_stage = devices // num_stages
+  gpus_per_stage = devices // pp
   stages = stage_flops(d, seq_len, stage_layers, remat=remat)
   comm = communication(d, seq_len, stage_layers, microbatches=microbatches,
-                       microbatch_size=microbatch_size, devices=devices,
-                       tensor_parallel=tensor_parallel, reduce_grads=reduce_grads,
-                       stage_fsdp=stage_fsdp, remat=remat)
+                       microbatch_size=microbatch_size, pipeline_parallel=pp, data_parallel=dp,
+                       fsdp_parallel=fsdp, tensor_parallel=tp, reduce_grads=reduce_grads,
+                       remat=remat)
   for s, c in zip(stages, comm):
     s["model_flops"] = s["model_flops_per_token"] * tokens
     s["executed_flops"] = s["executed_flops_per_token"] * tokens
@@ -183,6 +201,8 @@ def report(model: str, *, num_stages: int = 2, stage_layers=None, seq_len: int =
   model_flops = sum(s["model_flops"] for s in stages)
   return {
       "model": model, "seq_len": seq_len, "tokens_per_step": tokens, "devices": devices,
+      "parallelism": {"pipeline_parallel": pp, "data_parallel": dp, "fsdp_parallel": fsdp,
+                      "tensor_parallel": tp, "num_stages": num_stages},
       "stage_layers": stage_layers, "remat": remat, "peak_tflops": peak_tflops,
       "forward_flops_per_token": ops,
       "model_flops_per_token": model_flops / tokens,
@@ -197,15 +217,20 @@ def main(argv=None):
   parser = argparse.ArgumentParser(description=__doc__,
                                    formatter_class=argparse.RawDescriptionHelpFormatter)
   parser.add_argument("--model", default="llama3.1-8b")
-  parser.add_argument("--num_stages", type=int, default=2)
+  parser.add_argument("--pipeline_parallel", type=int, default=2,
+                      help="Device meshes of the pipeline; 1 is no pipeline.")
+  parser.add_argument("--data_parallel", type=int, default=1)
+  parser.add_argument("--fsdp_parallel", type=int, default=None,
+                      help="Default: what the other degrees leave of --devices.")
+  parser.add_argument("--tensor_parallel", type=int, default=1)
+  parser.add_argument("--num_stages", type=int, default=None,
+                      help="Default: --pipeline_parallel.")
   parser.add_argument("--stage_layers", default="")
   parser.add_argument("--seq_len", type=int, default=2048)
   parser.add_argument("--microbatches", type=int, default=8)
   parser.add_argument("--microbatch_size", type=int, default=4)
   parser.add_argument("--devices", type=int, default=8)
-  parser.add_argument("--tensor_parallel", type=int, default=1)
   parser.add_argument("--reduce_grads", default="step", choices=["step", "microbatch"])
-  parser.add_argument("--stage_fsdp", action="store_true")
   parser.add_argument("--remat", action=argparse.BooleanOptionalAction, default=True)
   parser.add_argument("--peak_tflops", type=float, default=2500.0,
                       help="Per GPU; 1436 is XLA's measured BF16 GEMM rate on MI355X.")
@@ -214,11 +239,17 @@ def main(argv=None):
   parser.add_argument("--json", default="")
   args = parser.parse_args(argv)
   layers = [int(n) for n in args.stage_layers.split(",")] if args.stage_layers else None
-  r = report(args.model, num_stages=args.num_stages, stage_layers=layers, seq_len=args.seq_len,
-             microbatches=args.microbatches, microbatch_size=args.microbatch_size,
-             devices=args.devices, tensor_parallel=args.tensor_parallel,
-             reduce_grads=args.reduce_grads, stage_fsdp=args.stage_fsdp, remat=args.remat,
-             peak_tflops=args.peak_tflops, busbw_gbs=args.busbw_gbs)
+  r = report(args.model, pipeline_parallel=args.pipeline_parallel,
+             data_parallel=args.data_parallel, fsdp_parallel=args.fsdp_parallel,
+             tensor_parallel=args.tensor_parallel, num_stages=args.num_stages,
+             stage_layers=layers, seq_len=args.seq_len, microbatches=args.microbatches,
+             microbatch_size=args.microbatch_size, devices=args.devices,
+             reduce_grads=args.reduce_grads, remat=args.remat, peak_tflops=args.peak_tflops,
+             busbw_gbs=args.busbw_gbs)
+  p = r["parallelism"]
+  print(f"PP {p['pipeline_parallel']} x DP {p['data_parallel']} x FSDP {p['fsdp_parallel']} x "
+        f"TP {p['tensor_parallel']} over {r['devices']} devices"
+        + (f", {p['num_stages']} stages" if p["num_stages"] > 1 else ""))
   print(f"{r['model']}: {r['model_flops_per_token'] / 1e9:.2f} GFLOP per token for training, "
         f"{r['tokens_per_step']} tokens per step; model {r['model_flops'] / 1e15:.2f} PFLOP, "
         f"executed {r['executed_flops'] / 1e15:.2f} PFLOP per step"

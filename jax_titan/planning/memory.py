@@ -91,22 +91,25 @@ def per_gpu(model: Model, layout: Layout) -> dict:
           "logits_bytes": logits, "total_bytes": total, "in_flight_microbatches": in_flight}
 
 
-def run_layout(args: dict, num_devices: int) -> Layout:
-  """The layout of a `jax_titan.trainer.train` run, from its start event's arguments."""
-  mpmd = args.get("parallel", "mpmd") == "mpmd"
-  stages = args.get("num_stages", 1) if mpmd else 1
-  tp = args.get("tensor_parallel", 1)
-  reduce_grads = args.get("reduce_grads") or ("microbatch" if ":" in args["model"] else "step")
+def run_layout(start: dict, layout: dict | None = None) -> Layout:
+  """The layout of a `jax_titan.trainer.train` run, from its start and layout events
+  (`jax_titan.observability.records.parallelism`). Its `data_parallel` is the data axis of
+  a device mesh, the degree of DP times that of FSDP, and `fsdp` says FSDP's is above 1."""
+  from jax_titan.observability import records  # pylint: disable=g-import-not-at-top
+
+  args = start["args"]
+  p = records.parallelism(start, layout)
+  pipeline = p["pipeline_parallel"] > 1
   microbatches, size = args.get("microbatches", 8), args.get("microbatch_size", 4)
-  if not mpmd:  # dp and fsdp run all microbatches as one batch
+  if not pipeline:  # all microbatches run as one batch
     microbatches, size = 1, microbatches * size
   return Layout(
-      data_parallel=num_devices // (stages * tp), tensor_parallel=tp, pipeline_stages=stages,
-      fsdp=bool(args.get("stage_fsdp")) or args.get("parallel") == "fsdp",
-      microbatch_size=size, microbatches=microbatches, seq_len=args.get("seq_len", 2048),
-      remat=args.get("remat", True),
-      schedule="gpipe" if str(args.get("schedule")).upper() == "GPIPE" else "1f1b",
-      grad_copies=mpmd and stages > 1 and reduce_grads == "step")
+      data_parallel=p["data_parallel"] * p["fsdp_parallel"],
+      tensor_parallel=p["tensor_parallel"], pipeline_stages=p["pipeline_parallel"],
+      fsdp=p["fsdp_parallel"] > 1, microbatch_size=size, microbatches=microbatches,
+      seq_len=args.get("seq_len", 2048), remat=args.get("remat", True),
+      schedule="gpipe" if str(p["schedule"]).upper() == "GPIPE" else "1f1b",
+      grad_copies=p["reduce_grads"] == "step")
 
 
 def calibrate(run) -> dict:
@@ -122,7 +125,7 @@ def calibrate(run) -> dict:
     raise ValueError(f"{run} has no start or memory event")
   start = starts[0]
   model = models.from_name(start["args"]["model"])
-  layout = run_layout(start["args"], start["num_devices"])
+  layout = run_layout(start, next(iter(records.events(log, "layout")), None))
   floor = per_gpu(model, layout)["total_bytes"]
   peak = max(peaks) * 2**30
   return {"model": model.name, "layout": dataclasses.asdict(layout), "floor_bytes": floor,
