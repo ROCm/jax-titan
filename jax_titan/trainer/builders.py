@@ -1,44 +1,50 @@
 """The trainer's builders: one function per JAX-Titan model and per repository
-of models. A builder makes, from the flags, the model that `--model` names and
-gives it to a layout function; it returns the `Layout` and the `Workload`
-(`jax_titan.trainer.layout`). `build` finds the builder in `BUILDERS` by the
-module that implements the model (`jax_titan.models`).
+of models. A builder makes, from the flags and the `Parallelism` of the run
+(`jax_titan.parallel`), the model that `--model` names and gives both to
+`make_layout`; it returns the `Layout` and the `Workload`
+(`jax_titan.trainer.layout`). `build` resolves the `Parallelism` and finds the
+builder in `BUILDERS` by the module that implements the model
+(`jax_titan.models`).
+
+A builder says what its model has been run with, through `_takes`: beyond data
+parallelism and FSDP on one device mesh, which every model takes, more than
+one stage, FSDP inside a pipeline, tensor parallelism, and gradients reduced
+once per step. A `Parallelism` that asks for anything else is refused.
 
 A model of another repository trains as one stage, the repository's model
-called whole, with `--parallel=dp` or `fsdp`:
-`--model=maxtext:<name>` a MaxText model config (e.g. `maxtext:llama3.1-8b`
-or `maxtext:qwen3-8b`) on the token data, `--model=maxdiffusion:<name>`
-FLUX.1 (`flux-dev`, `flux-schnell`) or Wan 2.1 (`wan2.1-t2v-1.3b`) on
-synthetic rectified-flow batches, `--model=transformers:<name>` a decoder-only
-causal language model of Hugging Face transformers, a directory with a
-`config.json`, a model type or a model on the Hub, and
-`--model=diffusers:<name>` a denoiser of diffusers on synthetic batches. The
-last two run through torchax (`models/adapters/torch_bridge.py`) and
-rematerialize through the library's own gradient-checkpointing switch.
-MaxText's and MaxDiffusion's FLUX.1 attention is their own JAX
-implementation unless the ops policy names attention.
+called whole: `--model=maxtext:<name>` a MaxText model config (e.g.
+`maxtext:llama3.1-8b` or `maxtext:qwen3-8b`) on the token data,
+`--model=maxdiffusion:<name>` FLUX.1 (`flux-dev`, `flux-schnell`) or Wan 2.1
+(`wan2.1-t2v-1.3b`) on synthetic rectified-flow batches,
+`--model=transformers:<name>` a decoder-only causal language model of Hugging
+Face transformers, a directory with a `config.json`, a model type or a model
+on the Hub, and `--model=diffusers:<name>` a denoiser of diffusers on synthetic
+batches. The last two run through torchax (`models/adapters/torch_bridge.py`)
+and rematerialize through the library's own gradient-checkpointing switch.
+MaxText's and MaxDiffusion's FLUX.1 attention is their own JAX implementation
+unless the ops policy names attention.
 
-`--model=ideogram4` trains JAX-Titan's own Ideogram 4
-(`jax_titan.models.ideogram`) on synthetic rectified-flow batches or on a
-cache of image tokens and text features (`jax_titan.data.ideogram`), and
+`--model=llama3.1-8b` trains JAX-Titan's Llama (`jax_titan.models.llama`) on
+token windows, with every strategy. `--model=ideogram4` trains JAX-Titan's own
+Ideogram 4 (`jax_titan.models.ideogram`) on synthetic rectified-flow batches or
+on a cache of image tokens and text features (`jax_titan.data.ideogram`), and
 `--model=maxdiffusion:ideogram4` the model of MaxDiffusion's Ideogram branch
-on the same batches. They run as a Shardy MPMD pipeline with data parallelism
-inside each stage, reducing gradients in every microbatch's backward pass.
-Ideogram 4's attention does not follow the ops policy: JAX-Titan's model passes
-a mask, which the providers decline, and the branch's model runs its own
-attention. `--model=command-a-plus` trains JAX-Titan's Command A+
+on the same batches; `--model=command-a-plus` trains JAX-Titan's Command A+
 (`jax_titan.models.command_a`) on token windows or on a cache of conversations
-(`jax_titan.data.command_a`), as one stage or, with its embedding frozen, as a
-pipeline. `--model=flux-dev` and `flux-schnell` train JAX-Titan's own FLUX.1
-(`jax_titan.models.flux`) on the synthetic batches of the two FLUX.1 adapters,
-as one stage, and `--model=llama3.1-8b` JAX-Titan's Llama
-(`jax_titan.models.llama`) on token windows, as one stage. For these,
-`--parallel=dp` runs the same stages, weights and batches as one data-parallel
-`jax.jit` program, the no-pipeline reference, and `--parallel=fsdp` also shards
-parameters and optimizer state.
+(`jax_titan.data.command_a`). These three run as one stage or as a pipeline
+with data parallelism inside each stage, Command A+ only with its embedding
+frozen. Ideogram 4's attention does not follow the ops policy: JAX-Titan's
+model passes a mask, which the providers decline, and the branch's model runs
+its own attention. `--model=flux-dev` and `flux-schnell` train JAX-Titan's own
+FLUX.1 (`jax_titan.models.flux`) on the synthetic batches of the two FLUX.1
+adapters, as one stage.
+
+The same stages without a pipeline, `--num_stages` without
+`--pipeline_parallel`, are one `jax.jit` program on one device mesh: the
+reference a pipeline is tested against.
 """
 
-import functools
+import dataclasses
 import json
 import os
 
@@ -47,9 +53,7 @@ from jax_titan.models import config
 from jax_titan.models.config import AdapterConfig
 from jax_titan.trainer.layout import EVAL_STEPS
 from jax_titan.trainer.layout import Layout
-from jax_titan.trainer.layout import mpmd_layout
-from jax_titan.trainer.layout import spmd_layout
-from jax_titan.trainer.layout import stage_topology
+from jax_titan.trainer.layout import make_layout
 from jax_titan.trainer.layout import Workload
 
 
@@ -73,6 +77,10 @@ def _dtype(args):
 
 def _stage_layers(args):
   return tuple(int(n) for n in args.stage_layers.split(",")) if args.stage_layers else None
+
+
+def _mpmd_options(args) -> tuple:
+  return tuple(json.loads(args.mpmd_options).items()) if args.mpmd_options else ()
 
 
 def _num_params(shapes) -> int:
@@ -111,13 +119,48 @@ def _needs_own_tokens(args, vocab_size: int):
         "hold: name its own token files (python -m jax_titan.data.text --tokenizer)")
 
 
-def _one_stage(args, ops: bool = False):
-  """Refuses what a model without pipeline stages cannot run as, and `--ops`
-  for one whose operators `jax_titan.ops` cannot reach."""
-  if args.parallel == "mpmd" or args.num_stages != 1:
+def _takes(model: str, parallelism, *names: str):
+  """`parallelism` for a model that has been run with what `names` say, beyond
+  data parallelism and FSDP on one device mesh: `stages` (more than one
+  stage), `pipeline_fsdp` (FSDP inside a pipeline), `tensor_parallel`, and
+  `reduce_per_step` (gradients reduced once per step).
+
+  Refuses a `Parallelism` that asks for anything else, and settles
+  `reduce_grads` in a pipeline: `step` for a model that takes it, else
+  `microbatch`.
+  """
+  p = parallelism
+  pipeline = p.pipeline_parallel > 1
+  if p.num_stages > 1 and "stages" not in names:
     raise NotImplementedError(
-        f"{args.model} has no pipeline: --parallel=dp or --parallel=fsdp, without --num_stages")
-  if args.ops and not ops:
+        f"{model} has no stages: no --pipeline_parallel and no --num_stages")
+  if pipeline and p.fsdp_parallel > 1 and "pipeline_fsdp" not in names:
+    raise NotImplementedError(
+        f"{model} has not run with FSDP inside a pipeline: write "
+        f"--data_parallel={p.fsdp_parallel}")
+  if p.tensor_parallel > 1 and "tensor_parallel" not in names:
+    raise NotImplementedError(f"{model} has not run with TP")
+  if p.reduce_grads == "step" and "reduce_per_step" not in names:
+    raise NotImplementedError(
+        f"{model} has not run with gradients reduced once per step: --reduce_grads=microbatch")
+  if pipeline and p.reduce_grads is None:
+    p = dataclasses.replace(
+        p, reduce_grads="step" if "reduce_per_step" in names else "microbatch")
+  return p
+
+
+def _divides(model: str, degree: int, **counts: int):
+  """Refuses a degree of tensor parallelism that does not divide every one of
+  `counts`, the units of the model's configuration that it splits."""
+  for name, count in counts.items():
+    if count % degree:
+      raise ValueError(
+          f"--tensor_parallel={degree} does not divide the {count} {name} of {model}")
+
+
+def _ops(args, reached: bool):
+  """Refuses `--ops` for a model whose operators `jax_titan.ops` cannot reach."""
+  if args.ops and not reached:
     raise NotImplementedError(f"{args.model} runs its own operators: no --ops")
 
 
@@ -135,26 +178,6 @@ def _synthetic_only(args):
     raise NotImplementedError(f"{args.model} trains on synthetic batches only")
 
 
-def _data_mesh(devices):
-  import jax  # pylint: disable=g-import-not-at-top
-  import numpy as np  # pylint: disable=g-import-not-at-top
-  from jax_titan import mpmd as jt_mpmd  # pylint: disable=g-import-not-at-top
-
-  return jax.sharding.Mesh(
-      np.asarray(devices).reshape(len(devices), 1), (jt_mpmd.DATA_AXIS, jt_mpmd.TENSOR_AXIS))
-
-
-def _keep_batch_sharded(mesh):
-  """A constraint that keeps a batch sharded along the data axis of `mesh`, so
-  that FSDP gathers the weights and not the activations."""
-  import jax  # pylint: disable=g-import-not-at-top
-  from jax_titan import mpmd as jt_mpmd  # pylint: disable=g-import-not-at-top
-
-  return functools.partial(
-      jax.lax.with_sharding_constraint,
-      shardings=jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec(jt_mpmd.DATA_AXIS)))
-
-
 def _routed_attention():
   """`jax_titan.ops.attention` when the ops policy names attention, else None.
 
@@ -167,24 +190,24 @@ def _routed_attention():
   return ops.attention if routed else None
 
 
-def _maxtext(args, devices, make_optimizer):
+def _maxtext(args, parallelism, make_optimizer):
   from jax_titan.models.adapters import maxtext as mt  # pylint: disable=g-import-not-at-top
 
   name = args.model.partition(":")[2]
   _options(args)
-  _one_stage(args, ops=True)
+  parallelism = _takes(args.model, parallelism)
   if not args.remat:
     raise NotImplementedError(
         f"{args.model}: MaxText rematerializes its scanned layers under every remat_policy")
   overrides = {"remat_policy": "full", **_overrides(args), "max_target_length": args.seq_len}
   cfg = mt.config(name, **overrides)
   _needs_own_tokens(args, cfg.vocab_size)
-  mesh = mt.mesh(cfg, devices)
+  mesh = mt.mesh(cfg, parallelism.devices)
   model = mt.AdapterModel(AdapterConfig("maxtext", name, tuple(overrides.items())), cfg, mesh,
-                          attention=_routed_attention(), fsdp=args.parallel == "fsdp")
+                          attention=_routed_attention(), fsdp=parallelism.fsdp_parallel > 1)
   tokens, split_batch = _token_batches(args)
-  layout = spmd_layout(args, mesh, model, make_optimizer(model.decays), tokens, tokens,
-                       split_batch)
+  layout = make_layout(args, parallelism, model, make_optimizer(model.decays), tokens, tokens,
+                       split_batch, mesh=mesh)
   tokens_per_step = args.microbatches * args.microbatch_size * args.seq_len
   work = Workload(
       num_params=_num_params(model.abstract(args.seed)),
@@ -195,12 +218,13 @@ def _maxtext(args, devices, make_optimizer):
   return layout, work
 
 
-def _transformers(args, devices, make_optimizer):
+def _transformers(args, parallelism, make_optimizer):
   from jax_titan.models.adapters import transformers as hf  # pylint: disable=g-import-not-at-top
 
   name = args.model.partition(":")[2]
   _options(args, "dtype")
-  _one_stage(args)
+  parallelism = _takes(args.model, parallelism)
+  _ops(args, False)
   overrides = _overrides(args)
   cfg = hf.config(name, **overrides)
   if cfg.model_type not in hf.VERIFIED:
@@ -213,8 +237,8 @@ def _transformers(args, devices, make_optimizer):
                        seed=args.seed, dtype=_dtype(args), remat=args.remat,
                        init_from=args.init_from)
   tokens, split_batch = _token_batches(args)
-  layout = spmd_layout(args, _data_mesh(devices), model, make_optimizer(model.decays),
-                       tokens, tokens, split_batch)
+  layout = make_layout(args, parallelism, model, make_optimizer(model.decays), tokens, tokens,
+                       split_batch)
   work = Workload(
       num_params=_num_params(model.abstract(args.seed)),
       tokens_per_step=args.microbatches * args.microbatch_size * args.seq_len,
@@ -253,14 +277,15 @@ def _flux_batches(args, *, in_channels, joint_attention_dim, pooled_projection_d
   return batches, text_tokens
 
 
-def _diffusers(args, devices, make_optimizer):
+def _diffusers(args, parallelism, make_optimizer):
   from jax_titan.models.adapters import diffusers as hfd  # pylint: disable=g-import-not-at-top
 
   name = args.model.partition(":")[2]
   _options(args, "dtype")
   _no_init_from(args)
   _synthetic_only(args)
-  _one_stage(args)
+  parallelism = _takes(args.model, parallelism)
+  _ops(args, False)
   overrides = {k: tuple(v) if isinstance(v, list) else v for k, v in _overrides(args).items()}
   cfg = hfd.config(name, **overrides)
   if cfg["_class_name"] not in hfd.FAMILIES:
@@ -274,8 +299,8 @@ def _diffusers(args, devices, make_optimizer):
       args, in_channels=c.in_channels, joint_attention_dim=c.joint_attention_dim,
       pooled_projection_dim=c.pooled_projection_dim, guidance_embeds=c.guidance_embeds)
   inputs, targets = _batch_specs(batches)
-  layout = spmd_layout(args, _data_mesh(devices), model, make_optimizer(model.decays),
-                       inputs, targets, lambda batch: batch)
+  layout = make_layout(args, parallelism, model, make_optimizer(model.decays), inputs, targets,
+                       lambda batch: batch)
   work = Workload(
       num_params=_num_params(model.abstract(args.seed)),
       tokens_per_step=args.microbatches * args.microbatch_size * batches.tokens,
@@ -285,19 +310,20 @@ def _diffusers(args, devices, make_optimizer):
   return layout, work
 
 
-def _maxdiffusion(args, devices, make_optimizer):
+def _maxdiffusion(args, parallelism, make_optimizer):
   name = args.model.partition(":")[2]
   _no_init_from(args)
   if name == "ideogram4":
-    return _ideogram(args, devices, make_optimizer, adapter=True)
+    return _ideogram(args, parallelism, make_optimizer, adapter=True)
   import jax.numpy as jnp  # pylint: disable=g-import-not-at-top
   from jax_titan.data import diffusion  # pylint: disable=g-import-not-at-top
   from jax_titan.models.adapters import maxdiffusion as md  # pylint: disable=g-import-not-at-top
 
   _options(args)
   _synthetic_only(args)
+  parallelism = _takes(args.model, parallelism)
   # FLUX.1's attention can run through jax_titan.ops; Wan 2.1's cannot.
-  _one_stage(args, ops=name not in md.WAN)
+  _ops(args, name not in md.WAN)
   overrides = {
       "dtype": "bfloat16",
       "weights_dtype": "float32",
@@ -306,7 +332,7 @@ def _maxdiffusion(args, devices, make_optimizer):
   }
   reference = AdapterConfig("maxdiffusion", name, tuple(overrides.items()))
   kwargs = overrides | {k: jnp.dtype(overrides[k]) for k in ("dtype", "weights_dtype")}
-  mesh, fsdp = _data_mesh(devices), args.parallel == "fsdp"
+  mesh, fsdp = parallelism.meshes[0], parallelism.fsdp_parallel > 1
   samples = args.microbatches * args.microbatch_size
   if name in md.WAN:
     cfg = {**md.WAN[name], **kwargs}
@@ -325,7 +351,7 @@ def _maxdiffusion(args, devices, make_optimizer):
         pooled_projection_dim=flux.pooled_projection_dim, guidance_embeds=flux.guidance_embeds)
     flops = samples * md.flux_flops_per_sample(flux, batches.tokens - text_tokens, text_tokens)
   inputs, targets = _batch_specs(batches)
-  layout = spmd_layout(args, mesh, model, make_optimizer(model.decays), inputs, targets,
+  layout = make_layout(args, parallelism, model, make_optimizer(model.decays), inputs, targets,
                        lambda batch: batch)
   work = Workload(
       num_params=_num_params(model.abstract(args.seed)),
@@ -336,23 +362,22 @@ def _maxdiffusion(args, devices, make_optimizer):
   return layout, work
 
 
-def _flux(args, devices, make_optimizer):
+def _flux(args, parallelism, make_optimizer):
   """JAX-Titan's FLUX.1 on the batches of `_flux_batches`."""
   from jax_titan.models import flux  # pylint: disable=g-import-not-at-top
 
   _options(args, "dtype")
   _no_init_from(args)
   _synthetic_only(args)
-  _one_stage(args, ops=True)
+  parallelism = _takes(args.model, parallelism)
   cfg = config.resolve(flux, args.model, overrides=_overrides(args))
-  mesh = _data_mesh(devices)
-  constrain = _keep_batch_sharded(mesh) if args.parallel == "fsdp" else None
+  constrain = parallelism.constrain if parallelism.fsdp_parallel > 1 else None
   model = flux.Model(cfg, dtype=_dtype(args), remat=args.remat, constrain=constrain)
   batches, text_tokens = _flux_batches(
       args, in_channels=cfg.in_channels, joint_attention_dim=cfg.joint_attention_dim,
       pooled_projection_dim=cfg.pooled_projection_dim, guidance_embeds=cfg.guidance_embeds)
   inputs, targets = _batch_specs(batches)
-  layout = spmd_layout(args, mesh, model, make_optimizer(model.decays), inputs, targets,
+  layout = make_layout(args, parallelism, model, make_optimizer(model.decays), inputs, targets,
                        lambda batch: batch)
   samples = args.microbatches * args.microbatch_size
   work = Workload(
@@ -364,23 +389,29 @@ def _flux(args, devices, make_optimizer):
   return layout, work
 
 
-def _llama(args, devices, make_optimizer):
+def _llama(args, parallelism, make_optimizer):
   """JAX-Titan's Llama on token windows."""
   from jax_titan.models import llama  # pylint: disable=g-import-not-at-top
   from jax_titan.observability import flops as flops_lib  # pylint: disable=g-import-not-at-top
 
   _options(args, "dtype")
   _no_init_from(args)
-  _one_stage(args, ops=True)
+  parallelism = _takes(args.model, parallelism, "stages", "pipeline_fsdp", "tensor_parallel",
+                       "reduce_per_step")
   cfg = config.resolve(llama, args.model, overrides=_overrides(args))
+  _divides(args.model, parallelism.tensor_parallel, query_heads=cfg.num_query_heads,
+           kv_heads=cfg.num_kv_heads, mlp_columns=cfg.mlp_dim, vocabulary_tokens=cfg.vocab_size)
   _needs_own_tokens(args, cfg.vocab_size)
-  mesh = _data_mesh(devices)
-  model = llama.Model(cfg, dtype=_dtype(args), remat=args.remat,
-                      constrain=_keep_batch_sharded(mesh))
-  tokens, _ = _token_batches(args)
-  # One microbatch of any size: a validation batch need not have the step's.
-  layout = spmd_layout(args, mesh, model, make_optimizer(model.decays), tokens, tokens,
-                       lambda batch: (batch[None, :, :-1], batch[None, :, 1:]))
+  model = llama.Model(cfg, num_stages=parallelism.num_stages, layers=parallelism.stage_layers,
+                      dtype=_dtype(args), remat=args.remat, constrain=parallelism.constrain)
+  tokens, split_batch = _token_batches(args)
+  if parallelism.pipeline_parallel == 1:
+    # One microbatch of any size: a validation batch need not have the step's.
+    def split_batch(batch):
+      return batch[None, :, :-1], batch[None, :, 1:]
+
+  layout = make_layout(args, parallelism, model, make_optimizer(model.decays), tokens, tokens,
+                       split_batch)
   seq = args.seq_len
   tokens_per_step = args.microbatches * args.microbatch_size * seq
   work = Workload(
@@ -394,7 +425,7 @@ def _llama(args, devices, make_optimizer):
   return layout, work
 
 
-def _ideogram(args, devices, make_optimizer, adapter: bool = False):
+def _ideogram(args, parallelism, make_optimizer, adapter: bool = False):
   """Ideogram 4: JAX-Titan's model or, with `adapter`, the one of MaxDiffusion's
   Ideogram branch (`--model=maxdiffusion:ideogram4`).
 
@@ -413,10 +444,10 @@ def _ideogram(args, devices, make_optimizer, adapter: bool = False):
 
   P = jax.sharding.PartitionSpec  # pylint: disable=invalid-name
 
-  mesh = _data_mesh(devices)
-  constrain = _keep_batch_sharded(mesh) if args.parallel == "fsdp" else None
-  kwargs = dict(num_stages=args.num_stages, blocks=_stage_layers(args), dtype=_dtype(args),
-                remat=args.remat, constrain=constrain)
+  parallelism = _takes(args.model, parallelism, "stages")
+  constrain = parallelism.constrain if parallelism.fsdp_parallel > 1 else None
+  kwargs = dict(num_stages=parallelism.num_stages, blocks=parallelism.stage_layers,
+                dtype=_dtype(args), remat=args.remat, constrain=constrain)
   schedule = {}
   if adapter:
     from jax_titan.models.adapters import ideogram as ig  # pylint: disable=g-import-not-at-top
@@ -489,12 +520,8 @@ def _ideogram(args, devices, make_optimizer, adapter: bool = False):
     x = {"img": img, "txt": text, "timestep": t, **batch_ids}
     return x, target
 
-  optimizer = make_optimizer(model.decays)
-  if args.parallel == "mpmd":
-    layout = mpmd_layout(args, stage_topology(args, devices, _data_mesh), model, optimizer,
-                         inputs, targets, lambda batch: batch)
-  else:
-    layout = spmd_layout(args, mesh, model, optimizer, inputs, targets, lambda batch: batch)
+  layout = make_layout(args, parallelism, model, make_optimizer(model.decays), inputs, targets,
+                       lambda batch: batch)
   samples = num_mb * mb
   work = Workload(
       num_params=_num_params(model.abstract(args.seed)),
@@ -507,7 +534,7 @@ def _ideogram(args, devices, make_optimizer, adapter: bool = False):
   return layout, work
 
 
-def _command_a(args, devices, make_optimizer):
+def _command_a(args, parallelism, make_optimizer):
   """Command A+ on token windows, or on a cache of conversations.
 
   With `--image_tiles`, every sequence of a synthetic batch opens with that
@@ -531,20 +558,21 @@ def _command_a(args, devices, make_optimizer):
   P = jax.sharding.PartitionSpec  # pylint: disable=invalid-name
 
   _options(args, "dtype", "freeze", "image_tiles")
+  parallelism = _takes(args.model, parallelism, "stages")
   tiles = args.image_tiles
   freeze = tuple(args.freeze.split(",")) if args.freeze else ()
   cfg = config.resolve(command_a, args.model, args.init_from, _overrides(args))
 
-  mesh = _data_mesh(devices)
-  constrain = _keep_batch_sharded(mesh) if args.parallel == "fsdp" else None
+  constrain = parallelism.constrain if parallelism.fsdp_parallel > 1 else None
   mb, num_mb, seq = args.microbatch_size, args.microbatches, args.seq_len
   cache = data.Cache.open(args.data) if os.path.isdir(args.data) else None
   if cache is not None:
     seq = cache.tokens.shape[1]
   # Conversations give microbatches different numbers of targets: the layouts without a
   # pipeline then take the pipeline's mean of the microbatches' means.
-  flat = cache is not None and args.parallel != "mpmd"
-  model = command_a.Model(cfg, num_stages=args.num_stages, layers=_stage_layers(args),
+  flat = cache is not None and parallelism.pipeline_parallel == 1
+  model = command_a.Model(cfg, num_stages=parallelism.num_stages,
+                          layers=parallelism.stage_layers,
                           dtype=_dtype(args), remat=args.remat, constrain=constrain,
                           images=tiles > 0, freeze=freeze, microbatches=num_mb if flat else 1)
   b = (num_mb, mb)
@@ -598,12 +626,8 @@ def _command_a(args, devices, make_optimizer):
       x = {"tokens": window[..., :-1], "pixels": rng.standard_normal(pixel_shape, np.float32)}
       return x, np.where(window == cfg.image_token_id, -1, window)[..., 1:]
 
-  optimizer = make_optimizer(model.decays)
-  if args.parallel == "mpmd":
-    layout = mpmd_layout(args, stage_topology(args, devices, _data_mesh), model, optimizer,
-                         inputs, tokens, split_batch)
-  else:
-    layout = spmd_layout(args, mesh, model, optimizer, inputs, tokens, split_batch)
+  layout = make_layout(args, parallelism, model, make_optimizer(model.decays), inputs, tokens,
+                       split_batch)
   tokens_per_step = num_mb * mb * seq
   # Not the stages' parameters: with several stages the embedding is held twice.
   shapes = jax.eval_shape(lambda: command_a.init_params(cfg, jax.random.key(0), tiles > 0))
@@ -634,16 +658,26 @@ BUILDERS = {
 def build(args, devices, make_optimizer) -> tuple[Layout, Workload]:
   """The layout and workload of `--model`, from the builder of its module.
 
-  `make_optimizer(decays)` gives the optimizer for a model's `decays(path,
-  leaf)`, which says which parameters take weight decay.
+  The `Parallelism` of the run is resolved here from the flags and `devices`,
+  and given to the builder. `make_optimizer(decays)` gives the optimizer for a
+  model's `decays(path, leaf)`, which says which parameters take weight decay.
   """
-  if args.stage_fsdp or args.tensor_parallel != 1:
-    raise NotImplementedError(f"{args.model} takes neither --stage_fsdp nor --tensor_parallel")
-  if args.parallel == "mpmd" and args.reduce_grads != "microbatch":
-    raise NotImplementedError(f"{args.model} reduces gradients per microbatch only")
-  if args.parallel != "mpmd" and (args.microbatches * args.microbatch_size) % len(devices):
+  from jax_titan import parallel  # pylint: disable=g-import-not-at-top
+
+  parallelism = parallel.resolve(
+      devices, pipeline_parallel=args.pipeline_parallel, data_parallel=args.data_parallel,
+      fsdp_parallel=args.fsdp_parallel, tensor_parallel=args.tensor_parallel,
+      num_stages=args.num_stages, stage_layers=_stage_layers(args), schedule=args.schedule,
+      reduce_grads=args.reduce_grads, per_device=args.per_device,
+      mpmd_options=_mpmd_options(args))
+  size = parallelism.data_axis_size
+  if parallelism.pipeline_parallel > 1:
+    if args.microbatch_size % size:
+      raise ValueError(
+          f"--microbatch_size={args.microbatch_size} does not split across the {size} devices "
+          "of a device mesh's data axis")
+  elif (args.microbatches * args.microbatch_size) % size:
     raise ValueError(
-        f"--parallel={args.parallel} splits all {args.microbatches * args.microbatch_size} "
-        f"sequences of a step across {len(devices)} devices"
-    )
-  return BUILDERS[models.module_of(args.model)](args, devices, make_optimizer)
+        f"the {args.microbatches * args.microbatch_size} sequences of a step do not split "
+        f"across the {size} devices of the data axis")
+  return BUILDERS[models.module_of(args.model)](args, parallelism, make_optimizer)
