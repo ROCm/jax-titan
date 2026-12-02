@@ -155,19 +155,30 @@ def decays(path: tuple, leaf) -> bool:
                               "final_norm_bias")
 
 
-def init_params(cfg: CommandAConfig, key: jax.Array, images: bool = True) -> dict:
-  """Random fp32 parameters, layers and experts stacked; with `images`, also
-  those of the vision tower and the projector.
+def init_stage_params(cfg: CommandAConfig, key: jax.Array, stage: int, layers: Sequence[int],
+                      images: bool = True) -> dict:
+  """Random fp32 parameters of stage `stage` of the model cut into `layers`
+  layers per stage, as `Model.split` cuts those of `init_params`; with
+  `images`, the first stage also holds the vision tower and the projector.
 
   Weights are normal with variance 1 / fan-in, biases zero and norm weights one.
+  A layer draws its weights from `key` and its index in the whole model, so a
+  stage draws only its own layers and `key` gives the same weights for every
+  cut, the embedding of the first stage and of the last included.
   """
-  n, e, f, d = cfg.num_hidden_layers, cfg.hidden_size, cfg.intermediate_size, cfg.head_dim
+  first, n = sum(layers[:stage]), layers[stage]
+  last = stage == len(layers) - 1
+  e, f, d = cfg.hidden_size, cfg.intermediate_size, cfg.head_dim
   q, kv, x = cfg.num_attention_heads * d, cfg.num_key_value_heads * d, cfg.num_experts
   shared = f * cfg.num_shared_experts
-  keys = iter(jax.random.split(key, 24))
+  ks = jax.random.split(key, 13)
 
-  def weight(*shape):
-    return shape[-2] ** -0.5 * jax.random.normal(next(keys), shape, jnp.float32)
+  def weight(k, *shape):
+    return shape[-2] ** -0.5 * jax.random.normal(k, shape, jnp.float32)
+
+  def stacked(k, *shape):
+    layer_keys = jax.vmap(lambda layer: jax.random.fold_in(k, layer))(first + jnp.arange(n))
+    return jax.vmap(lambda layer_key: weight(layer_key, *shape))(layer_keys)
 
   def ones(*shape):
     return jnp.ones(shape, jnp.float32)
@@ -176,50 +187,63 @@ def init_params(cfg: CommandAConfig, key: jax.Array, images: bool = True) -> dic
     return jnp.zeros(shape, jnp.float32)
 
   params = {
-      "embed": e ** -0.5 * jax.random.normal(next(keys), (cfg.vocab_size, e), jnp.float32),
       "layers": {
           "norm": ones(n, e),
-          "wq": weight(n, e, q),
-          "wk": weight(n, e, kv),
-          "wv": weight(n, e, kv),
-          "wo": weight(n, q, e),
-          "w_router": weight(n, e, x),
-          "w_gate": weight(n, x, e, f),
-          "w_up": weight(n, x, e, f),
-          "w_down": weight(n, x, f, e),
-          "shared_gate": weight(n, e, shared),
-          "shared_up": weight(n, e, shared),
-          "shared_down": weight(n, shared, e),
+          "wq": stacked(ks[0], e, q),
+          "wk": stacked(ks[1], e, kv),
+          "wv": stacked(ks[2], e, kv),
+          "wo": stacked(ks[3], q, e),
+          "w_router": stacked(ks[4], e, x),
+          "w_gate": stacked(ks[5], x, e, f),
+          "w_up": stacked(ks[6], x, e, f),
+          "w_down": stacked(ks[7], x, f, e),
+          "shared_gate": stacked(ks[8], e, shared),
+          "shared_up": stacked(ks[9], e, shared),
+          "shared_down": stacked(ks[10], shared, e),
       },
-      "final_norm": ones(e),
   }
-  if not images:
-    return params
-  m, v, g = cfg.vision_num_hidden_layers, cfg.vision_hidden_size, cfg.vision_intermediate_size
-  a = cfg.alignment_intermediate_size
-  patches = (cfg.vision_image_size // cfg.vision_patch_size) ** 2
-  params["vision"] = {
-      "w_patch": weight(cfg.vision_num_channels * cfg.vision_patch_size**2, v),
-      "b_patch": zeros(v),
-      "positions": v ** -0.5 * jax.random.normal(next(keys), (patches, v), jnp.float32),
-      "layers": {
-          "norm1": ones(m, v), "norm1_bias": zeros(m, v),
-          "wq": weight(m, v, v), "bq": zeros(m, v),
-          "wk": weight(m, v, v), "bk": zeros(m, v),
-          "wv": weight(m, v, v), "bv": zeros(m, v),
-          "wo": weight(m, v, v), "bo": zeros(m, v),
-          "norm2": ones(m, v), "norm2_bias": zeros(m, v),
-          "w1": weight(m, v, g), "b1": zeros(m, g),
-          "w2": weight(m, g, v), "b2": zeros(m, v),
-      },
-      "final_norm": ones(v),
-      "final_norm_bias": zeros(v),
-  }
-  params["projector"] = {
-      "w1": weight(v * cfg.downsample_factor**2, a), "b1": zeros(a),
-      "w2": weight(a // 2, e), "b2": zeros(e),
-  }
+  if stage == 0 or last:
+    params["embed"] = e ** -0.5 * jax.random.normal(ks[11], (cfg.vocab_size, e), jnp.float32)
+  if stage == 0 and images:
+    m, v, g = cfg.vision_num_hidden_layers, cfg.vision_hidden_size, cfg.vision_intermediate_size
+    a = cfg.alignment_intermediate_size
+    patches = (cfg.vision_image_size // cfg.vision_patch_size) ** 2
+    keys = iter(jax.random.split(ks[12], 10))
+
+    def tower(*shape):
+      return weight(next(keys), *shape)
+
+    params["vision"] = {
+        "w_patch": tower(cfg.vision_num_channels * cfg.vision_patch_size**2, v),
+        "b_patch": zeros(v),
+        "positions": v ** -0.5 * jax.random.normal(next(keys), (patches, v), jnp.float32),
+        "layers": {
+            "norm1": ones(m, v), "norm1_bias": zeros(m, v),
+            "wq": tower(m, v, v), "bq": zeros(m, v),
+            "wk": tower(m, v, v), "bk": zeros(m, v),
+            "wv": tower(m, v, v), "bv": zeros(m, v),
+            "wo": tower(m, v, v), "bo": zeros(m, v),
+            "norm2": ones(m, v), "norm2_bias": zeros(m, v),
+            "w1": tower(m, v, g), "b1": zeros(m, g),
+            "w2": tower(m, g, v), "b2": zeros(m, v),
+        },
+        "final_norm": ones(v),
+        "final_norm_bias": zeros(v),
+    }
+    params["projector"] = {
+        "w1": tower(v * cfg.downsample_factor**2, a), "b1": zeros(a),
+        "w2": tower(a // 2, e), "b2": zeros(e),
+    }
+  if last:
+    params["final_norm"] = ones(e)
   return params
+
+
+def init_params(cfg: CommandAConfig, key: jax.Array, images: bool = True) -> dict:
+  """Random fp32 parameters, layers and experts stacked; with `images`, also
+  those of the vision tower and the projector: those of the model as one stage
+  (`init_stage_params`)."""
+  return init_stage_params(cfg, key, 0, (cfg.num_hidden_layers,), images)
 
 
 def _layer_norm(x: jax.Array, weight: jax.Array, eps: float,
@@ -460,12 +484,15 @@ class Model:
     return params
 
   def init(self, seed: int = 0) -> tuple[dict, ...]:
-    """Stage parameters, randomly initialized."""
-    return self.split(jax.jit(self._init)(jax.random.key(seed)))
+    """Stage parameters, randomly initialized: the same weights for every cut
+    of the model."""
+    key = jax.random.key(seed)
+    return tuple(init_stage_params(self.config, key, i, self.layers, self.images)
+                 for i in range(self.num_stages))
 
   def abstract(self, seed: int = 0) -> tuple[dict, ...]:
     """ShapeDtypeStructs of `init(seed)`, without initializing."""
-    return jax.eval_shape(lambda: self.split(self._init(jax.random.key(seed))))
+    return jax.eval_shape(lambda: self.init(seed))
 
   def load(self, path: str) -> tuple[dict, ...]:
     """Stage parameters, on one device, from `init_params`-shaped parameters
