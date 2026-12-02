@@ -160,21 +160,24 @@ def predict(model: models.Model, gpu: gpus_lib.GPU, lo: Layout, *, compute_effic
           "compute_efficiency": compute_efficiency, "gemm_tflops": rate / 1e12}
 
 
-def run_layout(start: dict) -> Layout:
-  """The layout of a `jax_titan.trainer.train` run, from its start event."""
+def run_layout(start: dict, layout: dict | None = None) -> Layout:
+  """The layout of a `jax_titan.trainer.train` run, from its start and layout events
+  (`jax_titan.observability.records.parallelism`). Without a pipeline a step reduces its
+  gradients once."""
+  from jax_titan.observability import records  # pylint: disable=g-import-not-at-top
+
   a = start["args"]
-  mpmd = a.get("parallel", "mpmd") == "mpmd"
-  pp = a.get("num_stages", 1) if mpmd else 1
+  p = records.parallelism(start, layout)
+  pipeline = p["pipeline_parallel"] > 1
   microbatches, size = a.get("microbatches", 8), a.get("microbatch_size", 4)
-  if not mpmd:
+  if not pipeline:
     microbatches, size = 1, microbatches * size
   return Layout(
-      gpus=start["num_devices"], tp=a.get("tensor_parallel", 1), pp=pp,
-      fsdp=bool(a.get("stage_fsdp")) or a.get("parallel") == "fsdp",
-      microbatches=microbatches, microbatch_size=size, seq_len=a.get("seq_len", 2048),
-      remat=a.get("remat", True),
-      schedule=SCHEDULES.get(str(a.get("schedule") or "ONE_FWD_ONE_BWD"), "1f1b"),
-      reduce_grads=a.get("reduce_grads") or ("microbatch" if ":" in a["model"] else "step"))
+      gpus=start["num_devices"], tp=p["tensor_parallel"], pp=p["pipeline_parallel"],
+      fsdp=p["fsdp_parallel"] > 1, microbatches=microbatches, microbatch_size=size,
+      seq_len=a.get("seq_len", 2048), remat=a.get("remat", True),
+      schedule=SCHEDULES.get(str(p["schedule"] or "ONE_FWD_ONE_BWD"), "1f1b"),
+      reduce_grads=p["reduce_grads"] or "step")
 
 
 def measured_parts(run_dir) -> dict:
@@ -193,6 +196,7 @@ def measured_parts(run_dir) -> dict:
     out.update({k: busiest[k] * per_step for k in ("compute", "collective", "copy", "idle")})
   log = records.read(run / "train.jsonl")
   out["start"] = records.events(log, "start")[0]
+  out["layout"] = next(iter(records.events(log, "layout")), None)
   return out
 
 
@@ -319,7 +323,8 @@ def main(argv=None):
   measured = None
   if args.calibrate:
     measured = measured_parts(args.calibrate)
-    lo = dataclasses.replace(run_layout(measured["start"]), gpus_per_node=gpn)
+    lo = dataclasses.replace(run_layout(measured["start"], measured["layout"]),
+                             gpus_per_node=gpn)
     model = models.from_name(args.model or measured["start"]["args"]["model"])
   else:
     if not args.model:

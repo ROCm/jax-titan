@@ -238,9 +238,9 @@ def _losses(tmp_path, *flags):
 
 
 def test_layouts_agree_under_mlperf_adamw(tmp_path):
-  dp = _losses(tmp_path, "--parallel=dp")
+  dp = _losses(tmp_path, "--data_parallel=8")
   assert len(dp) == 8 and dp[-1] < dp[0]
-  np.testing.assert_allclose(_losses(tmp_path, "--parallel=fsdp"), dp, rtol=1e-5)
+  np.testing.assert_allclose(_losses(tmp_path, "--fsdp_parallel=8"), dp, rtol=1e-5)
 
 
 def _megatron_data(tmp_path):
@@ -255,7 +255,7 @@ def _train(tmp_path, name, *flags, check=True):
   log = tmp_path / f"{name}.jsonl"
   result = subprocess.run(
       [sys.executable, "-m", "jax_titan.trainer.train", "--platform=cpu", "--model=llama3-test",
-       "--parallel=dp", "--seq_len=32", "--microbatches=2", "--microbatch_size=8",
+       "--data_parallel=8", "--seq_len=32", "--microbatches=2", "--microbatch_size=8",
        "--warmup_steps=1", "--step_timeout=0", "--seed=3", f"--log_file={log}", *flags],
       capture_output=True, text=True, check=False, cwd=REPO,
       env={**__import__("os").environ, "JAX_TITAN_ROOT": str(tmp_path / "root")})
@@ -292,7 +292,8 @@ def test_validation_loss_is_the_mean_over_tokens(tmp_path):
   np.testing.assert_allclose(losses[1:], [losses[0]] * 2, rtol=1e-5)
 
 
-@pytest.mark.parametrize("layout", [["--parallel=dp"], ["--parallel=fsdp"]])
+@pytest.mark.parametrize("layout", [["--data_parallel=8"],
+                                    ["--data_parallel=1", "--fsdp_parallel=8"]])
 def test_synthetic_warmup_trains_from_the_initial_state(tmp_path, layout):
   """Warm-up steps and a validation pass on synthetic tokens leave no trace: the run
   then trains and validates as one without them, and its clock starts after them."""

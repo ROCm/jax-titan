@@ -94,7 +94,7 @@ def hyperparameters(config: dict, contract: contract_lib.Contract, argv: list[st
                      f"open, not {submission}")
   hparams = contract.hyperparameters(
       global_batch_size=gbs, base_lr=config["base_lr"], warmup_steps=config["warmup_steps"],
-      gradient_accumulation_steps=args.microbatches if args.parallel == "mpmd" else 1)
+      gradient_accumulation_steps=args.microbatches if args.pipeline_parallel > 1 else 1)
   contract.check(hparams)
   return hparams
 

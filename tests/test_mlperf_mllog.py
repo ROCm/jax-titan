@@ -13,6 +13,7 @@ import pytest
 
 from jax_titan.data import megatron
 from jax_titan.mlperf import contract
+from jax_titan.mlperf import mllog as mllog_lib
 from jax_titan.mlperf import run
 from jax_titan.observability import records
 
@@ -50,7 +51,9 @@ def _args(argv):
 def test_runner_derives_the_trainer_flags_from_the_contract():
   _, argv, hparams = run.prepare(_config(), data_dir="/data", seed=7)
   flags = dict(f[2:].split("=", 1) for f in argv)
-  assert flags["parallel"] == "fsdp" and flags["ops"] == "attention=te"
+  # FSDP over all devices, the trainer's default.
+  assert not {"pipeline_parallel", "data_parallel", "fsdp_parallel"} & flags.keys()
+  assert flags["microbatch_size"] == "32" and flags["ops"] == "attention=te"
   assert flags["model"] == "llama3.1-8b"
   assert flags["seq_len"] == "8192" and flags["steps"] == "1200000"
   assert flags["lr"] == "0.0008" and flags["warmup_steps"] == "128"
@@ -78,8 +81,7 @@ def test_runner_draws_a_seed():
     (["--model=llama3-test"], [], "--model"),
     (["--init_from=/ckpt"], [], "--init_from"),
     (["--eval_batches=2", "--lr=1"], [], "--eval_batches, --lr"),
-    (["--parallel=fsdp", "--microbatches=2", "--microbatch_size=32"], [],
-     "is not the global batch of 32"),
+    (["--microbatches=2", "--microbatch_size=32"], [], "is not the global batch of 32"),
 ])
 def test_runner_refuses_what_the_contract_sets(trainer, extra, message):
   with pytest.raises(contract.ContractError, match=message):
@@ -180,6 +182,22 @@ def test_mllog_refuses_hyperparameters_the_run_does_not_use():
                  bench, hparams, config_filename=CONFIG.name)
 
 
+def test_run_shape_counts_the_parallelism():
+  argv = ["--model=llama3-test", "--microbatches=4", "--microbatch_size=8"]
+  pipeline = mllog_lib.run_shape({"args": _args(argv + ["--pipeline_parallel=2"]),
+                                  "num_devices": 8})
+  assert pipeline == {"global_batch_size": 32, "gradient_accumulation_steps": 4,
+                      "micro_batch_size": 2, "tensor_parallelism": 1, "pipeline_parallelism": 2}
+  fsdp = mllog_lib.run_shape({"args": _args(argv + ["--tensor_parallel=2"]), "num_devices": 8})
+  assert fsdp == {"global_batch_size": 32, "gradient_accumulation_steps": 1,
+                  "micro_batch_size": 8, "tensor_parallelism": 2, "pipeline_parallelism": 1}
+  # A record from before the flags changed: --parallel=mpmd, 2 stages and 8 GPUs.
+  old = records.read(REPO / "docs/results/2026-11-07/llama3.1-8b_pp2_run-dir/train.jsonl")
+  assert mllog_lib.run_shape(records.events(old, "start")[0]) == {
+      "global_batch_size": 32, "gradient_accumulation_steps": 8, "micro_batch_size": 1,
+      "tensor_parallelism": 1, "pipeline_parallelism": 2}
+
+
 # --- a trial on CPU ---
 
 _DRIVER = """
@@ -207,7 +225,7 @@ config = {
     "global_batch_size": 16, "base_lr": 1e-3, "warmup_steps": 1,
     "precision": {"linear": "bfloat16", "attn": "bfloat16", "comm": "bfloat16"},
     "eval_batch_size": 8, "synthetic_warmup": 1,
-    "trainer": ["--platform=cpu", "--parallel=dp", "--microbatches=2", "--microbatch_size=8",
+    "trainer": ["--platform=cpu", "--data_parallel=8", "--microbatches=2", "--microbatch_size=8",
                 "--step_timeout=0", "--log_file=" + log_file],
 }
 _, argv, hparams = run.prepare(config, data_dir=data_dir, seed=5, contract=toy)

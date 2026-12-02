@@ -7,6 +7,5 @@
   "precision": {"linear": "bfloat16", "attn": "bfloat16", "comm": "bfloat16"},
   "eval_batch_size": 32,
   "synthetic_warmup": 2,
-  "trainer": ["--parallel=fsdp", "--microbatches=1", "--microbatch_size=32",
-              "--ops=attention=te"]
+  "trainer": ["--microbatches=1", "--microbatch_size=32", "--ops=attention=te"]
 }

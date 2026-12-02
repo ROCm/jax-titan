@@ -112,7 +112,7 @@ def test_flops_model_matches_the_trainer_and_balances_stages():
   from jax_titan.observability import flops  # pylint: disable=g-import-not-at-top
 
   cfg = llama.CONFIGS["llama3.1-8b"]
-  r = flops.report("llama3.1-8b", num_stages=2, seq_len=2048)
+  r = flops.report("llama3.1-8b", pipeline_parallel=2, seq_len=2048)
   assert r["model_flops_per_token"] == pytest.approx(cfg.flops_per_token(2048), rel=1e-4)
   layer = sum(flops.layer_forward(flops.Dims.of(cfg), 2048).values())
   recompute = cfg.num_layers * layer * r["tokens_per_step"]
@@ -120,10 +120,15 @@ def test_flops_model_matches_the_trainer_and_balances_stages():
   assert flops.recompute_flops_per_token(cfg, 2048, True) * r["tokens_per_step"] == recompute
   # The last stage also holds the output head.
   assert r["balanced_split"] == [17, 15]
+  # Two device meshes of 4 GPUs, FSDP's degree what the pipeline leaves.
+  assert r["parallelism"] == {"pipeline_parallel": 2, "data_parallel": 1, "fsdp_parallel": 4,
+                              "tensor_parallel": 1, "num_stages": 2}
   stage = r["stages"][0]
   assert stage["gradient_bytes"] == pytest.approx(2 * 3 / 4 * stage["params"] * 4)
   per_microbatch = flops.report("llama3.1-8b", reduce_grads="microbatch")["stages"][0]
   assert per_microbatch["gradient_bytes"] == pytest.approx(8 * stage["gradient_bytes"])
+  whole = flops.report("llama3.1-8b", pipeline_parallel=1, data_parallel=8)["stages"][0]
+  assert whole["pipeline_bytes"] == 0 and whole["data_parallel"] == 8
 
 
 def test_bench_speedups():
@@ -231,7 +236,7 @@ def test_restart_rehearsal(tmp_path):
   run = tmp_path / "run"
   # A small state and long steps: the checkpoint of step 3 is written before step 5 ends.
   common = [sys.executable, "-m", "jax_titan.trainer.train", "--platform=cpu",
-            "--model=llama3-test", '--model_overrides={"vocab_size": 4096}', "--parallel=dp",
+            "--model=llama3-test", '--model_overrides={"vocab_size": 4096}', "--data_parallel=8",
             "--data=synthetic", "--seq_len=1024", "--microbatches=4", "--microbatch_size=4",
             "--steps=8", "--warmup_steps=1", "--checkpoint_every=3",
             f"--checkpoint_dir={tmp_path / 'ckpt'}", f"--run_dir={run}", "--power_sample_s=0"]
@@ -251,7 +256,7 @@ def test_trainer_run_dir(tmp_path):
   run = tmp_path / "run"
   result = subprocess.run(
       [sys.executable, "-m", "jax_titan.trainer.train", "--platform=cpu", "--model=llama3-test",
-       "--parallel=dp", "--data=synthetic", "--seq_len=32", "--microbatches=4",
+       "--data_parallel=8", "--data=synthetic", "--seq_len=32", "--microbatches=4",
        "--microbatch_size=4", "--steps=6", "--warmup_steps=1", "--eval_every=3", "--eval_batches=2",
        "--checkpoint_every=3", f"--checkpoint_dir={tmp_path / 'ckpt'}", f"--run_dir={run}",
        "--power_sample_s=0"],
@@ -271,3 +276,34 @@ def test_trainer_run_dir(tmp_path):
   results = json.loads((run / "results.json").read_text())
   assert results["checkpoint"]["saves"] == 2 and len(results["eval"]) == 2
   assert results["startup_s"]["compile"] > 0
+  start, layout = records.events(log, "start")[0], records.events(log, "layout")[0]
+  assert records.parallelism(start, layout) == layout["parallelism"] == records.parallelism(start)
+  assert layout["parallelism"]["data_parallel"] == 8
+  assert results["config"]["data_parallel"] == 8
+
+
+def test_parallelism_of_records_before_and_after_the_flags_changed():
+  results = REPO / "docs" / "results"
+  log = records.read(results / "2026-11-07" / "llama3.1-8b_pp2_run-dir" / "train.jsonl")
+  start, layout = records.events(log, "start")[0], records.events(log, "layout")[0]
+  assert start["args"]["parallel"] == "mpmd" and "parallelism" not in layout
+  assert records.parallelism(start, layout) == {
+      "pipeline_parallel": 2, "data_parallel": 4, "fsdp_parallel": 1, "tensor_parallel": 1,
+      "num_stages": 2, "stage_layers": None, "schedule": "ZERO_BUBBLE_H1",
+      "reduce_grads": "step", "per_device": "vmap"}
+  start = records.events(records.read(results / "2026-11-11" / "llama3.1-8b_fsdp8.jsonl"),
+                         "start")[0]
+  p = records.parallelism(start)
+  assert (p["pipeline_parallel"], p["data_parallel"], p["fsdp_parallel"], p["num_stages"],
+          p["reduce_grads"]) == (1, 1, 8, 2, None)
+  # The flags of today without a layout event: FSDP's degree is what the others leave, and
+  # the model's builder settles the reduction.
+  from jax_titan.trainer import train  # pylint: disable=g-import-not-at-top
+  args = vars(train.parse_args(["--model=llama3-test", "--pipeline_parallel=2",
+                                "--stage_layers=3,1"]))
+  p = records.parallelism({"args": args, "num_devices": 8})
+  assert p == {"pipeline_parallel": 2, "data_parallel": 1, "fsdp_parallel": 4,
+               "tensor_parallel": 1, "num_stages": 2, "stage_layers": [3, 1],
+               "schedule": "ZERO_BUBBLE_H1", "reduce_grads": None, "per_device": "vmap"}
+  layout = {"parallelism": dict(p, reduce_grads="step")}
+  assert records.parallelism({"args": args, "num_devices": 8}, layout)["reduce_grads"] == "step"

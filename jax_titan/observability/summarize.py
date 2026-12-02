@@ -48,12 +48,11 @@ import statistics
 
 from jax_titan.observability import records as rec
 
+# Trainer arguments of a run's configuration, beside its parallelism (`rec.parallelism`).
 _CONFIG_KEYS = (
     "model", "model_overrides", "dtype", "freeze", "image_tiles", "timestep_mean",
-    "timestep_std", "parallel", "num_stages", "schedule", "stage_layers",
-    "stages_per_mesh", "mpmd_options", "reduce_grads", "per_device", "stage_fsdp",
-    "tensor_parallel", "microbatches", "microbatch_size", "seq_len", "resolution", "frames",
-    "text_tokens", "ops", "remat", "max_grad_norm", "lr", "warmup_steps", "data",
+    "timestep_std", "mpmd_options", "microbatches", "microbatch_size", "seq_len", "resolution",
+    "frames", "text_tokens", "ops", "remat", "max_grad_norm", "lr", "warmup_steps", "data",
     "lr_schedule", "lr_decay_steps", "adam_b1", "adam_b2", "adam_eps", "weight_decay",
 )
 
@@ -166,9 +165,15 @@ def checkpoint_costs(records, steady_s: float | None, wcp_steps: int) -> list[di
   return out
 
 
-def _config(start: dict | None) -> dict:
+def _config(start: dict | None, layout: dict | None) -> dict:
+  """The run's configuration: its trainer arguments of `_CONFIG_KEYS` and its parallelism,
+  so that two spellings of one parallelism, or a record from before the flags changed and
+  one after, are one configuration."""
   args = (start or {}).get("args") or {}
-  return {k: args[k] for k in _CONFIG_KEYS if k in args}
+  config = {k: args[k] for k in _CONFIG_KEYS if k in args}
+  if args:
+    config.update(rec.parallelism(start, layout))
+  return config
 
 
 def _process_spread(logs: list[list[dict]], skip: int, wcp_steps: int) -> dict | None:
@@ -197,7 +202,7 @@ def run_metrics(path, *, skip: int = 5, wcp_steps: int = 2, ceilings: dict | Non
   layout = _first(records, "layout")
   steady = steady_steps(records, skip, wcp_steps)
   times = [r["step_time_s"] for r in steady]
-  out = {"run": str(path), "config": _config(start)}
+  out = {"run": str(path), "config": _config(start, layout)}
   if start:
     out.update(devices=start.get("num_devices"), processes=start.get("process_count"),
                device_kind=start.get("device_kind"), host=start.get("host"))

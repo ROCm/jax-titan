@@ -15,6 +15,7 @@ from jax_titan.planning import gpus
 from jax_titan.planning import memory
 from jax_titan.planning import model_index
 from jax_titan.planning import models
+from jax_titan.planning import step
 
 RESULTS = pathlib.Path(__file__).parent.parent / "docs" / "results" / "2026-11-07"
 
@@ -187,6 +188,27 @@ def test_memory_floor_against_a_recorded_run():
   c = memory.calibrate(RESULTS / "llama3.1-8b_pp2_run-dir")
   assert c["layout"]["pipeline_stages"] == 2 and c["layout"]["grad_copies"]
   assert 1.8 < c["overhead"] < 2.2
+
+
+def test_layout_of_a_run_from_its_layout_event():
+  """The data axis of a device mesh is DP times FSDP, and FSDP shards it above 1."""
+  start = {"num_devices": 8, "args": {"model": "llama3.1-8b", "microbatches": 8,
+                                      "microbatch_size": 4, "seq_len": 2048}}
+  pipeline = {"pipeline_parallel": 2, "data_parallel": 1, "fsdp_parallel": 4,
+              "tensor_parallel": 1, "num_stages": 2, "stage_layers": None,
+              "schedule": "ZERO_BUBBLE_H1", "reduce_grads": "step", "per_device": "vmap"}
+  lo = memory.run_layout(start, {"parallelism": pipeline})
+  assert (lo.data_parallel, lo.pipeline_stages, lo.fsdp, lo.grad_copies, lo.microbatches) == (
+      4, 2, True, True, 8)
+  s = step.run_layout(start, {"parallelism": pipeline})
+  assert (s.gpus, s.pp, s.dp, s.fsdp, s.schedule, s.reduce_grads) == (8, 2, 4, True, "zb-h1",
+                                                                       "step")
+  dp = dict(pipeline, pipeline_parallel=1, data_parallel=8, fsdp_parallel=1, num_stages=1,
+            reduce_grads=None)
+  lo = memory.run_layout(start, {"parallelism": dp})
+  assert (lo.data_parallel, lo.pipeline_stages, lo.fsdp, lo.grad_copies, lo.microbatches,
+          lo.microbatch_size) == (8, 1, False, False, 1, 32)
+  assert step.run_layout(start, {"parallelism": dp}).reduce_grads == "step"
 
 
 def test_data_parallel_communication(tmp_path):
