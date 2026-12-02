@@ -1,10 +1,11 @@
 """Orbax checkpoints of the training state.
 
-The state is any pytree of arrays. In an MPMD pipeline that is one subtree of
-parameters and optimizer state per stage, each on its stage's mesh. Restoring
-places every array on the sharding of the target state, so a checkpoint can
-be restored into another sharding of the same stages, for example from data
-parallelism to FSDP inside each stage.
+The state is one subtree of parameters and one of optimizer state per stage
+of the model, each on its stage's device mesh. Restoring places every array
+on the sharding of the target state, so a checkpoint is tied to the cut of the
+model into stages and to nothing else of a run's parallelism: it is restored
+with other degrees, and with or without a pipeline over the same stages.
+`stage_sizes` is the record of the cut that a checkpoint carries.
 """
 
 import pathlib
@@ -18,6 +19,11 @@ def abstract_like(tree):
   return jax.tree.map(
       lambda x: jax.ShapeDtypeStruct(x.shape, x.dtype, sharding=x.sharding), tree
   )
+
+
+def stage_sizes(stage_params) -> list[int]:
+  """The number of parameters of each stage: the record of a model's cut."""
+  return [sum(int(x.size) for x in jax.tree.leaves(stage)) for stage in stage_params]
 
 
 class Checkpointer:
@@ -58,6 +64,11 @@ class Checkpointer:
         ),
         force=True,
     )
+
+  def meta(self, step: int) -> dict:
+    """The `meta` saved at `step`, without reading an array."""
+    return self._manager.restore(
+        step, args=ocp.args.Composite(meta=ocp.args.JsonRestore())).meta
 
   def restore(self, step: int, target):
     """Returns `(state, meta)`; `target` is a pytree of arrays or

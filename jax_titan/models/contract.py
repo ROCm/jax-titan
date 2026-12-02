@@ -44,7 +44,16 @@ class Model(Protocol):
 
   def logical_axes(self, path, leaf) -> Sequence | None:
     """The logical axes of a parameter, or of an optimizer-state leaf mirroring
-    one, which `--parallel=fsdp` shards along (`jax_titan.parallel.tree_specs`)."""
+    one: one name, or None, for each of its dimensions, or None for a leaf
+    that is not parameter-shaped.
+
+    A name says what a dimension is. The rule that places the training state
+    (`jax_titan.parallel.RULE`) reads five of them: tensor parallelism shards
+    the first dimension named `heads`, `kv_heads`, `mlp` or `vocab` along the
+    tensor axis, and FSDP the first other dimension that its degree divides
+    along the data axis, whatever its name, but never one named `layers`, which
+    the model scans over. A leaf without names stays a copy on every device.
+    """
 
   def decays(self, path, leaf) -> bool:
     """Whether the parameter at `path` in a stage's parameters takes weight decay."""
