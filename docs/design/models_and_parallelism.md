@@ -46,7 +46,7 @@ implement yet: data parallelism (DP), fully sharded data parallelism (FSDP), ten
 - [6. Limits and open choices](#6-limits-and-open-choices)
   - [6.1 Limits](#61-limits)
   - [6.2 Open choices](#62-open-choices)
-- [7. Pull requests and issue #58](#7-pull-requests-and-issue-58)
+- [7. The pull request and issue #58](#7-the-pull-request-and-issue-58)
 
 ## Overview
 
@@ -61,7 +61,7 @@ dashed box is the proposal of sections 3 to 5.
 
 Section 1 has the model and its contract (1.3). Sections 3 and 4 have the way from the flags to
 the program, and section 5 puts a model and a `Parallelism` together. Section 6 has what the
-proposal leaves out and what is open, and section 7 the pull requests.
+proposal leaves out and what is open, and section 7 the pull request.
 
 ## 1. Models
 
@@ -1096,7 +1096,7 @@ Left out of the first version:
   workload in one function (1.2), and says what its model takes as the arguments of a call
   (5.2). A function that prepares a model alone, for supervised fine-tuning or reinforcement
   learning to use, and a table of what each model takes, which a tool can read without a builder,
-  come after the two pull requests (7).
+  come after this pull request (7).
 
 Three limits of the evidence:
 
@@ -1117,37 +1117,36 @@ Each is held one way in the proposal, and a reviewer may want it the other way:
   new member of the contract (3.3).
 - **`maxdiffusion:ideogram4` keeps its pipeline,** the one adapter model with stages (5.4).
 
-## 7. Pull requests and issue #58
+## 7. The pull request and issue #58
 
-**Pull requests.** The work is one draft until both halves are verified, and is then split:
+**The pull request.** One pull request holds the whole of this document. The two halves depend on
+each other, and `main` never has one of them without the other. What changes for a user:
 
-| Pull request | Holds | For a user |
+| Half | Sections | For a user |
 |---|---|---|
-| Models | sections 1 and 2, and their code | the run options `--dtype`, `--freeze`, `--image_tiles`, `--timestep_mean` and `--timestep_std` as flags of their own; a checkpoint records the model's configuration, and a run with another one does not resume from it. Llama trains as one stage here: its pipeline, which `main` has, returns with the other pull request. Every other model compiles the step it compiled before, but for one default: without a pipeline `--num_stages` is 1 for every model |
-| Parallelism | sections 3 to 5, and their code | the flags of 3.1 and 4.1 in place of `--parallel`, `--stage_fsdp` and `--stages_per_mesh`. With no flag a run is FSDP on one device mesh, where today's default is a pipeline of two stages. Llama's pipeline, tensor parallelism, FSDP inside stages and the reduction of gradients once per step run through the trainer again. A degree of tensor parallelism that a model does not take is refused, a run reports the parameters that FSDP left unsharded, and `--show_placement` is new. A seed gives other initial weights than before, the same for every cut of the model |
+| Models | 1 and 2 | the run options `--dtype`, `--freeze`, `--image_tiles`, `--timestep_mean` and `--timestep_std` as flags of their own; a checkpoint records the model's configuration, and a run with another one does not resume from it |
+| Parallelism | 3 to 5 | the flags of 3.1 and 4.1 in place of `--parallel`, `--stage_fsdp` and `--stages_per_mesh`. With no flag a run is FSDP on one device mesh, where today's default is a pipeline of two stages. Llama's pipeline, with tensor parallelism, FSDP inside stages and the reduction of gradients once per step, runs through the layout functions of every model. A degree of tensor parallelism that a model does not take is refused, a run reports the parameters that FSDP left unsharded, and `--show_placement` is new. A seed gives other initial weights than before, the same for every cut of the model |
 
 `python -m jax_titan.trainer.train --help` has the flags of today.
 
 **Compatibility with `main`.** For the runs of today, Llama's pipeline first:
 
-- **`main` is not left without Llama's pipeline.** The first pull request is merged only when the
-  second can be merged right after it.
+- **Llama's pipeline is never missing on `main`:** both halves are in the one pull request.
 - **A checkpoint of `main` is converted once, by a tool,** and the trainer reads the new form
   alone. A checkpoint holds one tree for each stage already, so its arrays stay and the tool
   rewrites its record (4.2.3). Llama without a pipeline is the exception: its checkpoint holds
   one tree for the whole model, which becomes its one stage.
 - **A command of today has a translation that trains the same.** The flags and the defaults
-  change (3.1, 4.1), and the documentation of the second pull request has the table from today's
-  commands to the new ones. That pull request is accepted when a command of today and its
-  translation compile the same step: the lowered programs are compared, and a difference is
-  explained before the merge.
+  change (3.1, 4.1), and the documentation has the table from today's commands to the new ones.
+  The pull request is accepted when a command of today and its translation compile the same
+  step: the lowered programs are compared, and a difference is explained before the merge.
 
 **Issue #58.** The issue asks for one way to prepare a model for the trainer, and keeps the
 execution layout outside it. Sections 1 and 2 answer its model side with what the code already
 had: the contract as a type and tables of names in place of a chain of `if`s. They do not take the
 issue's classes, its facade, its `PreparedModel` and its capabilities object: the model contract
 (1.3) is what a prepared model is, and 1.1 lists what is left out. Two things the issue asks for
-are accepted and come after the two pull requests (6.1): a function that prepares a model apart
+are accepted and come after this pull request (6.1): a function that prepares a model apart
 from its training workload, where a builder does both today, and what each model takes as a table
 that is read without a builder. Sections 3 to 5 are the execution layout. They keep the three
 things the issue asks of it: the tensor placement inside a stage comes from a model's logical
