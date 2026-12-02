@@ -175,17 +175,26 @@ def decays(path: tuple, leaf) -> bool:
                               "mlp_out_norm", "text_norm")
 
 
-def init_params(cfg: IdeogramConfig, key: jax.Array) -> dict:
-  """Returns fp32 parameters of the whole model, the blocks stacked along a layer axis.
+def init_stage_params(cfg: IdeogramConfig, key: jax.Array, stage: int,
+                      blocks: Sequence[int]) -> dict:
+  """Returns fp32 parameters of stage `stage` of the model cut into `blocks`
+  blocks per stage, as `Model.split` cuts those of `init_params`.
 
   Weights are normal with variance 1 / fan-in, biases zero and norm weights one.
+  A block draws its weights from `key` and its index in the whole model, so a
+  stage draws only its own blocks and `key` gives the same weights for every cut.
   """
-  n, e, f = cfg.num_layers, cfg.emb_dim, cfg.intermediate_size
+  first, n = sum(blocks[:stage]), blocks[stage]
+  e, f = cfg.emb_dim, cfg.intermediate_size
   d, a, c, t = cfg.attention_head_dim, cfg.adaln_dim, cfg.in_channels, cfg.llm_features_dim
-  keys = iter(jax.random.split(key, 16))
+  ks = jax.random.split(key, 16)
 
-  def weight(*shape):
-    return shape[-2] ** -0.5 * jax.random.normal(next(keys), shape, jnp.float32)
+  def weight(k, *shape):
+    return shape[-2] ** -0.5 * jax.random.normal(k, shape, jnp.float32)
+
+  def stacked(k, *shape):
+    layer_keys = jax.vmap(lambda layer: jax.random.fold_in(k, layer))(first + jnp.arange(n))
+    return jax.vmap(lambda layer_key: weight(layer_key, *shape))(layer_keys)
 
   def ones(*shape):
     return jnp.ones(shape, jnp.float32)
@@ -193,41 +202,54 @@ def init_params(cfg: IdeogramConfig, key: jax.Array) -> dict:
   def zeros(*shape):
     return jnp.zeros(shape, jnp.float32)
 
-  return {
+  params = {
       "layers": {
           "attn_norm": ones(n, e),
-          "wq": weight(n, e, e),
-          "wk": weight(n, e, e),
-          "wv": weight(n, e, e),
+          "wq": stacked(ks[0], e, e),
+          "wk": stacked(ks[1], e, e),
+          "wv": stacked(ks[2], e, e),
           "q_norm": ones(n, d),
           "k_norm": ones(n, d),
-          "wo": weight(n, e, e),
+          "wo": stacked(ks[3], e, e),
           "attn_out_norm": ones(n, e),
           "mlp_norm": ones(n, e),
-          "w_gate": weight(n, e, f),
-          "w_up": weight(n, e, f),
-          "w_down": weight(n, f, e),
+          "w_gate": stacked(ks[4], e, f),
+          "w_up": stacked(ks[5], e, f),
+          "w_down": stacked(ks[6], f, e),
           "mlp_out_norm": ones(n, e),
-          "w_mod": weight(n, a, 4 * e),
+          "w_mod": stacked(ks[7], a, 4 * e),
           "b_mod": zeros(n, 4 * e),
       },
-      "w_in": weight(c, e),
-      "b_in": zeros(e),
-      "text_norm": ones(t),
-      "w_text": weight(t, e),
-      "b_text": zeros(e),
-      "w_time_in": weight(e, e),
-      "b_time_in": zeros(e),
-      "w_time_out": weight(e, e),
-      "b_time_out": zeros(e),
-      "w_cond": weight(e, a),
-      "b_cond": zeros(a),
-      "image_embed": e ** -0.5 * jax.random.normal(next(keys), (2, e), jnp.float32),
-      "w_final_mod": weight(a, e),
-      "b_final_mod": zeros(e),
-      "w_out": weight(e, c),
-      "b_out": zeros(c),
   }
+  if stage == 0:
+    params |= {
+        "w_in": weight(ks[8], c, e),
+        "b_in": zeros(e),
+        "text_norm": ones(t),
+        "w_text": weight(ks[9], t, e),
+        "b_text": zeros(e),
+        "w_time_in": weight(ks[10], e, e),
+        "b_time_in": zeros(e),
+        "w_time_out": weight(ks[11], e, e),
+        "b_time_out": zeros(e),
+        "w_cond": weight(ks[12], e, a),
+        "b_cond": zeros(a),
+        "image_embed": e ** -0.5 * jax.random.normal(ks[13], (2, e), jnp.float32),
+    }
+  if stage == len(blocks) - 1:
+    params |= {
+        "w_final_mod": weight(ks[14], a, e),
+        "b_final_mod": zeros(e),
+        "w_out": weight(ks[15], e, c),
+        "b_out": zeros(c),
+    }
+  return params
+
+
+def init_params(cfg: IdeogramConfig, key: jax.Array) -> dict:
+  """Returns fp32 parameters of the whole model, the blocks stacked along a layer
+  axis: those of the model as one stage (`init_stage_params`)."""
+  return init_stage_params(cfg, key, 0, (cfg.num_layers,))
 
 
 def caption(text: str) -> str:
@@ -437,12 +459,15 @@ class Model:
     return params
 
   def init(self, seed: int = 0) -> tuple[dict, ...]:
-    """Stage parameters, randomly initialized."""
-    return self.split(jax.jit(init_params, static_argnums=0)(self.config, jax.random.key(seed)))
+    """Stage parameters, randomly initialized: the same weights for every cut
+    of the model."""
+    key = jax.random.key(seed)
+    return tuple(init_stage_params(self.config, key, i, self.blocks)
+                 for i in range(self.num_stages))
 
   def abstract(self, seed: int = 0) -> tuple[dict, ...]:
     """ShapeDtypeStructs of `init(seed)`, without initializing."""
-    return jax.eval_shape(lambda: self.split(init_params(self.config, jax.random.key(seed))))
+    return jax.eval_shape(lambda: self.init(seed))
 
   def load(self, path: str) -> tuple[dict, ...]:
     """Stage parameters: on the host from published weights, when `path` is a
