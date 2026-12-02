@@ -1092,6 +1092,11 @@ Left out of the first version:
   `logical_axis_rules`. The rule is fixed (3.3).
 - **Logical axes for activations.** Sequence and context parallelism will need them, where a
   model constrains an activation.
+- **Preparing a model apart from its training.** A builder makes the model and its training
+  workload in one function (1.2), and says what its model takes as the arguments of a call
+  (5.2). A function that prepares a model alone, for supervised fine-tuning or reinforcement
+  learning to use, and a table of what each model takes, which a tool can read without a builder,
+  come after the two pull requests (7).
 
 Three limits of the evidence:
 
@@ -1140,8 +1145,11 @@ Each is held one way in the proposal, and a reviewer may want it the other way:
 **Issue #58.** The issue asks for one way to prepare a model for the trainer, and keeps the
 execution layout outside it. Sections 1 and 2 answer its model side with what the code already
 had: the contract as a type and tables of names in place of a chain of `if`s. They do not take the
-issue's facade, its `PreparedModel` or its capabilities object: a builder per model does that
-work, and 1.1 lists what is left out. Sections 3 to 5 are the execution layout. They keep the
-three things the issue asks of it: the tensor placement inside a stage comes from a model's
-logical axes, the number of stages and the number of device meshes stay apart, and the same stages
-without a pipeline stay the reference for a pipeline.
+issue's classes, its facade, its `PreparedModel` and its capabilities object: the model contract
+(1.3) is what a prepared model is, and 1.1 lists what is left out. Two things the issue asks for
+are accepted and come after the two pull requests (6.1): a function that prepares a model apart
+from its training workload, where a builder does both today, and what each model takes as a table
+that is read without a builder. Sections 3 to 5 are the execution layout. They keep the three
+things the issue asks of it: the tensor placement inside a stage comes from a model's logical
+axes, the number of stages and the number of device meshes stay apart, and the same stages without
+a pipeline stay the reference for a pipeline.
