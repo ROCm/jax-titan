@@ -27,8 +27,10 @@
 #                   sbatch does not support --signal)
 #   SBATCH_EXTRA    more sbatch flags, one string
 #
-# Example: a 20-step Llama 3.1 8B pipeline on synthetic batches.
-#   JT_SITE_ENV=~/my_cluster.env scripts/slurm_submit.sh -- --model=llama3.1-8b --data=synthetic --steps=20
+# Example: a 20-step Llama 3.1 8B pipeline of 2 stages, with data parallelism
+# inside each, on synthetic batches.
+#   JT_SITE_ENV=~/my_cluster.env scripts/slurm_submit.sh -- --model=llama3.1-8b --data=synthetic \
+#     --pipeline_parallel=2 --data_parallel=4 --steps=20
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)

@@ -65,7 +65,7 @@ so the backend needs no kernel library beyond ROCm's. Name the provider for
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS \
   --xla_gpu_executable_terminate_timeout=3600 \
   --xla_gpu_first_collective_call_terminate_timeout_seconds=3600" \
-  python -m jax_titan.trainer.train --parallel=fsdp --microbatches=8 \
+  python -m jax_titan.trainer.train --microbatches=8 \
   --microbatch_size=8 --steps=40 --step_timeout=0 \
   --ops=linear=xla_mxfp8,swiglu=xla_mxfp8
 ```

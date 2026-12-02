@@ -1,16 +1,21 @@
 """Pretrains a model, with Shardy MPMD pipeline parallelism or without a pipeline.
 
-  python -m jax_titan.trainer.train --model=llama3.1-8b --parallel=fsdp
+  python -m jax_titan.trainer.train --model=llama3.1-8b
 
 `--model` is a JAX-Titan model, Llama (`llama3.1-8b`, `llama3-test`), `ideogram4`,
 `command-a-plus` or FLUX.1 (`flux-dev`, `flux-schnell`), or a model of another
-repository; Llama, FLUX.1
-and the models of other repositories take `--parallel=dp` or `fsdp`:
-`maxtext:<name>`, `maxdiffusion:<name>`, `transformers:<name>` or
+repository: `maxtext:<name>`, `maxdiffusion:<name>`, `transformers:<name>` or
 `diffusers:<name>` (see `jax_titan.trainer.builders` and docs/adapters).
 
-`--parallel=dp` and `--parallel=fsdp` train the same model on the same batches
-without the pipeline, as one `jax.jit` program over all devices.
+Every strategy of parallelism has a degree, and the degrees multiply to the
+devices of the run. FSDP's is what the others leave, so a run without a flag
+is FSDP over all devices in one `jax.jit` program. `--pipeline_parallel=N`
+runs the model's stages as a pipeline on N device meshes, with FSDP,
+`--data_parallel` or `--tensor_parallel` inside each; `--num_stages` without
+it runs the stages in one `jax.jit` program. Llama takes every strategy;
+Ideogram 4, `maxdiffusion:ideogram4` and Command A+ take a pipeline with data
+parallelism inside; FLUX.1 and the models of other repositories run on one
+device mesh, with FSDP or data parallelism (see docs/pipelines.md).
 
 With `--checkpoint_dir`, training resumes from the latest checkpoint there.
 """

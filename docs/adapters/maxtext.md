@@ -3,8 +3,8 @@
 `--model=maxtext:<name>` trains a model config of MaxText 0.2.5 with JAX-Titan's
 trainer. The model is MaxText's and runs as MaxText wrote it; the training is
 JAX-Titan's. A model family needs no code in JAX-Titan: `AdapterModel`
-(`models/adapters/maxtext.py`) calls MaxText's `Transformer` whole, under
-`--parallel=dp` or `fsdp`.
+(`models/adapters/maxtext.py`) calls MaxText's `Transformer` whole, with FSDP,
+the default, or with data parallelism (`--data_parallel`).
 
 ## Models
 
@@ -44,7 +44,7 @@ python -m jax_titan.data.text --tokenizer=$MODEL_DIR --name=qwen3
 From random weights, on every GPU of the node:
 
 ```bash
-python -m jax_titan.trainer.train --model=maxtext:qwen3-8b --parallel=fsdp \
+python -m jax_titan.trainer.train --model=maxtext:qwen3-8b \
   --microbatches=1 --microbatch_size=32 --seq_len=2048 \
   --data=$DATA/wikitext103_train.qwen3.bin --eval_data=$DATA/wikitext103_validation.qwen3.bin
 ```
@@ -62,7 +62,7 @@ the output of MaxText's own converter
 | Published weights: converter and reader | MaxText |
 | Loss | JAX-Titan |
 | Train step: gradient, clipping, optimizer, schedule | JAX-Titan |
-| Layouts (`dp`, `fsdp`) | JAX-Titan |
+| Layouts (data parallelism, FSDP) | JAX-Titan |
 | Data | JAX-Titan |
 | Checkpoints, validation, logs, metrics | JAX-Titan |
 
@@ -72,8 +72,7 @@ MaxText's own trainer is not used.
 
 | Feature | Supported | Note |
 |---|---|---|
-| `--parallel=dp` and `fsdp` | Yes | |
-| Pipelines (`--parallel=mpmd`) | No | A model of another repository is called whole; a pipeline needs a model written for JAX-Titan, as `--model=llama3.1-8b` is |
+| FSDP (no flag) and data parallelism (`--data_parallel=D` on D GPUs) | Yes | On one device mesh; the trainer refuses the other flags of parallelism for a model of another repository |
 | Random weights | Yes | |
 | Published weights (`--init_from`) | Yes | A MaxText parameter checkpoint; not for a model that keeps weights outside its parameters, as DeepSeek V3 keeps its routing bias |
 | Real data | Yes | Token files of the model's own tokenizer |
@@ -95,7 +94,7 @@ The unit tests are in `tests/test_maxtext_adapter.py` and
 | The adapter's loss and gradients are MaxText's own: `AdapterModel` against MaxText's `train.loss_fn` for six configs (Llama 3.1, Mistral, Gemma 3, Qwen3 and two mixtures of experts, Qwen3-30B-A3B's and DeepSeek's with its summed load-balance loss) | Unit test | Small | Loss within 1e-5, gradients within 1e-3 |
 | The trainer starts at the model's loss | Unit test | Small | Within 1e-5 |
 | FSDP on 2 GPUs trains as data parallelism does, for four models | Unit test | Small | Losses of 4 steps within 1e-4 |
-| A small model trains through the trainer and resumes exactly, under dp and under FSDP | Unit test | Small | Equal losses |
+| A small model trains through the trainer and resumes exactly, under data parallelism and under FSDP | Unit test | Small | Equal losses |
 | The trainer starts from a MaxText parameter checkpoint | Unit test | Small | The loss of the checkpoint's parameters, within 1e-5 |
 | The published weights give PyTorch's loss, for the six models | [Experiment](#published-weights) | Real | In fp32 within 2.3e-5 for Qwen3 and Llama, the mixture of experts included, 3.0e-6 for Mistral with its RoPE base corrected and 3.5e-4 for Gemma 3 |
 | FSDP gives data parallelism's losses on 2, 4 and 8 GPUs, for five models (Qwen3-30B-A3B with 8 of its 48 layers) | [Experiment](#fsdp-against-data-parallelism) | Real | In fp32 within 1.6e-5 over 10 steps |
@@ -158,9 +157,9 @@ JAX-Titan's holds fp32 weights and computes in bf16.
 
 ### FSDP against data parallelism
 
-The same training under `--parallel=fsdp` on 2, 4 and 8 GPUs and under
-`--parallel=dp` on one GPU: random weights of `--seed=0`, the same 8 sequences
-per step, 10 steps. The table gives the largest relative difference of the
+The same training under FSDP (no flag) on 2, 4 and 8 GPUs and on one GPU,
+where it is data parallelism: random weights of `--seed=0`, the same 8
+sequences per step, 10 steps. The table gives the largest relative difference of the
 loss over the 10 steps, with sequences of 2,048 tokens in bf16 and of 1,024 in
 fp32.
 

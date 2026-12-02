@@ -198,10 +198,11 @@ of the RCP at GBS 32:
   parameters. The tests check its loss and every gradient against
   transformers' `LlamaForCausalLM`, with Llama 3.1's RoPE scaling, from the
   same weights in fp32, and its initialization against the reference's.
-- **Layouts.** Under this AdamW, `--parallel=dp`, `--parallel=fsdp` and the
-  pipeline agree on CPU, and the pipeline's 1F1B, GPipe and zero-bubble
-  schedules, also with FSDP and tensor parallelism in the stages, match one
-  `jax.jit` step (`tests/test_mpmd_parity.py`). Each schedule takes one
+- **Layouts.** Under this AdamW, data parallelism (`--data_parallel=8`),
+  FSDP (the default, with no flag) and the pipeline (`--pipeline_parallel`)
+  agree on CPU, and the pipeline's 1F1B, GPipe and zero-bubble schedules,
+  also with FSDP and tensor parallelism in the stages, match one `jax.jit`
+  step (`tests/test_mpmd_parity.py`). Each schedule takes one
   update per global batch from the gradients of all its microbatches, so no
   weight is stale.
 

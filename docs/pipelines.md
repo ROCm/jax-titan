@@ -1,11 +1,56 @@
 # Pipelines
 
 A JAX-Titan pipeline step is one Shardy MPMD program. Each stage is a named
-computation on its own mesh, and each microbatch is an `mpmd.call` with its
+computation on a device mesh, and each microbatch is an `mpmd.call` with its
 own call counter. Shardy splits the step into fragments, one XLA program per
 stage, microbatch and direction, and orders them with a pipeline schedule.
 The whole step runs as one IFRT IR program; every stage keeps its own
-optimizer state on its mesh.
+optimizer state on its device mesh.
+
+## Running a pipeline
+
+Every strategy of parallelism has a degree, and the degrees multiply to the
+devices of the run: `pipeline_parallel x data_parallel x fsdp_parallel x
+tensor_parallel`. The degree of FSDP is what the other degrees leave, so a
+run without a flag is FSDP over all devices on one device mesh, with no
+pipeline.
+
+- **`--pipeline_parallel=N`** runs the model as a pipeline on N device meshes
+  of one shape, each over the next block of consecutive devices. Stage `i` of
+  the model runs on device mesh `i % N`.
+- **`--num_stages=M`** cuts the model into M stages, a multiple of N and by
+  default N; more stages than device meshes are for the circular schedules.
+  Without `--pipeline_parallel`, the stages run in one `jax.jit` program on
+  one device mesh: the reference that a pipeline of the same stages is tested
+  against.
+- **Inside each device mesh** a run is what it is without a pipeline: FSDP
+  by default, data parallelism with `--data_parallel`, and tensor parallelism
+  with `--tensor_parallel` ([Inside a device mesh](#inside-a-device-mesh)).
+
+On 8 GPUs:
+
+| Flags | Device meshes |
+|---|---|
+| none | one of 8, with FSDP: no pipeline |
+| `--pipeline_parallel=2` | two of 4, with FSDP inside each |
+| `--pipeline_parallel=2 --data_parallel=4` | two of 4, with data parallelism inside each |
+| `--pipeline_parallel=2 --tensor_parallel=4` | two of 4, with tensor parallelism inside each |
+| `--pipeline_parallel=2 --num_stages=4 --data_parallel=4 --schedule=CIRCULAR` | two of 4, with two stages on each |
+| `--num_stages=2` | one of 8, with FSDP and both stages on it: no pipeline |
+
+A run prints its parallelism in one line, such as `PP 2 x FSDP 4 | 2 stages |
+schedule=ZERO_BUBBLE_H1 | gradients reduced per step`, and names the
+parameters that FSDP left unsharded. `--show_placement` prints the device
+meshes and the tensor placement of every parameter, stage by stage, and stops
+before the training state is made.
+
+Llama takes all of these. Ideogram 4, `maxdiffusion:ideogram4` and Command
+A+, the last with its embedding frozen (`--freeze=embed`), take a pipeline
+with data parallelism inside each device mesh only, so their pipeline names
+`--data_parallel` with the devices of a device mesh: `--pipeline_parallel=2
+--data_parallel=4` on 8 GPUs. FLUX.1 and every other model of another
+repository run on one device mesh, with FSDP or data parallelism. The trainer
+refuses what a model does not take, with a message that names the model.
 
 ## Schedules
 
@@ -19,7 +64,7 @@ below matches single-mesh `jax.jit` in the CPU parity tests (`tests/`).
 | `ONE_FWD_ONE_BWD` | 1F1B | |
 | `GPIPE` | All forward fragments, then all backward fragments | Same speed as 1F1B on 2 stages |
 | `GPIPE_BUT_1F1B_FOR_LAST_MESH` | GPipe, 1F1B on the last mesh | |
-| `CIRCULAR`, `CIRCULAR_WITH_REVERSED_BACKWARD` | Several stages per mesh, all forward then all backward | Needs `--stages_per_mesh` > 1 |
+| `CIRCULAR`, `CIRCULAR_WITH_REVERSED_BACKWARD` | Several stages per mesh, all forward then all backward | Needs `--num_stages` above `--pipeline_parallel` |
 
 With a schedule, JAX-Titan sets the Shardy option
 `mpmd_merge_inferred_after_scheduling`. Without it, Shardy merges the
@@ -33,25 +78,34 @@ starting `Module jit_train_step on mesh`. With 2 stages and 4 microbatches,
 1F1B now runs F0 F1 B0 F2 B1 F3 B2 B3 on the first mesh and F0 B0 F1 B1 F2
 B2 F3 B3 on the second.
 
-## Inside a stage
+## Inside a device mesh
 
-Each stage mesh has a `data` and a `tensor` axis.
+Each device mesh has a `data` and a `tensor` axis. A microbatch is sharded
+along `data`, so in a pipeline `--microbatch_size` is a multiple of that
+axis's size.
 
-- **Data parallel** (default): each stage's parameters and optimizer state
-  are replicated on its devices. `--reduce_grads=step` (default) gives each
-  device its own parameter copy, so gradients are summed across devices once
-  per step; `--reduce_grads=microbatch` all-reduces them in every
-  microbatch's backward pass.
-- **`--stage_fsdp`**: parameters and optimizer state are sharded across the
-  stage's data axis. With `--reduce_grads=step`, each device all-gathers its
+- **FSDP** (default): each stage's parameters and optimizer state are
+  sharded across the data axis, whose size is the degree that the other
+  degrees leave. With `--reduce_grads=step`, each device all-gathers its
   parameter copy once per step and gradients are reduce-scattered once per
   step, as with ZeRO-2. With `--reduce_grads=microbatch`, weights are
   all-gathered and gradients reduce-scattered in every microbatch, as with
   FSDP (ZeRO-3).
-- **`--tensor_parallel=N`**: Megatron-style tensor parallelism over the
-  stage's `N` consecutive devices. Attention heads, MLP columns and the
-  output vocabulary are sharded; `jax_titan.parallel` derives the shardings
-  from the logical axes `models/llama.py` gives each parameter.
+- **`--data_parallel=N`**: data parallelism; each stage's parameters and
+  optimizer state are replicated on the N devices of the data axis.
+  `--reduce_grads=step` gives each device its own parameter copy, so
+  gradients are summed across devices once per step;
+  `--reduce_grads=microbatch` all-reduces them in every microbatch's backward
+  pass. N is the whole data axis: data parallelism together with FSDP over
+  more than one device is hybrid sharding, which the trainer refuses.
+- **`--reduce_grads`** is `step` by default for Llama and `microbatch` for the
+  other models. It and `--per_device` are for a pipeline: without one, a step
+  reduces its gradients once.
+- **`--tensor_parallel=N`**: Megatron-style tensor parallelism over `N`
+  consecutive devices of each device mesh. Attention heads, MLP columns and
+  the output vocabulary are sharded; `jax_titan.parallel` derives the
+  shardings from the logical axes `models/llama.py` gives each parameter, and
+  the trainer refuses a degree that does not divide what it splits.
 - **`--stage_layers=17,15`**: decoder layers per stage. The last stage also
   runs the output head and loss, so giving it fewer layers balances the
   stages.
@@ -61,18 +115,25 @@ Each stage mesh has a `data` and a `tensor` axis.
 `--checkpoint_dir=DIR` saves parameters and optimizer state with Orbax after
 the last step, and every `--checkpoint_every` steps; rerunning the same
 command resumes from the latest checkpoint in `DIR`, including the data
-position. Each stage's state is saved from, and restored onto, its own mesh.
-Restoring places arrays on the shardings of the current command, so a run
-can resume with another layout of the same stages, for example with
-`--stage_fsdp` added.
+position. Each stage's state is saved from, and restored onto, its own
+device mesh. Restoring places arrays on the tensor placements of the current
+command.
 
 A checkpoint records the model's configuration, and a run that resumes with
-another one is refused, with the fields that differ. It also holds one state
-per stage, so a run resumes with the number of stages it was written with.
-`--num_stages` is 2 by default with `--parallel=mpmd` and 1 without a
-pipeline. A checkpoint that `--parallel=dp` or `fsdp` wrote as two stages,
-which was the default for Ideogram 4 and Command A+, resumes with
-`--num_stages=2`.
+another one is refused, with the fields that differ. It also records the
+number of parameters of each stage, and is tied to that cut of the model and
+to nothing else of a run's parallelism: a run resumes with the same
+`--num_stages` and `--stage_layers`, with other degrees, and with or without
+a pipeline over the same stages. A checkpoint of `--pipeline_parallel=2
+--data_parallel=4`, for example, resumes under `--pipeline_parallel=2`, with
+FSDP inside the device meshes, or under `--num_stages=2`, with no pipeline.
+
+A checkpoint that does not record its stages is refused, and is converted
+once with `python -m jax_titan.trainer.convert_checkpoint DIR`. Where it
+holds one tree per stage, the tool rewrites its record in place. Where it
+holds one tree for the whole model, as a Llama checkpoint written without a
+pipeline does, `--out NEW_DIR` writes it as a model of one stage into a new
+directory. The tool runs on the CPU.
 
 - On CPU, a run resumed from step 3 matches the uninterrupted run exactly.
 - On 8x MI355X, Llama 3.1 8B resumed from step 10 matches the uninterrupted
@@ -82,6 +143,32 @@ which was the default for Ideogram 4 and Command A+, resumes with
   took 41 s while Orbax wrote it out in the background. Restoring from
   `/dev/shm` took 60 s. Checkpoint less often than every few minutes until
   saving is faster.
+
+## Commands of the earlier flags
+
+An earlier version of the trainer took `--parallel` (`mpmd`, `dp` or `fsdp`),
+`--stage_fsdp` and `--stages_per_mesh`, and ran a pipeline of two stages with
+data parallelism inside when no flag said otherwise. Its commands translate
+as below, with D the devices of the run. The flags of the tables of results
+on this page are such translations of the commands that ran.
+
+| Earlier command | Now |
+|---|---|
+| `--parallel=fsdp` | no flag |
+| `--parallel=dp` | `--data_parallel=D` |
+| no flag, or `--parallel=mpmd`: a pipeline of two stages with data parallelism inside | `--pipeline_parallel=2 --data_parallel=D/2` |
+| `--num_stages=N`: a pipeline with data parallelism inside | `--pipeline_parallel=N --data_parallel=D/N` |
+| `--num_stages=N --stage_fsdp` | `--pipeline_parallel=N` |
+| `--stage_fsdp` alone | `--pipeline_parallel=2` |
+| `--tensor_parallel=T` alone: a pipeline of two stages with data parallelism inside | `--pipeline_parallel=2 --data_parallel=D/(2T) --tensor_parallel=T` |
+| `--num_stages=N --stages_per_mesh=K`, data parallelism inside | `--pipeline_parallel=N/K --num_stages=N --data_parallel=D*K/N` |
+| `--parallel=dp --num_stages=N` | `--num_stages=N --data_parallel=D` |
+| `--parallel=fsdp --num_stages=N` | `--num_stages=N` |
+| `--tensor_parallel`, `--stage_layers`, `--schedule`, `--reduce_grads`, `--per_device`, `--mpmd_options` | the same |
+
+A checkpoint of that version is converted once with `convert_checkpoint`
+([Checkpoints](#checkpoints)). A seed gives other initial weights than it did
+in that version, and the same weights for every cut of a model into stages.
 
 ## Results (2026-11-05, 8x MI355X)
 
@@ -93,26 +180,27 @@ are in [results/2026-11-05](results/2026-11-05). The stack is jax
 `6b39d495e5` and XLA `d23c30982a` with the patches in
 `third_party/patches`.
 
-Pipelines with 2 stages of 4 GPUs:
+Pipelines with 2 stages of 4 GPUs, `--pipeline_parallel=2` and the extra
+flags:
 
 | Schedule | Inside each stage | Extra flags | Step | Tokens/s | MFU | Peak HBM per GPU |
 |---|---|---|---|---|---|---|
-| Zero-bubble H1 | DP, 16 and 16 layers | | 1.454 s | 45.1k | 10.5% | 180-181 GiB |
-| Zero-bubble H1 | DP, 17 and 15 layers | `--stage_layers=17,15` | 1.426 s | 46.0k | 10.7% | 171-190 GiB |
-| Zero-bubble H1 | FSDP, reduce per step | `--stage_fsdp` | 1.528 s | 42.9k | 10.0% | 141-143 GiB |
+| Zero-bubble H1 | DP, 16 and 16 layers | `--data_parallel=4` | 1.454 s | 45.1k | 10.5% | 180-181 GiB |
+| Zero-bubble H1 | DP, 17 and 15 layers | `--data_parallel=4 --stage_layers=17,15` | 1.426 s | 46.0k | 10.7% | 171-190 GiB |
+| Zero-bubble H1 | FSDP, reduce per step | | 1.528 s | 42.9k | 10.0% | 141-143 GiB |
 | Zero-bubble H1 | TP4 | `--tensor_parallel=4` | 1.788 s | 36.7k | 8.5% | 45-60 GiB |
-| 1F1B | DP | `--schedule=ONE_FWD_ONE_BWD` | 1.684 s | 38.9k | 9.1% | 181-182 GiB |
-| 1F1B | FSDP, reduce per microbatch | `--schedule=ONE_FWD_ONE_BWD --stage_fsdp --reduce_grads=microbatch` | 2.550 s | 25.7k | 6.0% | 43-47 GiB |
-| GPipe | DP | `--schedule=GPIPE` | 1.692 s | 38.7k | 9.0% | 181-182 GiB |
+| 1F1B | DP | `--data_parallel=4 --schedule=ONE_FWD_ONE_BWD` | 1.684 s | 38.9k | 9.1% | 181-182 GiB |
+| 1F1B | FSDP, reduce per microbatch | `--schedule=ONE_FWD_ONE_BWD --reduce_grads=microbatch` | 2.550 s | 25.7k | 6.0% | 43-47 GiB |
+| GPipe | DP | `--data_parallel=4 --schedule=GPIPE` | 1.692 s | 38.7k | 9.0% | 181-182 GiB |
 
 Other pipeline shapes, and the same step without a pipeline:
 
 | Layout | Flags | Step | Tokens/s | MFU | Peak HBM per GPU |
 |---|---|---|---|---|---|
-| Zero-bubble H1, 4 stages of 2 GPUs | `--num_stages=4` | 1.610 s | 40.7k | 9.5% | 81-105 GiB |
-| Circular, 4 stages on 2 meshes of 4 GPUs | `--num_stages=4 --stages_per_mesh=2 --schedule=CIRCULAR` | 1.709 s | 38.3k | 8.9% | 164-171 GiB |
-| No pipeline, data parallel over 8 GPUs | `--parallel=dp` | 0.833 s | 78.7k | 18.4% | 127 GiB |
-| No pipeline, FSDP over 8 GPUs | `--parallel=fsdp` | 0.795 s | 82.4k | 19.2% | 26 GiB |
+| Zero-bubble H1, 4 stages of 2 GPUs | `--pipeline_parallel=4 --data_parallel=2` | 1.610 s | 40.7k | 9.5% | 81-105 GiB |
+| Circular, 4 stages on 2 meshes of 4 GPUs | `--pipeline_parallel=2 --num_stages=4 --data_parallel=4 --schedule=CIRCULAR` | 1.709 s | 38.3k | 8.9% | 164-171 GiB |
+| No pipeline, data parallel over 8 GPUs | `--data_parallel=8` | 0.833 s | 78.7k | 18.4% | 127 GiB |
+| No pipeline, FSDP over 8 GPUs | none | 0.795 s | 82.4k | 19.2% | 26 GiB |
 
 Compiling a 2-stage pipeline step takes 66-116 s; MPMD programs do not use
 JAX's persistent compilation cache yet. The no-pipeline programs compile in

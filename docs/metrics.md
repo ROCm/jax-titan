@@ -11,7 +11,7 @@ its Chapter 9 (multi-node training), Chapter 6 (communication) and Chapter 13
 ```bash
 export JAX_TITAN_LAUNCH_TIME=$(date +%s.%N)   # optional: counts launch time in u0
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
-  --model=llama3.1-8b --num_stages=2 --steps=100 \
+  --model=llama3.1-8b --pipeline_parallel=2 --data_parallel=4 --steps=100 \
   --run_dir=runs/llama8b_pp2 \
   --eval_every=50 \
   --checkpoint_dir=runs/llama8b_pp2/ckpt --checkpoint_every=50 \
@@ -22,7 +22,7 @@ XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
 
 | File | Contents | Written by |
 |---|---|---|
-| `train.jsonl` | One record per step (loss, gradient norm, step time, tokens/s, tokens/s per GPU, MFU where the model has a FLOP count, wall time) and timeline events: `start`, `layout`, `state`, `compile`, `data`, `warmup`, `run_start`, `memory`, `eval`, `save`, `checkpoint_closed` and `end` (`jax_titan.observability.records`). A restart appends a new attempt. Processes past the first write `train.p<i>.jsonl` | the trainer |
+| `train.jsonl` | One record per step (loss, gradient norm, step time, tokens/s, tokens/s per GPU, MFU where the model has a FLOP count, wall time) and timeline events: `start`, `layout`, `state`, `compile`, `data`, `warmup`, `run_start`, `memory`, `eval`, `save`, `checkpoint_closed` and `end` (`jax_titan.observability.records`). The `layout` event holds the run's parallelism as resolved (`pipeline_parallel`, `data_parallel`, `fsdp_parallel`, `tensor_parallel`, `num_stages`, `stage_layers`, `schedule`, `reduce_grads`, `per_device`), which `summarize` reads, with the run's other arguments, to tell repeats of one configuration, and `fsdp_unsharded_bytes`, what FSDP left unsharded on every device. A restart appends a new attempt. Processes past the first write `train.p<i>.jsonl` | the trainer |
 | `env.json` | Packages, git commits, ROCm; XLA flags and the RCCL, HSA, HIP and JAX environment; host, CPUs, GPUs (PCI bus ID, VBIOS, driver, power cap), RDMA NICs; the rank map (device, process, HIP index, PCI bus ID, mesh and stages) | the trainer, or `python -m jax_titan.observability.env OUT.json` |
 | `power.jsonl` | Per GPU every `--power_sample_s` seconds (default 1): energy counter, power, GFX and memory clocks, hotspot temperature; every 10 s the share of time throttled by the power limit, temperatures or PROCHOT | the trainer, or `python -m jax_titan.observability.power OUT.jsonl` beside any job |
 | `profile.json` | Per GPU: compute, exposed collective, copy and idle shares of the traced steps, exposed collective seconds per step, and the spread across GPUs | the trainer with `--profile_steps`, or `python -m jax_titan.observability.profile TRACE --steps N --json OUT` |
@@ -73,9 +73,10 @@ python -m jax_titan.observability.plot runs/a runs/b --out figures
 python -m jax_titan.observability.compare runs/jax-titan_r1 runs/jax-titan_r2 runs/maxtext_r1 \
   runs/maxtext_r2 [--window 50] [--figure loss.svg] [--json report.json]
 
-# Training FLOPs and communication per op and per stage, and the balanced layer split.
-python -m jax_titan.observability.flops --model=llama3.1-8b --num_stages=2 \
-  --peak_tflops=1436 --busbw_gbs=160
+# Training FLOPs and communication per op and per stage, and the balanced layer split,
+# with the trainer's flags of parallelism (default: 2 device meshes with FSDP inside).
+python -m jax_titan.observability.flops --model=llama3.1-8b --pipeline_parallel=2 \
+  --data_parallel=4 --peak_tflops=1436 --busbw_gbs=160
 
 # Before a run: its time, GPU-hours, energy, memory and data-parallel communication on
 # other GPU types and counts, from a run's measurements (docs/planning.md).
@@ -116,10 +117,11 @@ checkout or as a copy on another machine with Python 3.8 or later:
 `python3 jax_titan/observability/gemms.py DUMP`. Inside JAX-Titan's
 environment, `python -m jax_titan.observability.gemms` runs the same code.
 
-The parallelism does not matter either. Under SPMD (`--parallel=dp` or
-`fsdp`, or any `jax.jit` program) XLA compiles one partitioned module,
-`jit_train_step`, which a step runs once on every device. Under MPMD it
-compiles one module per pipeline fragment, which runs on its stage's devices.
+The parallelism does not matter either. Without a pipeline (no
+`--pipeline_parallel`, or any `jax.jit` program) XLA compiles one partitioned
+module, `jit_train_step`, which a step runs once on every device. In a
+pipeline it compiles one module per pipeline fragment, which runs on its
+stage's devices.
 Either way the shapes are what one device computes, and the merged table of a
 pipeline adds up one device of each stage.
 
@@ -130,8 +132,8 @@ is 18 MB:
 ```bash
 JAX_ENABLE_COMPILATION_CACHE=false \
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS --xla_dump_to=runs/a.hlo --xla_dump_hlo_as_text" \
-  python -m jax_titan.trainer.train --model=llama3.1-8b --num_stages=2 --steps=2 \
-  --run_dir=runs/a
+  python -m jax_titan.trainer.train --model=llama3.1-8b --pipeline_parallel=2 \
+  --data_parallel=4 --steps=2 --run_dir=runs/a
 python3 jax_titan/observability/gemms.py runs/a.hlo --run_dir runs/a --merge
 ```
 
@@ -164,14 +166,14 @@ for each; the name alone does not give the count, since `p7_stage1_bwd` also
 runs once per microbatch.
 
 The outputs below come from Llama 3.1 8B on two MI355X GPUs, one per stage,
-with one sequence per microbatch. Each GPU gets the GEMM shapes of the default
-2 stages x 4 GPUs, where `--microbatch_size=4` splits a microbatch's four
-sequences across a stage's four GPUs:
+with one sequence per microbatch. Each GPU gets the GEMM shapes of 2 stages x
+4 GPUs with data parallelism inside each, where `--microbatch_size=4` splits a
+microbatch's four sequences across a stage's four GPUs:
 
 ```bash
 HIP_VISIBLE_DEVICES=0,1 JAX_ENABLE_COMPILATION_CACHE=false \
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS --xla_dump_to=runs/llama8b_pp2.hlo --xla_dump_hlo_as_text" \
-  python -m jax_titan.trainer.train --model=llama3.1-8b --num_stages=2 --microbatches=8 \
+  python -m jax_titan.trainer.train --model=llama3.1-8b --pipeline_parallel=2 --microbatches=8 \
   --microbatch_size=1 --seq_len=2048 --steps=3 --run_dir=runs/llama8b_pp2
 python3 jax_titan/observability/gemms.py runs/llama8b_pp2.hlo --run_dir runs/llama8b_pp2 --merge
 ```
@@ -337,8 +339,9 @@ is recomputed; XLA recomputed 70% of it.
   per-step cost comes from a least-squares fit of step time against the
   microbatch count over runs that differ only in microbatches.
 - **Gate 0** compares the loss of each step over the first K steps with a
-  reference run of the same weights and batches: the no-pipeline layout
-  (`--parallel=dp`) for pipelines, or a one-node run for multi-node layouts.
+  reference run of the same weights and batches: the same stages without a
+  pipeline (`--num_stages=N` alone) for pipelines, or a one-node run for
+  multi-node layouts.
   A run passes when every relative difference is within the tolerance.
 
 ## Measured on 8x MI355X

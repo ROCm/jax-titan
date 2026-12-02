@@ -64,21 +64,25 @@ made from the table.
 ## The builder
 
 Add a builder to `jax_titan/trainer/builders.py` and to `BUILDERS`, under the
-module's name. A builder takes the flags, the devices and the trainer's
-`make_optimizer`, and returns a `Layout` and a `Workload`
-(`jax_titan/trainer/layout.py`). Llama's is the pattern:
+module's name. A builder takes the flags, the run's `Parallelism` (the
+degrees, the stages and the device meshes, which `jax_titan.parallel.resolve`
+makes from the flags and the devices) and the trainer's `make_optimizer`, and
+returns a `Layout` and a `Workload` (`jax_titan/trainer/layout.py`). Llama's
+is the pattern:
 
 ```python
-def _llama(args, devices, make_optimizer):
+def _llama(args, parallelism, make_optimizer):
   _options(args, "dtype")                 # refuses the run options of other models
   _no_init_from(args)
-  _one_stage(args, ops=True)              # no pipeline: --parallel=dp or fsdp
+  parallelism = _takes(args.model, parallelism, "stages", "pipeline_fsdp", "tensor_parallel",
+                       "reduce_per_step")  # what the model has run with
   cfg = config.resolve(llama, args.model, overrides=_overrides(args))
-  mesh = _data_mesh(devices)
-  model = llama.Model(cfg, dtype=_dtype(args), remat=args.remat,
-                      constrain=_keep_batch_sharded(mesh))
-  tokens, _ = _token_batches(args)        # the spec of a step's inputs and targets
-  layout = spmd_layout(args, mesh, model, make_optimizer(model.decays), tokens, tokens, ...)
+  _divides(args.model, parallelism.tensor_parallel, query_heads=cfg.num_query_heads, ...)
+  model = llama.Model(cfg, num_stages=parallelism.num_stages, layers=parallelism.stage_layers,
+                      dtype=_dtype(args), remat=args.remat, constrain=parallelism.constrain)
+  tokens, split_batch = _token_batches(args)  # the spec of a step's inputs and targets
+  layout = make_layout(args, parallelism, model, make_optimizer(model.decays), tokens, tokens,
+                       split_batch)
   work = Workload(num_params=..., tokens_per_step=..., flops_per_step=..., vocab_size=...)
   return layout, work
 ```
@@ -86,8 +90,16 @@ def _llama(args, devices, make_optimizer):
 - **The configuration** comes from `config.resolve`: the entry of `CONFIGS`,
   or the config of the published weights that `--init_from` names, with the
   fields of `--model_overrides`. A key that is not a field is refused.
-- **The layout** is `spmd_layout` without a pipeline and `mpmd_layout` with
-  one. Both read the model through the contract alone.
+- **What the model takes:** `_takes` names what the model has run with
+  beyond data parallelism and FSDP on one device mesh: `stages` (a pipeline,
+  or `--num_stages`), `pipeline_fsdp` (FSDP inside a pipeline),
+  `tensor_parallel` and `reduce_per_step` (gradients reduced once per step).
+  The trainer refuses the rest with a message that names the model, and
+  `_divides` refuses a degree of tensor parallelism that does not divide what
+  it splits.
+- **The layout** comes from `make_layout`: one `jax.jit` program without a
+  pipeline and one Shardy MPMD program with one. Both read the model through
+  the contract alone.
 - **The workload** says what a step processes: its tokens and FLOPs, and
   `next_batch` for a model that does not train on token windows.
 - **A run option** that is no field of the configuration, such as the compute

@@ -118,9 +118,9 @@ squeue -w <node>                                  # what really runs on an "idle
 
 ```bash
 # First job: builds the wheels and the venv, then 20 steps of Llama 3.1 8B,
-# 2 pipeline stages, synthetic batches.
+# 2 pipeline stages with data parallelism inside each, synthetic batches.
 JT_SITE_ENV=<file> scripts/slurm_submit.sh -t 01:00:00 -- \
-  --model=llama3.1-8b --data=synthetic --num_stages=2 --steps=20
+  --model=llama3.1-8b --data=synthetic --pipeline_parallel=2 --data_parallel=4 --steps=20
 
 JT_SITE_ENV=<file> scripts/slurm_submit.sh --setup-only        # no training
 JT_SITE_ENV=<file> scripts/slurm_submit.sh -n -- --steps=20    # print, do not submit
@@ -144,8 +144,8 @@ tail -F $LOGS/<JobID>.out $LOGS/<JobID>.err | grep -v -E 'queue-intercept|^I[0-9
   | grep -E --line-buffered '^=== |job exit=|^step |compiled in|Traceback|error|RESOURCE_EXHAUSTED|Killed|may be stuck'
 ```
 
-Expected for Llama 3.1 8B, 2 stages, 8 microbatches of 4 x 2048 on 8x
-MI355X: `compiled in` about 113 s, step 0 about 25 s, then 1.56-1.70 s per
+Expected for Llama 3.1 8B, 2 stages with data parallelism inside each, 8
+microbatches of 4 x 2048 on 8x MI355X: `compiled in` about 113 s, step 0 about 25 s, then 1.56-1.70 s per
 step (39-42k tok/s, MFU about 9.5%); loss starts near 12.59 on synthetic
 batches and falls slowly; the gradient norm can jump to about 100 after
 warmup and come back. The red flags of `jax_titan_training` (no step 0

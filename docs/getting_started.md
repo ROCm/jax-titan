@@ -158,29 +158,32 @@ python -m jax_titan.ops.conformance --providers=te,te_mxfp8,te_fp8
 python -m jax_titan.ops.conformance --providers=aiter --modes=bench
 python -m jax_titan.ops.conformance --providers=triton,gluon --modes=single,sharded,manual,mpmd,bench
 
-# Llama 3.1 8B, 2 stages x 4 MI355X, zero-bubble schedule, WikiText-103.
+# Llama 3.1 8B, 2 stages x 4 MI355X with data parallelism inside each,
+# zero-bubble schedule, WikiText-103.
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
-  --model=llama3.1-8b --num_stages=2 \
+  --model=llama3.1-8b --pipeline_parallel=2 --data_parallel=4 \
   --microbatches=8 --microbatch_size=4 --seq_len=2048 --steps=100
 
 # The same with FSDP inside each stage, 17 and 15 layers per stage, and a
 # checkpoint every 50 steps; rerunning it resumes from the latest checkpoint.
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
-  --model=llama3.1-8b --num_stages=2 --stage_fsdp --stage_layers=17,15 \
+  --model=llama3.1-8b --pipeline_parallel=2 --stage_layers=17,15 \
   --microbatches=8 --microbatch_size=4 --seq_len=2048 --steps=100 \
   --checkpoint_dir=${JAX_TITAN_ROOT}/checkpoints/llama8b --checkpoint_every=50
 
 # The same model, weights and batches without the pipeline: one jax.jit
-# program on all 8 GPUs, with replicated (dp) or sharded (fsdp) parameters.
+# program on all 8 GPUs, with replicated parameters (--data_parallel=8), or
+# sharded ones without the flag (FSDP).
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
-  --model=llama3.1-8b --parallel=dp \
+  --model=llama3.1-8b --data_parallel=8 \
   --microbatches=8 --microbatch_size=4 --seq_len=2048 --steps=100
 
 # MaxText's Llama 3.1 8B (the maxtext extra) on the same data: MaxText's
-# Transformer called whole, on all 8 GPUs with replicated (dp) or sharded
-# (fsdp) state. A model of another repository has no pipeline (docs/adapters).
+# Transformer called whole, on all 8 GPUs with sharded state (FSDP), or
+# replicated with --data_parallel=8. A model of another repository has no
+# pipeline (docs/adapters).
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
-  --model=maxtext:llama3.1-8b --parallel=fsdp \
+  --model=maxtext:llama3.1-8b \
   --microbatches=1 --microbatch_size=32 --seq_len=2048 --steps=100
 
 # From pretrained weights: convert Hugging Face's Llama 3.1 8B once with
@@ -191,21 +194,21 @@ HF_AUTH_TOKEN=$HF_TOKEN python -m maxtext.checkpoint_conversion.to_maxtext \
   base_output_directory=${JAX_TITAN_ROOT}/checkpoints/llama3.1-8b-hf hardware=cpu \
   skip_jax_distributed_system=True scan_layers=True --lazy_load_tensors=True
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
-  --model=maxtext:llama3.1-8b --parallel=fsdp \
+  --model=maxtext:llama3.1-8b \
   --microbatches=1 --microbatch_size=32 --seq_len=2048 \
   --init_from=${JAX_TITAN_ROOT}/checkpoints/llama3.1-8b-hf/0/items --steps=100
 
 # A pipeline's no-pipeline reference for Gate 0: the same stages, weights and
 # batches as one data-parallel jax.jit program.
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
-  --model=llama3.1-8b --parallel=dp \
+  --model=llama3.1-8b --num_stages=2 --data_parallel=8 \
   --microbatches=8 --microbatch_size=4 --seq_len=2048 --steps=10 --run_dir=runs/dp
 
 # Any other MaxText model, here Qwen3-8B, the same way. The token files are
 # the model's own (see the data preparation below); the defaults of --data and
 # --eval_data hold Llama 3's token ids.
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
-  --model=maxtext:qwen3-8b --parallel=fsdp \
+  --model=maxtext:qwen3-8b \
   --microbatches=1 --microbatch_size=32 --seq_len=2048 --steps=100 \
   --data=${JAX_TITAN_ROOT}/data/wikitext103_train.qwen3.bin \
   --eval_data=${JAX_TITAN_ROOT}/data/wikitext103_validation.qwen3.bin
@@ -216,7 +219,7 @@ XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
 # Here the pipeline to set against the reference above; then compare the
 # first 10 steps' losses.
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
-  --model=llama3.1-8b --num_stages=2 \
+  --model=llama3.1-8b --pipeline_parallel=2 --data_parallel=4 \
   --microbatches=8 --microbatch_size=4 --seq_len=2048 --steps=10 --run_dir=runs/pp2
 python -m jax_titan.observability.summarize --gate0 runs/dp runs/pp2 \
   --gate0_steps 10 --gate0_rtol 2e-3
@@ -224,7 +227,7 @@ python -m jax_titan.observability.summarize --gate0 runs/dp runs/pp2 \
 # MaxText's Llama against JAX-Titan's own, trained alike: the same arguments
 # but --model, and then their losses and speed side by side
 # (docs/adapters/comparison.md).
-ARGS="--parallel=fsdp --microbatches=1 --microbatch_size=32 --seq_len=2048 --steps=100"
+ARGS="--microbatches=1 --microbatch_size=32 --seq_len=2048 --steps=100"
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
   --model=llama3.1-8b $ARGS --run_dir=runs/jax-titan
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
@@ -234,19 +237,19 @@ python -m jax_titan.observability.compare runs/jax-titan runs/maxtext
 # MaxDiffusion's FLUX.1-dev (12B) on synthetic 512x512 batches: noised random
 # latents and text embeddings, with the flow-matching loss.
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
-  --model=maxdiffusion:flux-dev --parallel=fsdp \
+  --model=maxdiffusion:flux-dev \
   --microbatches=1 --microbatch_size=8 --resolution=512 --steps=30 --lr=1e-5
 
 # JAX-Titan's own FLUX.1-dev (12B) on the same synthetic batches, with FSDP
 # over all GPUs and no pipeline; docs/recipes/flux.md has the recipe.
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
-  --model=flux-dev --parallel=fsdp \
+  --model=flux-dev \
   --microbatches=1 --microbatch_size=8 --resolution=512 --steps=30 --lr=1e-5
 
 # JAX-Titan's own Ideogram 4 (9.3B) on synthetic 1024x1024 batches, with FSDP
 # over all GPUs and no pipeline; docs/recipes/ideogram4.md has the recipe.
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
-  --model=ideogram4 --parallel=fsdp --num_stages=1 \
+  --model=ideogram4 \
   --microbatches=1 --microbatch_size=8 --steps=30 --lr=1e-5
 
 # A picture from Ideogram 4's published weights, on one GPU; the recipe also
@@ -283,9 +286,13 @@ RoPE with Gluon GEMMs. Providers whose kernels cannot run under `jax.vmap`
 fall back to native, and the trainer prints what each op ran on after
 compiling.
 
-[pipelines.md](pipelines.md) describes the schedules, the layouts inside a
-stage (`--stage_fsdp`, `--tensor_parallel`, `--stage_layers`) and
-checkpointing.
+A run without a flag of parallelism is FSDP over all GPUs, with no pipeline;
+`--pipeline_parallel=N` makes it a pipeline of N device meshes, and
+`--data_parallel` and `--tensor_parallel` set what runs inside each.
+[pipelines.md](pipelines.md) describes these flags, the models that take
+each, the schedules, the layouts inside a device mesh (`--data_parallel`,
+`--tensor_parallel`, `--stage_layers`, `--reduce_grads`), `--show_placement`
+and checkpointing.
 
 Before a large run, the budget planner estimates its time, GPU-hours, energy
 and memory, on one GPU type or several side by side (CPU only;

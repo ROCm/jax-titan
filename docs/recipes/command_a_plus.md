@@ -18,7 +18,7 @@ fp32, more than the 8 GPUs of a node hold.
 ```bash
 export JAX_TITAN_LAUNCH_TIME=$(date +%s.%N)
 HIP_VISIBLE_DEVICES=0,1,2,3 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" \
-  python -m jax_titan.trainer.train --model=command-a-plus --parallel=fsdp --num_stages=1 \
+  python -m jax_titan.trainer.train --model=command-a-plus \
   --microbatches=1 --microbatch_size=16 --seq_len=1024 --warmup_steps=100 --steps=3000 \
   --eval_every=250 --eval_batches=8 --run_dir=runs/command-a-plus \
   --model_overrides='{"vocab_size": 128256, "hidden_size": 1024, "num_hidden_layers": 16,
@@ -33,8 +33,8 @@ python -m jax_titan.observability.summarize runs/command-a-plus
   tokens of the Llama 3 tokenizer. Without it the model has the published
   size.
 - **Layout:** FSDP over the visible GPUs, the 4 that `HIP_VISIBLE_DEVICES`
-  names, in one `jax.jit` program, no pipeline. `--parallel=dp` replicates
-  the state instead.
+  names, in one `jax.jit` program, no pipeline. `--data_parallel=4`
+  replicates the state instead.
 - **Batch:** 16 sequences of 1,024 tokens per step, 16,384 tokens.
 - **Precision:** fp32 parameters and AdamW state, bf16 compute;
   `--dtype=float32` computes in fp32.
@@ -129,7 +129,7 @@ python -m jax_titan.data.command_a --checkpoint=$CKPT \
 
 export JAX_TITAN_LAUNCH_TIME=$(date +%s.%N)
 HIP_VISIBLE_DEVICES=0,1,2,3 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" \
-  python -m jax_titan.trainer.train --model=command-a-plus --parallel=mpmd --num_stages=4 \
+  python -m jax_titan.trainer.train --model=command-a-plus --pipeline_parallel=4 \
   --microbatches=4 --microbatch_size=2 --data=cache --init_from=$CKPT --lr=1e-5 --steps=80 \
   --eval_every=10 --eval_batches=9 --save_params=finetuned \
   --freeze=experts,embed --run_dir=runs/command-a-plus-finetune

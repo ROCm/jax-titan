@@ -23,10 +23,10 @@ transfers between stage meshes cross nodes. That is milestone M5 (distributed
 hardening) of the JAX-Titan build plan, listed as "Multi-node execution" in
 the README's roadmap.
 
-The no-pipeline baseline (`--parallel=dp` or `fsdp`) is one `jax.jit`
-program, and JAX runs such programs across processes in general. But the
-trainer never calls `jax.distributed.initialize` and feeds each batch from
-its own process with `jax.device_put`. Started on several nodes as it is,
+The no-pipeline baseline (FSDP, with no flag, or `--data_parallel`) is one
+`jax.jit` program, and JAX runs such programs across processes in general.
+But the trainer never calls `jax.distributed.initialize` and feeds each batch
+from its own process with `jax.device_put`. Started on several nodes as it is,
 each process would train alone on its own 8 GPUs.
 
 ## 2. What the RL runs learned on SPUR
@@ -320,11 +320,12 @@ up yet; start the head, check it, then join.
 - `jax.devices()` is expected to list each process's devices together, but
   check `[(d.id, d.process_index) for d in jax.devices()]` before relying on
   the order, as the RL runs checked their ranks.
-- JAX-Titan's `make_topology` gives each stage a block of consecutive devices.
-  With 8 GPUs per stage and devices grouped by process, each stage mesh would
-  be one node: data parallelism, FSDP and tensor parallelism inside a stage
-  would stay on intra-node links, and only the transfers between stages would
-  cross the network. This is the same reasoning as expert parallelism of 8 in
+- JAX-Titan's trainer (`jax_titan.parallel.resolve`) gives each device mesh
+  of a pipeline a block of consecutive devices. With 8 GPUs per device mesh
+  and devices grouped by process, each device mesh would be one node: data
+  parallelism, FSDP and tensor parallelism inside a stage would stay on
+  intra-node links, and only the transfers between stages would cross the
+  network. This is the same reasoning as expert parallelism of 8 in
   section 2.7. Tensor-parallel groups, also consecutive devices, stay inside a
   node when their size divides 8.
 

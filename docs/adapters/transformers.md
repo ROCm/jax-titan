@@ -1,11 +1,12 @@
 # transformers adapter
 
 `--model=transformers:<name>` trains a decoder-only causal language model of
-Hugging Face transformers 5.23.0 with JAX-Titan's trainer, under
-`--parallel=dp` or `fsdp`. The model is transformers' and is written in
-PyTorch; the training is JAX-Titan's. The model does not run as PyTorch:
-torchax 0.0.13 executes its `forward` on JAX arrays while JAX traces it, so
-PyTorch runs on the host during that trace and never during a step
+Hugging Face transformers 5.23.0 with JAX-Titan's trainer, with FSDP, the
+default, or with data parallelism (`--data_parallel`). The model is
+transformers' and is written in PyTorch; the training is JAX-Titan's. The
+model does not run as PyTorch: torchax 0.0.13 executes its `forward` on JAX
+arrays while JAX traces it, so PyTorch runs on the host during that trace and
+never during a step
 (`models/adapters/torch_bridge.py`, `models/adapters/transformers.py`).
 
 ## Models
@@ -55,7 +56,7 @@ of its own tokenizer ([maxtext.md](maxtext.md#running-it) has their command):
 
 ```bash
 python -m jax_titan.trainer.train --model=transformers:$MODELS/qwen3-8b \
-  --parallel=fsdp --microbatches=1 --microbatch_size=32 --seq_len=2048 \
+  --microbatches=1 --microbatch_size=32 --seq_len=2048 \
   --data=$DATA/wikitext103_train.qwen3.bin --eval_data=$DATA/wikitext103_validation.qwen3.bin
 ```
 
@@ -64,7 +65,7 @@ From the published weights in that directory, add `--init_from=$MODELS/qwen3-8b`
 dtype:
 
 ```bash
-python -m jax_titan.trainer.train --model=transformers:llama --parallel=dp \
+python -m jax_titan.trainer.train --model=transformers:llama --data_parallel=8 \
   --model_overrides='{"vocab_size": 1024, "hidden_size": 128, "intermediate_size": 256,
     "num_hidden_layers": 4, "num_attention_heads": 4, "num_key_value_heads": 2}' \
   --microbatches=1 --microbatch_size=8 --seq_len=64 --data=synthetic
@@ -79,7 +80,7 @@ python -m jax_titan.trainer.train --model=transformers:llama --parallel=dp \
 | Expert layer of a mixture of experts | JAX-Titan |
 | Loss | JAX-Titan |
 | Train step: gradient, clipping, optimizer, schedule | JAX-Titan |
-| Layouts (`dp`, `fsdp`) | JAX-Titan |
+| Layouts (data parallelism, FSDP) | JAX-Titan |
 | Data | JAX-Titan |
 | Checkpoints, validation, logs, metrics | JAX-Titan |
 
@@ -89,8 +90,7 @@ transformers' own `Trainer` is not used.
 
 | Feature | Supported | Note |
 |---|---|---|
-| `--parallel=dp` and `fsdp` | Yes | |
-| Pipelines (`--parallel=mpmd`) | No | A model of another repository is called whole; a pipeline needs a model written for JAX-Titan |
+| FSDP (no flag) and data parallelism (`--data_parallel=D` on D GPUs) | Yes | On one device mesh; the trainer refuses the other flags of parallelism for a model of another repository |
 | Random weights | Yes | |
 | Published weights (`--init_from`) | Yes | The weights of a local directory |
 | Real data | Yes | Token files of the model's own tokenizer |
@@ -117,7 +117,7 @@ The unit tests are in `tests/test_transformers_adapter.py`.
 | Norms take no weight decay, and nothing else is exempt | Unit test | Small | Passes |
 | The trainer starts at the model's loss | Unit test | Small | Within 1e-5 |
 | FSDP on 2 GPUs trains as data parallelism does | Unit test | Small | Losses of 4 steps within 1e-4 |
-| A model type outside the list is refused, and so is a pipeline | Unit test | Small | Passes |
+| A model type outside the list is refused | Unit test | Small | Passes |
 | The published weights give PyTorch's loss, for four models | [Experiment](#published-weights) | Real | Within 2.0e-5 in fp32, the mixture of experts included |
 | A run resumes from its checkpoint and validates | [Experiment](#checkpoints) | Real | The uninterrupted run's losses exactly, its validation loss within 2e-8 |
 | Every model trains | [Experiment](#training-from-random-weights) | Real | The loss falls from 11.2-12.8 to 7.2-8.0 in 40 steps |
