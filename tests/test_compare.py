@@ -14,7 +14,7 @@ from jax_titan.observability import compare
 from jax_titan.observability import records
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-ARGS = {"model": "llama3.1-8b", "parallel": "fsdp", "seed": 0, "steps": 6, "lr": 3e-4}
+ARGS = {"model": "llama3.1-8b", "data_parallel": 1, "seed": 0, "steps": 6, "lr": 3e-4}
 PLOTS = importlib.util.find_spec("matplotlib") is not None
 
 
@@ -103,19 +103,20 @@ def test_counts_a_window_only_where_a_run_has_all_of_it(tmp_path):
 
 def test_names_what_else_differs(tmp_path):
   ref = [3.0, 2.0, 1.5, 1.2]
-  runs = [_write(tmp_path / "dp.jsonl", ref, parallel="dp"),
-          _write(tmp_path / "fsdp.jsonl", ref, parallel="fsdp", lr=1e-4),
-          _write(tmp_path / "dp4.jsonl", ref, parallel="dp", devices=4),
+  runs = [_write(tmp_path / "dp.jsonl", ref, data_parallel=8),
+          _write(tmp_path / "fsdp.jsonl", ref, lr=1e-4),
+          _write(tmp_path / "dp4.jsonl", ref, data_parallel=4, devices=4),
           # A rehearsed failure and another step timeout are the same training: a repeat.
-          _write(tmp_path / "dp_again.jsonl", ref, parallel="dp", fail_at_step=3, step_timeout=0)]
+          _write(tmp_path / "dp_again.jsonl", ref, data_parallel=8, fail_at_step=3,
+                 step_timeout=0)]
   report = compare.compare(runs, window=2, skip=0)
   assert len(report["configurations"][0]["runs"]) == 2
   assert [c["name"] for c in report["configurations"]] == [
-      "lr=0.0003 num_devices=8 parallel=dp", "lr=0.0001 num_devices=8 parallel=fsdp",
-      "lr=0.0003 num_devices=4 parallel=dp"]
+      "data_parallel=8 lr=0.0003 num_devices=8", "data_parallel=1 lr=0.0001 num_devices=8",
+      "data_parallel=4 lr=0.0003 num_devices=4"]
   text = compare.markdown(report)
-  assert "The configurations differ in `--lr`, GPUs, `--parallel`:" in text
-  assert '| `lr=0.0001 num_devices=8 parallel=fsdp` | `0.0001` | `8` | `"fsdp"` |' in text
+  assert "The configurations differ in `--data_parallel`, `--lr`, GPUs:" in text
+  assert "| `data_parallel=1 lr=0.0001 num_devices=8` | `1` | `0.0001` | `8` |" in text
   named = compare.compare(runs, window=2, skip=0, names=["dp", "fsdp", "dp4"])
   assert [c["name"] for c in named["configurations"]] == ["dp", "fsdp", "dp4"]
   with pytest.raises(ValueError, match="1 names for 3 configurations"):
@@ -138,7 +139,7 @@ def test_refuses_a_log_whose_attempts_trained_otherwise(tmp_path):
 
 
 def test_reads_the_trainers_records(tmp_path):
-  flags = ["--platform=cpu", "--model=llama3-test", "--parallel=dp", "--data=synthetic",
+  flags = ["--platform=cpu", "--model=llama3-test", "--data_parallel=8", "--data=synthetic",
            "--seq_len=32", "--microbatches=1", "--microbatch_size=8", "--steps=6",
            "--eval_every=3", "--eval_batches=1", "--power_sample_s=0"]
   for name in ("r1", "r2"):

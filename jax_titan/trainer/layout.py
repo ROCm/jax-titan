@@ -280,7 +280,7 @@ def mpmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
   NamedSharding = jax.sharding.NamedSharding  # pylint: disable=invalid-name
 
   num_stages, num_meshes = parallelism.num_stages, parallelism.pipeline_parallel
-  topology = {jt_mpmd.mesh_name(i): m for i, m in enumerate(parallelism.meshes)}
+  topology = jt_mpmd.topology(parallelism.meshes)
   options = dict(parallelism.mpmd_options) or None
   config = jt_mpmd.make_config(
       topology, parallelism.schedule or None, options, num_stages=num_stages)

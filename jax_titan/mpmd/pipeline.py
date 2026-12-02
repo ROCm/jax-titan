@@ -10,7 +10,6 @@ import functools
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 import optax
 from shardy.integrations.python.jax import mpmd
 from shardy.integrations.python.jax.mpmd import pipeline_registry
@@ -37,33 +36,10 @@ def mesh_name(i: int) -> str:
   return f"mesh{i}"
 
 
-def make_topology(
-    num_stages: int,
-    devices: Sequence[jax.Device] | None = None,
-    *,
-    tensor_parallel: int = 1,
-) -> dict[str, jax.sharding.Mesh]:
-  """Splits devices into one equally sized (data, tensor) mesh per stage.
-
-  Consecutive devices of a stage form its tensor-parallel groups.
-  """
-  devices = list(jax.devices() if devices is None else devices)
-  if len(devices) % num_stages:
-    raise ValueError(f"{len(devices)} devices do not split into {num_stages} stages")
-  per_stage = len(devices) // num_stages
-  if per_stage % tensor_parallel:
-    raise ValueError(
-        f"{per_stage} devices per stage do not split into tensor-parallel "
-        f"groups of {tensor_parallel}"
-    )
-  shape = (per_stage // tensor_parallel, tensor_parallel)
-  return {
-      mesh_name(i): jax.sharding.Mesh(
-          np.asarray(devices[i * per_stage:(i + 1) * per_stage]).reshape(shape),
-          (DATA_AXIS, TENSOR_AXIS),
-      )
-      for i in range(num_stages)
-  }
+def topology(meshes: Sequence[jax.sharding.Mesh]) -> dict[str, jax.sharding.Mesh]:
+  """The device meshes of a `jax_titan.parallel.Parallelism`, named for Shardy
+  MPMD: mesh0, mesh1 and so on."""
+  return {mesh_name(i): mesh for i, mesh in enumerate(meshes)}
 
 
 def make_config(

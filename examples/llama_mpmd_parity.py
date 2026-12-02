@@ -7,13 +7,16 @@ rounding noise in near-zero embedding gradients. `--optimizer=adamw` takes the
 AdamW of MLPerf's Llama 3.1 8B, whose epsilon of 1e-5 keeps that noise below
 the check's tolerance.
 
+The flags of parallelism are the trainer's: two device meshes with FSDP inside
+each by default, `--data_parallel` for DP inside them instead.
+
   python examples/llama_mpmd_parity.py --platform=cpu
-  python examples/llama_mpmd_parity.py --platform=cpu --stage_fsdp --tensor_parallel=2
+  python examples/llama_mpmd_parity.py --platform=cpu --data_parallel=4
+  python examples/llama_mpmd_parity.py --platform=cpu --tensor_parallel=2
   python examples/llama_mpmd_parity.py --platform=cpu --optimizer=adamw --lr=1e-3
 """
 
 import argparse
-import functools
 import json
 import os
 import sys
@@ -24,8 +27,11 @@ def parse_args(argv=None):
   parser.add_argument("--platform", default="cpu", choices=["cpu", "rocm"])
   parser.add_argument("--schedule", default="ONE_FWD_ONE_BWD")
   parser.add_argument("--mpmd_options", default="", help="JSON object, as in the trainer.")
-  parser.add_argument("--num_stages", type=int, default=2)
-  parser.add_argument("--stages_per_mesh", type=int, default=1)
+  parser.add_argument("--pipeline_parallel", type=int, default=2)
+  parser.add_argument("--data_parallel", type=int, default=1)
+  parser.add_argument("--fsdp_parallel", type=int, default=None, help="Default: derived.")
+  parser.add_argument("--tensor_parallel", type=int, default=1)
+  parser.add_argument("--num_stages", type=int, default=None, help="Default: --pipeline_parallel.")
   parser.add_argument("--stage_layers", default="", help="e.g. 3,1; default even.")
   parser.add_argument("--microbatches", type=int, default=4)
   parser.add_argument("--steps", type=int, default=4)
@@ -50,8 +56,6 @@ def parse_args(argv=None):
   )
   parser.add_argument("--reduce_grads", default="step", choices=["microbatch", "step"])
   parser.add_argument("--per_device", default="vmap", choices=["vmap", "shard_map"])
-  parser.add_argument("--stage_fsdp", action="store_true")
-  parser.add_argument("--tensor_parallel", type=int, default=1)
   return parser.parse_args(argv)
 
 
@@ -77,25 +81,23 @@ def main(argv=None):
   NamedSharding = jax.sharding.NamedSharding  # pylint: disable=invalid-name
 
   cfg = llama.CONFIGS["llama3-test"]
-  num_stages, num_mb, mb, seq = args.num_stages, args.microbatches, 4, 64
-  num_meshes = num_stages // args.stages_per_mesh
-  topology = jt_mpmd.make_topology(num_meshes, tensor_parallel=args.tensor_parallel)
-  options = json.loads(args.mpmd_options) if args.mpmd_options else None
-  config = jt_mpmd.make_config(
-      topology, args.schedule or None, options, num_stages=num_stages
-  )
-  meshes = [topology[jt_mpmd.mesh_name(i % num_meshes)] for i in range(num_stages)]
+  layers = tuple(int(n) for n in args.stage_layers.split(",")) if args.stage_layers else None
+  options = json.loads(args.mpmd_options) if args.mpmd_options else {}
+  parallelism = parallel.resolve(
+      jax.devices(), pipeline_parallel=args.pipeline_parallel, data_parallel=args.data_parallel,
+      fsdp_parallel=args.fsdp_parallel, tensor_parallel=args.tensor_parallel,
+      num_stages=args.num_stages, stage_layers=layers, schedule=args.schedule,
+      reduce_grads=args.reduce_grads, per_device=args.per_device,
+      mpmd_options=tuple(options.items()))
+  num_stages, num_mb, mb, seq = parallelism.num_stages, args.microbatches, 4, 64
+  topology = jt_mpmd.topology(parallelism.meshes)
+  config = jt_mpmd.make_config(topology, parallelism.schedule or None,
+                               dict(parallelism.mpmd_options) or None, num_stages=num_stages)
+  meshes = [parallelism.meshes[i % parallelism.pipeline_parallel] for i in range(num_stages)]
 
-  stage_fns = []
-  for i in range(num_stages):
-    fn = functools.partial(
-        llama.stage_forward, cfg=cfg, stage=i, num_stages=num_stages,
-        remat=True, compute_dtype=jnp.float32,
-    )
-    if i < num_stages - 1:
-      stage_fns.append(functools.partial(lambda f, p, x: f(p, x, None), fn))
-    else:
-      stage_fns.append(fn)
+  model = llama.Model(cfg, num_stages=num_stages, layers=parallelism.stage_layers,
+                      dtype=jnp.float32)
+  stage_fns = model.stage_fns()
   if args.optimizer == "adamw":
     norms = ("attn_norm", "mlp_norm", "final_norm")
     optimizer = optax.adamw(
@@ -105,12 +107,7 @@ def main(argv=None):
   else:
     optimizer = optax.sgd(args.lr)
 
-  layers = tuple(int(n) for n in args.stage_layers.split(",")) if args.stage_layers else None
-  keys = jax.random.split(jax.random.key(0), num_stages)
-  host_params = tuple(
-      jax.device_get(llama.init_stage_params(cfg, keys[i], i, num_stages, layers))
-      for i in range(num_stages)
-  )
+  host_params = jax.device_get(model.init(0))
   host_opt = tuple(jax.device_get(optimizer.init(p)) for p in host_params)
   rng = np.random.default_rng(0)
   batches = [
@@ -141,7 +138,7 @@ def main(argv=None):
   specs = [
       parallel.tree_specs(
           (host_params[i], host_opt[i]), llama.logical_axes, meshes[i].shape,
-          fsdp=args.stage_fsdp,
+          fsdp=parallelism.fsdp_parallel > 1,
       )
       for i in range(num_stages)
   ]
@@ -156,11 +153,11 @@ def main(argv=None):
   tok_sh = NamedSharding(meshes[0], P(None, jt_mpmd.DATA_AXIS, None))
   tgt_sh = NamedSharding(meshes[-1], P(None, jt_mpmd.DATA_AXIS, None))
   copy_axes = None
-  if args.reduce_grads == "step":
+  if parallelism.reduce_grads == "step":
     copy_axes = [llama.device_copy_axes(p) for p in host_params]
   train_step = jt_mpmd.make_train_step(
       stage_fns, optimizer, max_grad_norm=args.max_grad_norm, copy_axes=copy_axes,
-      param_specs=[s[0] for s in specs], mesh=meshes[0], per_device=args.per_device,
+      param_specs=[s[0] for s in specs], mesh=meshes[0], per_device=parallelism.per_device,
   )
   scalar = NamedSharding(meshes[-1], P())
   compiled = mpmd.jit(
@@ -188,15 +185,7 @@ def main(argv=None):
                   jax.tree.leaves(jax.device_get(ref_params))):
     np.testing.assert_allclose(a, b, rtol=10 * args.rtol, atol=args.rtol)
   print(f"largest relative loss difference over {args.steps} steps: {worst:.2e}")
-  layout = f"{num_stages} stages"
-  if args.stage_fsdp:
-    layout += ", FSDP"
-  if args.tensor_parallel > 1:
-    layout += f", tensor parallel {args.tensor_parallel}"
-  print(
-      f"MPMD pipeline ({args.schedule}, {layout}, gradients reduced per "
-      f"{args.reduce_grads}) matches the single-mesh reference"
-  )
+  print(f"MPMD pipeline ({parallelism.describe()}) matches the single-mesh reference")
   return 0
 
 

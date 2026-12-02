@@ -11,6 +11,7 @@ import functools
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from jax_titan import ops
 from jax_titan.models import losses
@@ -319,8 +320,16 @@ class Model:
     return fns
 
   def merge(self, stage_params: Sequence[dict]) -> dict:
-    """The parameters of the one-stage model, from those of the stages."""
-    return merge_stage_params(stage_params)
+    """The parameters of the one-stage model, on the host, from stage
+    parameters on whatever meshes."""
+    return {
+        "layers": {
+            k: np.concatenate([np.asarray(p["layers"][k]) for p in stage_params])
+            for k in _LAYER_AXES},
+        "embed": np.asarray(stage_params[0]["embed"]),
+        "final_norm": np.asarray(stage_params[-1]["final_norm"]),
+        "lm_head": np.asarray(stage_params[-1]["lm_head"]),
+    }
 
 
 def _without_targets(fn, params, x):

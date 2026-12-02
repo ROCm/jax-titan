@@ -278,13 +278,14 @@ def _mpmd(runner, case, provider, args, kwargs, devices):
   jax, jnp = runner.jax, runner.jnp
   import optax  # pylint: disable=g-import-not-at-top
   from jax_titan import mpmd as jt_mpmd  # pylint: disable=g-import-not-at-top
+  from jax_titan import parallel  # pylint: disable=g-import-not-at-top
   from shardy.integrations.python.jax import mpmd  # pylint: disable=g-import-not-at-top
 
   P = jax.sharding.PartitionSpec  # pylint: disable=invalid-name
   NamedSharding = jax.sharding.NamedSharding  # pylint: disable=invalid-name
   op = runner._op(case, kwargs)
   x = args[0]
-  topology = jt_mpmd.make_topology(2, devices[:8])
+  topology = jt_mpmd.topology(parallel.resolve(devices[:8], pipeline_parallel=2).meshes)
   meshes = list(topology.values())
   config = jt_mpmd.make_config(topology, "ONE_FWD_ONE_BWD")
   act = NamedSharding(meshes[0], P(jt_mpmd.DATA_AXIS))

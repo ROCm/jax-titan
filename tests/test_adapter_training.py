@@ -64,17 +64,16 @@ def _train(model, ckpt_dir, log, *flags):
   return {step: r["loss"] for step, r in records.items()}, out
 
 
-@pytest.mark.parametrize("parallel", ["dp", "fsdp"])
+@pytest.mark.parametrize("layout", [["--data_parallel=8"], []], ids=["dp", "fsdp"])
 @pytest.mark.parametrize("model", sorted(MODELS))
-def test_resume_is_exact(model, parallel, tmp_path):
+def test_resume_is_exact(model, layout, tmp_path):
   provider = model.partition(":")[0]
   if importlib.util.find_spec(provider) is None:
     pytest.skip(f"needs {provider}")
-  full, _ = _train(model, tmp_path / "full", tmp_path / "full.jsonl", f"--parallel={parallel}")
+  full, _ = _train(model, tmp_path / "full", tmp_path / "full.jsonl", *layout)
   (tmp_path / "resumed").mkdir()
   shutil.copytree(tmp_path / "full" / "2", tmp_path / "resumed" / "2")
-  resumed, out = _train(
-      model, tmp_path / "resumed", tmp_path / "resumed.jsonl", f"--parallel={parallel}")
+  resumed, out = _train(model, tmp_path / "resumed", tmp_path / "resumed.jsonl", *layout)
   assert "restored step 2" in out
   assert sorted(resumed) == [2, 3]
   for step in (2, 3):
@@ -99,7 +98,8 @@ def test_maxtext_starts_from_a_parameter_checkpoint(tmp_path):
   jax.tree.map(np.testing.assert_array_equal, model.load(path)[0], full)
 
   loaded, _ = _run(
-      "maxtext:llama3.1-8b", tmp_path / "loaded.jsonl", "--parallel=dp", f"--init_from={path}")
+      "maxtext:llama3.1-8b", tmp_path / "loaded.jsonl", "--data_parallel=8",
+      f"--init_from={path}")
   # The trainer's first synthetic batch.
   batch = np.random.default_rng((0, 0)).integers(
       0, MAXTEXT_OVERRIDES["vocab_size"], (16, 33), dtype=np.int32)

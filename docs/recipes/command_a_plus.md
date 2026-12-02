@@ -284,8 +284,8 @@ for 1,000 steps in fp32.
   to 9.8e-7.
 - **The trainer's layouts agree.** On 4 GPUs in fp32, FSDP follows the
   data-parallel run within 4.4e-7 of the loss at every step, on text and with
-  image tiles. On CPU a pipeline of one stage agrees too, and a resumed run
-  repeats the uninterrupted one exactly.
+  image tiles. On CPU a pipeline of two stages, with the embedding frozen,
+  agrees too, and a resumed run repeats the uninterrupted one exactly.
 
 The model against transformers' PyTorch implementation, with a config of 2.2M
 parameters that keeps every branch of the published one, on text, on text

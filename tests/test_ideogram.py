@@ -330,10 +330,10 @@ def _validation(log) -> list[float]:
 def dp_reference(tmp_path_factory):
   """The step records of the data-parallel run and its validation loss after every step."""
   log = tmp_path_factory.mktemp("dp") / "dp.jsonl"
-  return _run(log, "--parallel=dp", "--eval_every=1", "--eval_batches=1"), _validation(log)
+  return _run(log, "--data_parallel=8", "--eval_every=1", "--eval_batches=1"), _validation(log)
 
 
-@pytest.mark.parametrize("flags", [["--parallel=fsdp"], ["--parallel=mpmd", "--num_stages=2"]],
+@pytest.mark.parametrize("flags", [[], ["--pipeline_parallel=2", "--data_parallel=4"]],
                          ids=["fsdp", "pipeline"])
 def test_layout_matches_data_parallel_reference(flags, dp_reference, tmp_path):
   reference, validation = dp_reference
@@ -346,7 +346,7 @@ def test_layout_matches_data_parallel_reference(flags, dp_reference, tmp_path):
   # --save_params wrote the parameters after the last step, which the validation loss tells
   # from earlier ones: another layout that starts from them validates alike.
   assert validation[-1] != pytest.approx(validation[0], rel=1e-3)
-  _run(tmp_path / "saved.jsonl", "--parallel=dp", "--steps=1", "--lr=0", "--eval_every=1",
+  _run(tmp_path / "saved.jsonl", "--data_parallel=8", "--steps=1", "--lr=0", "--eval_every=1",
        "--eval_batches=1", f"--init_from={saved}")
   assert _validation(tmp_path / "saved.jsonl") == pytest.approx(validation[-1:], rel=1e-5)
 
@@ -354,7 +354,7 @@ def test_layout_matches_data_parallel_reference(flags, dp_reference, tmp_path):
 def test_init_from_starts_from_given_params(dp_reference, tmp_path):
   reference, _ = dp_reference
   cfg = ideogram.IdeogramConfig(**CONFIG)
-  flags = ["--parallel=dp", "--steps=1"]
+  flags = ["--data_parallel=8", "--steps=1"]
   weights.save_params(tmp_path / "saved", ideogram.init_params(cfg, jax.random.key(1)))
   other = _run(tmp_path / "other.jsonl", *flags, f"--init_from={tmp_path / 'saved'}")
   assert other[0]["loss"] != pytest.approx(reference[0]["loss"], rel=1e-3)
@@ -422,16 +422,16 @@ def test_cache_holds_image_tokens_and_text_features(toy):
 def test_trains_on_a_cache_of_samples(toy, tmp_path):
   flags = _cache_flags(toy) + ["--eval_every=2", "--eval_batches=2", "--steps=2"]
   runs = {}
-  for name in ("dp", "fsdp"):
+  for name, layout in (("dp", ["--data_parallel=8"]), ("fsdp", [])):
     log = tmp_path / f"{name}.jsonl"
-    steps = _run(log, f"--parallel={name}", *flags)
+    steps = _run(log, *layout, *flags)
     assert len(_validation(log)) == 1 and np.isfinite(_validation(log)[0])
     runs[name] = [steps[i]["loss"] for i in range(2)] + _validation(log)
   np.testing.assert_allclose(runs["fsdp"], runs["dp"], rtol=1e-5)
 
 
 def test_resume_on_a_cache_is_exact(toy, tmp_path):
-  flags = ["--parallel=fsdp", *_cache_flags(toy), "--eval_every=2", "--checkpoint_every=2"]
+  flags = [*_cache_flags(toy), "--eval_every=2", "--checkpoint_every=2"]
   full = _run(tmp_path / "full.jsonl", *flags, f"--checkpoint_dir={tmp_path / 'full'}")
   # From the checkpoint after step 2, which wins over --init_from.
   (tmp_path / "resumed").mkdir()
@@ -444,7 +444,7 @@ def test_resume_on_a_cache_is_exact(toy, tmp_path):
 
 
 def _workload(*flags):
-  args = train.parse_args(FLAGS + ["--parallel=dp", *flags])
+  args = train.parse_args(FLAGS + ["--data_parallel=8", *flags])
   return builders.build(args, jax.devices(), lambda decays=None: optax.sgd(0.0))[1]
 
 

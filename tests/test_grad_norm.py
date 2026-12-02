@@ -7,6 +7,7 @@ import optax
 from shardy.integrations.python.jax import mpmd
 
 from jax_titan import mpmd as jt_mpmd
+from jax_titan import parallel
 
 
 def test_clipped_update_matches_optax_clip():
@@ -24,8 +25,8 @@ def test_clipped_update_matches_optax_clip():
 
 
 def test_pipeline_step_skips_non_finite_gradients():
-  topology = jt_mpmd.make_topology(2, jax.devices()[:8])
-  meshes = list(topology.values())
+  meshes = parallel.resolve(jax.devices()[:8], pipeline_parallel=2, data_parallel=4).meshes
+  topology = jt_mpmd.topology(meshes)
   config = jt_mpmd.make_config(topology, "ONE_FWD_ONE_BWD")
   P = jax.sharding.PartitionSpec  # pylint: disable=invalid-name
 
