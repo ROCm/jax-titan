@@ -141,6 +141,27 @@ def test_mori_gluon_cco_sdma_scope(
     runtime.close()
 
 
+@pytest.mark.gpu
+def test_mori_gluon_persistent_dw():
+  pytest.importorskip("mori.ir.gluon.cco")
+  from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
+
+  key_x, key_dy = jax.random.split(jax.random.key(7))
+  x = jax.random.normal(key_x, (8192, 4096), jnp.bfloat16) * 0.02
+  dy = jax.random.normal(key_dy, (8192, 14336), jnp.bfloat16) * 0.02
+  actual = jax.jit(
+      lambda a, b: _mori_gluon._dw_partial_persistent(a, b, 248)
+  )(x, dy)
+  expected = jax.jit(lambda a, b: a.T @ b)(x, dy)
+  rel_l2 = (
+      jnp.linalg.norm(
+          actual.astype(jnp.float32) - expected.astype(jnp.float32)
+      )
+      / jnp.linalg.norm(expected.astype(jnp.float32))
+  )
+  assert float(rel_l2) < 5e-4
+
+
 @pytest.mark.gpu(8)
 def test_mori_gluon_exact_dw_and_reused_epochs():
   pytest.importorskip("mori.cco")

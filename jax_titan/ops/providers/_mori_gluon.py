@@ -702,6 +702,73 @@ def _dw_partial_register_kernel(
   )
 
 
+@gluon.jit
+def _dw_persistent_kernel(
+    x_ptr,
+    dy_ptr,
+    output_ptr,
+    M: gl.constexpr,
+    N: gl.constexpr,
+    K: gl.constexpr,
+    BLOCK_M: gl.constexpr,
+    BLOCK_N: gl.constexpr,
+    BLOCK_K: gl.constexpr,
+    GRID_MN: gl.constexpr,
+    NUM_XCDS: gl.constexpr,
+    GROUP_SIZE_M: gl.constexpr,
+    WORKERS: gl.constexpr,
+):
+  tile = gl.program_id(0)
+  while tile < GRID_MN:
+    _REGISTER_PIPELINE(
+        x_ptr,
+        dy_ptr,
+        output_ptr,
+        M,
+        N,
+        K,
+        1,
+        M,
+        N,
+        1,
+        N,
+        1,
+        BLOCK_M,
+        BLOCK_N,
+        BLOCK_K,
+        2,
+        4,
+        GRID_MN,
+        NUM_XCDS,
+        GROUP_SIZE_M,
+        B_ROW_MAJOR_KN=True,
+        A_COLUMN_MAJOR_MK=True,
+        TILE_ID=tile,
+    )
+    tile += WORKERS
+
+
+def _dw_partial_persistent(x, dy, workers: int):
+  if x.shape != (_DW_K_LOCAL, _DW_M) or dy.shape != (_DW_K_LOCAL, _DW_N):
+    raise ValueError(f"unsupported local dW operands {x.shape} and {dy.shape}")
+  if workers <= 0 or workers > 256:
+    raise ValueError(f"persistent workers must be in [1, 256], got {workers}")
+  return jt.triton_call(
+      x,
+      dy,
+      kernel=_dw_persistent_kernel,
+      M=_DW_M,
+      N=_DW_N,
+      K=_DW_K_LOCAL,
+      **_DW_GEMM,
+      WORKERS=workers,
+      num_warps=8,
+      backend_options={"llvm_fn_attrs": (("amdgpu-agpr-alloc", "0,0"),)},
+      grid=(workers,),
+      out_type=jax.ShapeDtypeStruct((_DW_M, _DW_N), x.dtype),
+  )
+
+
 def _dw_partial(x, dy):
   if x.shape != (_DW_K_LOCAL, _DW_M) or dy.shape != (_DW_K_LOCAL, _DW_N):
     raise ValueError(f"unsupported local dW operands {x.shape} and {dy.shape}")

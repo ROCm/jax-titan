@@ -1,17 +1,23 @@
 diff --git a/kernels/gemm/gfx942/inter_wave/matmul_kernel.py b/kernels/gemm/gfx942/inter_wave/matmul_kernel.py
-index 07b2ff3..d3519d4 100644
+index 07b2ff3..dabfbaf 100644
 --- a/kernels/gemm/gfx942/inter_wave/matmul_kernel.py
 +++ b/kernels/gemm/gfx942/inter_wave/matmul_kernel.py
-@@ -155,6 +155,8 @@ def a16w16_inter_wave_gfx942(
+@@ -155,8 +155,13 @@ def a16w16_inter_wave_gfx942(
      GRID_MN: gl.constexpr,
      NUM_XCDS: gl.constexpr,
      GROUP_SIZE_M: gl.constexpr,
 +    B_ROW_MAJOR_KN: gl.constexpr = False,
 +    A_COLUMN_MAJOR_MK: gl.constexpr = False,
++    TILE_ID=None,
  ):
-     pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
+-    pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
++    pid_m, pid_n = get_pids(
++        M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M, TILE_ID
++    )
 
-@@ -166,40 +168,66 @@ def a16w16_inter_wave_gfx942(
+     # ---- global-load layouts: whole tensors, not half-tiles ------------------
+     # Eight lanes cover one whole 128 B row and consecutive lanes walk
+@@ -166,40 +171,66 @@ def a16w16_inter_wave_gfx942(
      # register base ([128,0] for A, [0,128] for B) is what widens these from the
      # half-tile layouts to the full [256x64] / [64x256] tensors: 32 elements per
      # lane = 64 B = 4 x dwordx4 per wave.
@@ -311,3 +317,19 @@ index 90025c6..a41ac6b 100644
      )
 
      dotOpLayoutA: gl.constexpr = gl.DotOperandLayout(operand_index=0, parent=mfmaLayout, k_width=8)
+diff --git a/kernels/gemm/utils/common.py b/kernels/gemm/utils/common.py
+index 5c231e9..4440e7d 100644
+--- a/kernels/gemm/utils/common.py
++++ b/kernels/gemm/utils/common.py
+@@ -44,9 +44,11 @@ def get_pids(
+     GRID_MN: gl.constexpr,
+     NUM_XCDS: gl.constexpr,
+     GROUP_SIZE_M: gl.constexpr,
++    pid=None,
+ ):
+     """XCD-aware PID remapping + GROUP_SIZE_M swizzle. Active at any grid_mn."""
+-    pid = gl.program_id(axis=0)
++    if pid is None:
++        pid = gl.program_id(axis=0)
+     num_pid_m = gl.cdiv(M, BM)
+     num_pid_n = gl.cdiv(N, BN)
