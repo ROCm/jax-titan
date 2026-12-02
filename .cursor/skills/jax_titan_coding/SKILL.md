@@ -27,18 +27,27 @@ for a later comparison: do not import from it or edit it.
   an `mpmd.call` with its own call counter (`jax_titan.mpmd.pipeline_loss`).
   Schedules come from Shardy's registry, or later from custom
   `FragmentScheduleRule` builders.
-- **Meshes:** every stage mesh has `data` and `tensor` axes
-  (`make_topology`). Sharding constraints inside one MPMD program must all use
-  one stage mesh; Shardy MPMD only reads their axes.
+- **Parallelism and device meshes:** `jax_titan.parallel.resolve` turns the
+  flags and the devices into a `Parallelism`: the degrees of PP, DP, FSDP and
+  TP, which multiply to the devices (FSDP's is what the others leave), the
+  stages, and one device mesh per degree of PP, all of one shape, with `data`
+  and `tensor` axes; stage `i` runs on device mesh `i % pipeline_parallel`.
+  Builders and layouts read the `Parallelism`, never a flag of parallelism.
+  Sharding constraints inside one MPMD program must all use one device mesh
+  (`Parallelism.constrain`); Shardy MPMD only reads their axes.
 - **Shardings:** models name the logical axes of each parameter
   (`models/llama.py: logical_axes`); `jax_titan.parallel.tree_specs` turns them
-  into PartitionSpecs for DP, FSDP and TP. Do not write PartitionSpecs by hand
-  in the trainer. Specs drop trailing Nones, because MPMD executables return
-  normalized shardings and a train step's inputs must equal its last outputs.
-- **Gradient reduction:** with `--reduce_grads=step`, each data-parallel rank
-  trains its own parameter copy and stage functions must not add sharding
-  constraints. With `microbatch`, stage functions constrain activations at
-  stage boundaries.
+  into PartitionSpecs for DP, FSDP and TP by the table `RULE`, which reads five
+  names (`layers`, `heads`, `kv_heads`, `mlp`, `vocab`); a further strategy is
+  a further row. Do not write PartitionSpecs by hand in the trainer. Specs
+  drop trailing Nones, because MPMD executables return normalized shardings
+  and a train step's inputs must equal its last outputs.
+- **Gradient reduction:** in a pipeline, with `--reduce_grads=step` (Llama's
+  default) each device of the data axis trains its own parameter copy and
+  stage functions must not add sharding constraints. With `microbatch` (the
+  default of every other model), stage functions constrain activations at
+  stage boundaries. Without a pipeline a step reduces once, and
+  `--reduce_grads=step` is refused.
 - **Operators:** models call semantic ops from `jax_titan.ops` (`attention`,
   `rms_norm`, `swiglu`, `linear`), never a kernel library directly.
   Providers (`ops/providers/`: TE, JAX-AITER) are picked per op by the
@@ -50,8 +59,8 @@ for a later comparison: do not import from it or edit it.
   in every mode before a policy uses it.
 - **MaxText models:** `models/adapters/maxtext.py` runs MaxText's models
   from its own layers at the pinned release (`maxtext==0.2.5`, the `maxtext`
-  extra). `AdapterModel` calls MaxText's `Transformer` whole, as one stage for
-  `--parallel=dp` and `fsdp`, with no code per model family, and refuses a
+  extra). `AdapterModel` calls MaxText's `Transformer` whole, as one stage
+  with DP or FSDP, with no code per model family, and refuses a
   config whose loss has more terms than the cross-entropy and the MoE
   load-balance term. Parameters keep MaxText's names and layer axis;
   `llama_config` and `llama_params` map a Llama model onto `models/llama.py`,
@@ -59,8 +68,8 @@ for a later comparison: do not import from it or edit it.
 - **MaxDiffusion models:** `models/adapters/maxdiffusion.py` runs
   MaxDiffusion's denoisers at commit `821afc36` with the
   `third_party/patches/maxdiffusion-*.patch` patches. `AdapterModel` calls a
-  denoiser whole, as one stage for `--parallel=dp` and `fsdp`: FLUX.1 and
-  Wan 2.1, each with a few lines (`whole_flux`, `whole_wan`).
+  denoiser whole, as one stage with DP or FSDP: FLUX.1 and Wan 2.1, each with
+  a few lines (`whole_flux`, `whole_wan`).
 - **A model of another repository is one stage.** The adapters of MaxText,
   MaxDiffusion, transformers and diffusers call the repository's model whole
   and do not cut it: a pipeline needs a model written for JAX-Titan, as
@@ -80,8 +89,9 @@ for a later comparison: do not import from it or edit it.
 - **Ideogram 4:** `models/ideogram/` is JAX-Titan's own model, written after
   diffusers' `Ideogram4Transformer2DModel` and its training example. It
   trains through the layouts of `trainer/layout.py` (`--model=ideogram4`),
-  so with gradients reduced per microbatch. `models/adapters/ideogram.py`
-  builds the same stages from MaxDiffusion's Ideogram branch
+  so in a pipeline with DP inside and gradients reduced per microbatch.
+  `models/adapters/ideogram.py` builds the same stages from MaxDiffusion's
+  Ideogram branch
   (`maxdiffusion:ideogram4`), and its `jax_titan_params` maps those weights
   onto `models/ideogram/`. Compute the rotary frequencies on the host: a
   compiled program folds the same expression to other last bits, and image
@@ -96,9 +106,9 @@ for a later comparison: do not import from it or edit it.
   weights are read by `models/weights.py` without PyTorch; torch, diffusers
   and transformers appear in tests only, as references.
 - **FLUX.1:** `models/flux.py` is JAX-Titan's own model, written after
-  diffusers' `FluxTransformer2DModel`, as one stage for `--parallel=dp` and
-  `fsdp` on the batches of `data/diffusion.py` (`--model=flux-dev`,
-  `flux-schnell`). Its queries and keys keep each head's features in split
+  diffusers' `FluxTransformer2DModel`, as one stage with DP or FSDP on the
+  batches of `data/diffusion.py` (`--model=flux-dev`, `flux-schnell`). Its
+  queries and keys keep each head's features in split
   halves, the layout of `ops.rope`, where diffusers interleaves the pairs, so
   diffusers' weights map onto it with that permutation (`tests/test_flux.py`).
 - **Command A+:** `models/command_a/` is JAX-Titan's own model, written
@@ -141,15 +151,24 @@ for a later comparison: do not import from it or edit it.
   `models/adapters`, named in `models.SOURCES`. `docs/adding_a_model.md` has
   the steps.
 - **Trainer:** one builder per model's module in `trainer/builders.py`
-  (`BUILDERS`) makes the model from the flags and gives it to `spmd_layout`
-  or `mpmd_layout` of `trainer/layout.py`. It returns a `Layout` with
+  (`BUILDERS`) takes the run's `Parallelism`, names through `_takes` what its
+  model has run with beyond DP and FSDP on one device mesh (`stages`,
+  `pipeline_fsdp`, `tensor_parallel`, `reduce_per_step`), so that the trainer
+  refuses the rest with a message that names the model, checks a degree of TP
+  against the model's configuration (`_divides`), and gives the model to
+  `make_layout` of `trainer/layout.py`: one `jax.jit` program without a
+  pipeline, one Shardy MPMD program with one. It returns a `Layout` with
   `init()` and `abstract_state`, so checkpoints restore without initializing
   first, and a `Workload`. A model's configuration comes from
   `models.config.resolve`; a run option that is no field of it is a flag.
   Entry points import jax inside `main()`, after `--platform=cpu` sets
   `JAX_PLATFORMS`.
 - **Checkpoints** go through `jax_titan.trainer.checkpoint` (Orbax). Restoring
-  takes target shardings from the current layout.
+  takes target shardings from the current layout. A checkpoint records the
+  number of parameters of each stage and is tied to that cut alone: a run
+  resumes with other degrees, and with or without a pipeline over the same
+  stages. `trainer/convert_checkpoint.py` converts, once, a checkpoint that
+  records no stages.
 
 ## Testing Rules
 
@@ -190,13 +209,13 @@ for a later comparison: do not import from it or edit it.
   `tests/test_maxdiffusion_adapter.py`
   checks FLUX.1 and Wan 2.1 against MaxDiffusion's own modules (skipped
   without MaxDiffusion). `tests/test_adapter_training.py` trains a model of
-  each through the trainer on CPU, under dp and FSDP, and resumes it exactly.
+  each through the trainer on CPU, under DP and FSDP, and resumes it exactly.
   `tests/test_transformers_adapter.py` and `tests/test_diffusers_adapter.py`
   compare the traced PyTorch models with PyTorch's own loss and gradients, on
   GPUs (skipped without the `transformers` or `diffusers` extra).
 - `tests/test_ideogram.py` checks `models/ideogram/` against diffusers'
   model (skipped without `torch` and `diffusers`), its stages against one
-  stage, and its layouts against `--parallel=dp`.
+  stage, and its layouts against DP without a pipeline.
   `tests/test_ideogram_adapter.py` checks it against the Ideogram branch's
   model and against one step of that branch's trainer (skipped without the
   branch). `tests/test_qwen3.py` and `tests/test_flux2_vae.py` check the text
@@ -220,7 +239,7 @@ for a later comparison: do not import from it or edit it.
   comparisons: record a new one only while transformers reads the layout.
   `tests/test_command_a_generate.py` checks preprocessing and
   generation, and `tests/test_command_a_training.py` its layouts against
-  `--parallel=dp`, with and without frozen parameters, a resumed run, and
+  DP without a pipeline, with and without frozen parameters, a resumed run, and
   fine-tuning from a cache of conversations to generated answers.
   `tests/command_a_checkpoint.py` writes a checkpoint in the published layout
   at toy size.

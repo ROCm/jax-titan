@@ -158,12 +158,12 @@ dequantized.
 
 ```bash
 # Throughput, one GPU and FSDP over 8 (add --ops for a quantized recipe)
-python -m jax_titan.trainer.train --parallel=dp --microbatches=1 --microbatch_size=8 --steps=40
-python -m jax_titan.trainer.train --parallel=fsdp --microbatches=8 --microbatch_size=8 --steps=40 \
+python -m jax_titan.trainer.train --microbatches=1 --microbatch_size=8 --steps=40
+python -m jax_titan.trainer.train --microbatches=8 --microbatch_size=8 --steps=40 \
     --ops=linear=xla_mxfp8,swiglu=xla_mxfp8
 
 # Loss
-python -m jax_titan.trainer.train --parallel=fsdp --microbatches=8 --microbatch_size=2 --steps=500 \
+python -m jax_titan.trainer.train --microbatches=8 --microbatch_size=2 --steps=500 \
     --lr=1e-4 --warmup_steps=50 --eval_every=100 --ops=linear=xla_mxfp4,swiglu=xla_mxfp4
 ```
 

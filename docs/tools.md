@@ -20,7 +20,10 @@ links to the page that documents it.
    space and who holds each GPU, and `scripts/gpus_free.sh` must print
    `free`. After a code change, run `python -m pytest tests/` first.
 3. **Plan.** `planning.budget`, `planning.step` and `observability.flops`
-   estimate time, memory and the stage split, on CPU.
+   estimate time, memory and the stage split, on CPU. The trainer with
+   `--show_placement` prints the device meshes and the tensor placement of
+   every parameter that the run's flags give, and stops before the training
+   state is made ([pipelines.md](pipelines.md#running-a-pipeline)).
 4. **Run.** `python -m jax_titan.trainer.train` under `timeout`, with
    `--run_dir` so that the run is recorded
    ([metrics.md](metrics.md#recording-a-run)).
@@ -87,6 +90,12 @@ A test in `tests/` is a CPU test unless it is marked `gpu`, and each of the two
 pytest commands above runs one kind. CI runs both, the first on a CPU runner
 and the second on one gfx950: [ci.md](ci.md) has the marker, the two jobs and
 how to update the packages they install.
+
+### Checkpoints
+
+| Command | What it does |
+|---|---|
+| `trainer.convert_checkpoint DIR [--out NEW_DIR]` | Converts, once, a checkpoint that records no stages, which the trainer refuses: in place where it holds one tree per stage, and into `--out` where it holds one tree for the whole model, as a Llama checkpoint written without a pipeline does. Runs on the CPU ([pipelines.md](pipelines.md#checkpoints)) |
 
 ### Images
 

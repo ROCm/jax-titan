@@ -1,7 +1,8 @@
 # diffusers adapter
 
 `--model=diffusers:<name>` trains a denoiser of Hugging Face diffusers 0.43.0
-with JAX-Titan's trainer, under `--parallel=dp` or `fsdp`. The model is
+with JAX-Titan's trainer, with FSDP, the default, or with data parallelism
+(`--data_parallel`). The model is
 diffusers' and is written in PyTorch; the training is JAX-Titan's. The
 model does not run as PyTorch: torchax 0.0.13 executes the denoiser's
 `forward` on JAX arrays while JAX traces it (`models/adapters/diffusers.py`;
@@ -35,7 +36,7 @@ the guidance scale:
 
 ```bash
 python -m jax_titan.trainer.train --model=diffusers:FluxTransformer2DModel \
-  --model_overrides='{"guidance_embeds": true}' --parallel=fsdp \
+  --model_overrides='{"guidance_embeds": true}' \
   --microbatches=1 --microbatch_size=8 --resolution=512 --steps=30 --lr=1e-5
 ```
 
@@ -51,7 +52,7 @@ takes config fields as JSON, and `--dtype` sets the compute dtype.
 | Model: structure, layers, config, initialization | diffusers |
 | Objective: noising, timestep, target, loss | JAX-Titan |
 | Train step: gradient, clipping, optimizer, schedule | JAX-Titan |
-| Layouts (`dp`, `fsdp`) | JAX-Titan |
+| Layouts (data parallelism, FSDP) | JAX-Titan |
 | Checkpoints, validation, logs, metrics | JAX-Titan |
 
 diffusers' example training scripts are not used.
@@ -69,8 +70,7 @@ error.
 
 | Feature | Supported | Note |
 |---|---|---|
-| `--parallel=dp` and `fsdp` | Yes | |
-| Pipelines (`--parallel=mpmd`) | No | A model of another repository is called whole; a pipeline needs a model written for JAX-Titan |
+| FSDP (no flag) and data parallelism (`--data_parallel=D` on D GPUs) | Yes | On one device mesh; the trainer refuses the other flags of parallelism for a model of another repository |
 | Random weights | Yes | |
 | Published weights (`--init_from`) | No | |
 | Real data | No | Synthetic batches only, random latents and text features: no real images, no text encoders, no VAE |
@@ -95,7 +95,7 @@ The unit tests are in `tests/test_diffusers_adapter.py`.
 | FSDP on 2 GPUs trains as data parallelism does | Unit test | Small | Losses of 4 steps within 1e-4 |
 | Another denoiser class is refused | Unit test | Small | Passes |
 | A run resumes from its checkpoint and validates | [Experiment](#checkpoints) | Small | The uninterrupted run's losses exactly, and its validation loss |
-| The model runs, fits and its loss falls at FLUX.1-dev's size | [Experiment](#training-from-random-weights) | Real | The loss falls over 30 steps under `dp` and under `fsdp` |
+| The model runs, fits and its loss falls at FLUX.1-dev's size | [Experiment](#training-from-random-weights) | Real | The loss falls over 30 steps under data parallelism and under FSDP |
 
 Not checked:
 

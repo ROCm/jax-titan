@@ -83,7 +83,7 @@ reads from it here.
 
 ```bash
 export XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" JAX_ENABLE_COMPILATION_CACHE=false
-ARGS="--parallel=fsdp --microbatches=1 --microbatch_size=32 --seq_len=2048 --steps=300 --eval_every=50"
+ARGS="--microbatches=1 --microbatch_size=32 --seq_len=2048 --steps=300 --eval_every=50"
 for r in 1 2 3; do
   python -m jax_titan.trainer.train --model=llama3.1-8b $ARGS --run_dir=runs/jax-titan_r$r
   python -m jax_titan.trainer.train --model=maxtext:llama3.1-8b $ARGS --run_dir=runs/maxtext_r$r
@@ -141,9 +141,10 @@ The comparison prints:
   same loss and gradients from the same weights
   ([maxtext.md](maxtext.md#jax-titans-own-llama-against-the-adapter)); here
   they start from different ones.
-- **`--num_stages` is the default of JAX-Titan's Llama, 2**, that of a
-  pipeline model; under `--parallel=fsdp` its stages run as one program, and
-  their number only decides how its random weights are drawn.
+- **The configurations differ in `--num_stages`** because these runs cut
+  JAX-Titan's Llama into 2 stages, which ran as one program under FSDP, as
+  `--num_stages=2` without `--pipeline_parallel` runs them; the cut decided
+  only how the random weights were drawn.
 - **JAX-Titan's Llama is the slowest of the three:** transformers' Llama,
   traced through torchax, runs at 1.32 times its tokens/s per GPU and
   MaxText's at 1.15. They peak at 39.1 and 28.2 GiB per GPU, where JAX-Titan's
@@ -162,7 +163,7 @@ and compares it with diffusers' model from the same weights.
 
 ```bash
 export XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" JAX_ENABLE_COMPILATION_CACHE=false
-ARGS="--parallel=fsdp --microbatches=1 --microbatch_size=8 --resolution=512 --steps=300 --lr=1e-5 --eval_every=50"
+ARGS="--microbatches=1 --microbatch_size=8 --resolution=512 --steps=300 --lr=1e-5 --eval_every=50"
 for r in 1 2 3; do
   python -m jax_titan.trainer.train --model=flux-dev $ARGS --run_dir=runs/jax-titan_r$r
   python -m jax_titan.trainer.train --model=maxdiffusion:flux-dev $ARGS --run_dir=runs/maxdiffusion_r$r

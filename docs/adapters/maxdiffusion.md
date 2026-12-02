@@ -4,7 +4,8 @@
 commit `821afc36`, with JAX-Titan's trainer. The model is MaxDiffusion's and
 runs as MaxDiffusion wrote it; the training is JAX-Titan's. `AdapterModel`
 (`models/adapters/maxdiffusion.py`) calls a denoiser whole, MaxDiffusion's own
-`__call__`, under `--parallel=dp` or `fsdp`, with a few lines per family.
+`__call__`, with FSDP, the default, or with data parallelism
+(`--data_parallel`), with a few lines per family.
 
 ## Models
 
@@ -30,14 +31,14 @@ Install MaxDiffusion at the pinned commit with JAX-Titan's patches, and the
 whole, on every GPU of the node:
 
 ```bash
-python -m jax_titan.trainer.train --model=maxdiffusion:flux-dev --parallel=fsdp \
+python -m jax_titan.trainer.train --model=maxdiffusion:flux-dev \
   --microbatches=1 --microbatch_size=8 --resolution=512 --steps=30 --lr=1e-5
 ```
 
 Wan 2.1 1.3B on clips of 17 frames of 480 x 480 pixels:
 
 ```bash
-python -m jax_titan.trainer.train --model=maxdiffusion:wan2.1-t2v-1.3b --parallel=fsdp \
+python -m jax_titan.trainer.train --model=maxdiffusion:wan2.1-t2v-1.3b \
   --microbatches=1 --microbatch_size=8 --resolution=480 --frames=17 --steps=30 --lr=1e-5
 ```
 
@@ -54,7 +55,7 @@ arguments as JSON.
 | Model: structure, layers, config, initialization | MaxDiffusion |
 | Objective: noising, timestep, target, loss | JAX-Titan |
 | Train step: gradient, clipping, optimizer, schedule | JAX-Titan |
-| Layouts (`dp`, `fsdp`) | JAX-Titan |
+| Layouts (data parallelism, FSDP) | JAX-Titan |
 | Checkpoints, validation, logs, metrics | JAX-Titan |
 
 MaxDiffusion's own trainers are not used.
@@ -76,8 +77,7 @@ are rectified flows with an unweighted mean squared error: the denoiser sees
 
 | Feature | Supported | Note |
 |---|---|---|
-| `--parallel=dp` and `fsdp` | Yes | |
-| Pipelines (`--parallel=mpmd`) | No | A model of another repository is called whole; a pipeline needs a model written for JAX-Titan |
+| FSDP (no flag) and data parallelism (`--data_parallel=D` on D GPUs) | Yes | On one device mesh; the trainer refuses the other flags of parallelism for a model of another repository |
 | Random weights | Yes | |
 | Published weights (`--init_from`) | No | MaxDiffusion's loaders need PyTorch |
 | Real data | No | Synthetic batches only: no real images or videos, no text encoders, no VAEs |
@@ -100,9 +100,9 @@ The unit tests are in `tests/test_maxdiffusion_adapter.py` and
 | Wan 2.1 through the adapter gives the output of MaxDiffusion's `WanModel` built and called directly | Unit test | Small | Loss within 1e-5 |
 | FSDP shards every parameter of FLUX.1 and of Wan 2.1, and no stack of blocks along its block axis | Unit test | Small | Passes |
 | FSDP on 2 GPUs trains as data parallelism does, for FLUX.1 and Wan 2.1 | Unit test | Small | Losses of 4 steps within 1e-4 |
-| A small FLUX.1 and a small Wan 2.1 train through the trainer and resume exactly, under dp and under FSDP | Unit test | Small | Equal losses |
+| A small FLUX.1 and a small Wan 2.1 train through the trainer and resume exactly, under data parallelism and under FSDP | Unit test | Small | Equal losses |
 | A run resumes from its checkpoint and validates | [Experiment](#checkpoints) | Small | The uninterrupted run's losses exactly, and its validation loss |
-| FLUX.1-dev and Wan 2.1 1.3B run, fit and their loss falls | [Experiment](#training-from-random-weights) | Real | The loss falls over 30 steps under `dp` and under `fsdp` |
+| FLUX.1-dev and Wan 2.1 1.3B run, fit and their loss falls | [Experiment](#training-from-random-weights) | Real | The loss falls over 30 steps under data parallelism and under FSDP |
 
 Not checked:
 

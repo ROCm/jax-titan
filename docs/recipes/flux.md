@@ -14,7 +14,7 @@ no pictures yet ([Known limits](#known-limits)).
 ```bash
 export JAX_TITAN_LAUNCH_TIME=$(date +%s.%N)
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" \
-  python -m jax_titan.trainer.train --model=flux-dev --parallel=fsdp \
+  python -m jax_titan.trainer.train --model=flux-dev \
   --microbatches=1 --microbatch_size=8 --resolution=512 --lr=1e-5 --steps=300 \
   --eval_every=50 --run_dir=runs/flux-dev
 python -m jax_titan.observability.summarize runs/flux-dev
@@ -24,7 +24,7 @@ python -m jax_titan.observability.summarize runs/flux-dev
   embedding, 11.90B parameters, and `flux-schnell` FLUX.1-schnell's, 11.89B.
   `--model_overrides` takes config fields, and `--dtype` sets the compute dtype.
 - **Layout:** FSDP over the visible GPUs in one `jax.jit` program, no
-  pipeline. `--parallel=dp` replicates the state instead.
+  pipeline. `--data_parallel=8` replicates the state instead.
 - **Batch:** 8 samples of 512 x 512 pixels per step, each 1,024 image tokens
   and 512 text tokens: 12,288 tokens.
 - **Precision:** fp32 parameters and AdamW state, bf16 compute.

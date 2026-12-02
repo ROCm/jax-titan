@@ -21,17 +21,20 @@ This is the target design; [What works](#what-works) lists what runs today.
 ## What works
 
 - Single-controller Shardy MPMD execution on ROCm, with no Pathways service.
-- Pipeline parallelism with Shardy's schedules: zero-bubble (the default),
-  1F1B, GPipe and circular, with microbatching and per-stage AdamW state that
-  stays on the stage's mesh.
-- Inside each stage: data parallelism with gradients summed once per step,
-  FSDP, tensor parallelism, and uneven layer splits.
+- Pipeline parallelism (`--pipeline_parallel=N`) with Shardy's schedules:
+  zero-bubble (the default), 1F1B, GPipe and circular, with microbatching and
+  per-stage AdamW state that stays on the stage's device mesh.
+- FSDP, the default without a flag, data parallelism (`--data_parallel`) and
+  tensor parallelism (`--tensor_parallel`), without a pipeline and inside each
+  device mesh of one; in a pipeline, gradients summed once per step, and
+  uneven layer splits.
 - Orbax checkpoints of every stage's state; training resumes exactly, also
-  into another layout of the same stages.
+  with other degrees of parallelism, and with or without a pipeline over the
+  same stages.
 - Llama 3 models using MaxText's `llama3.1-8b` configuration, WikiText-103
   with the Llama 3 tokenizer, and throughput and MFU reporting.
 - MaxText models, built from MaxText 0.2.5's own layers and trained with
-  `--model=maxtext:<name>`: a model config under `--parallel=dp` or `fsdp`,
+  `--model=maxtext:<name>`: a model config with FSDP or data parallelism,
   with a loss equal to MaxText's and no code per model family, six models
   checked on GPUs ([docs/adapters/maxtext.md](docs/adapters/maxtext.md)).
 - MaxDiffusion's FLUX.1 (dev and schnell) and Wan 2.1, MaxDiffusion's model
@@ -47,7 +50,7 @@ This is the target design; [What works](#what-works) lists what runs today.
 - FLUX.1 (dev and schnell) as JAX-Titan's own model on `jax_titan.ops`,
   written after diffusers' `FluxTransformer2DModel` and matching it in
   prediction, loss and gradients from the same weights in fp32;
-  `--model=flux-dev` trains it under `--parallel=dp` or `fsdp` on the
+  `--model=flux-dev` trains it with FSDP or data parallelism on the
   synthetic batches of the two FLUX.1 adapters
   ([docs/recipes/flux.md](docs/recipes/flux.md)).
 - A comparison of an adapter with JAX-Titan's own model of the same structure,
@@ -57,8 +60,8 @@ This is the target design; [What works](#what-works) lists what runs today.
   ([docs/adapters/comparison.md](docs/adapters/comparison.md)).
 - Ideogram 4 as JAX-Titan's own model on `jax_titan.ops`, written after
   diffusers' transformer and training example and matching diffusers' model;
-  `--model=ideogram4` trains it on synthetic batches as a pipeline, with data
-  parallelism or with FSDP
+  `--model=ideogram4` trains it on synthetic batches with FSDP or data
+  parallelism, or as a pipeline with data parallelism inside its stages
   ([docs/recipes/ideogram4.md](docs/recipes/ideogram4.md)). The stages of
   MaxDiffusion's Ideogram branch run the same way as
   `--model=maxdiffusion:ideogram4`, and the two models match. With its text
@@ -83,9 +86,9 @@ This is the target design; [What works](#what-works) lists what runs today.
   a pipeline step.
 - Checks against single-mesh `jax.jit`: every schedule and layout matches it
   in loss and parameters, over 100 steps for 1F1B.
-- A baseline without the pipeline (`--parallel=dp` or `--parallel=fsdp`): the
-  same model, weights and batches as one `jax.jit` program on all devices, as
-  a pipeline's Gate 0 reference.
+- A baseline without the pipeline (`--num_stages=N` without
+  `--pipeline_parallel`): the same model, stages, weights and batches as one
+  `jax.jit` program on all devices, as a pipeline's Gate 0 reference.
 - One gradient norm over all stages for clipping, with no update and no
   checkpoint after a non-finite norm or loss, and a step watchdog.
 - The ROCm scaling book's training metrics: a run directory (`--run_dir`)
@@ -185,7 +188,7 @@ JAX-Titan on AMD's SPUR cluster.
 | Path | Contents |
 |---|---|
 | `jax_titan/mpmd` | Topology, Shardy MPMD config and pipelined train steps |
-| `jax_titan/parallel` | DP, FSDP and TP shardings from logical parameter axes |
+| `jax_titan/parallel` | A run's parallelism from its flags (the degrees, the stages and the device meshes), and DP, FSDP and TP shardings from logical parameter axes |
 | `jax_titan/models` | Llama 3 and Ideogram 4, with parameters grouped by pipeline stage; FLUX.1's denoiser; Ideogram 4's text encoder, autoencoder, published-weights reader and generation; Command A+ with its vision tower and generation; and the models of MaxText, MaxDiffusion, transformers and diffusers, each called whole, with the stages of MaxDiffusion's Ideogram branch (`adapters/`) |
 | `jax_titan/ops` | Semantic operators: per-op provider policy, native JAX, ROCm TE, JAX-AITER and JAX-Triton (Triton and Gluon) providers, and the conformance harness |
 | `jax_titan/data` | Llama 3's tokenizer and a published model's, and pretokenized text sampling; Megatron's indexed datasets in Megatron-core's sample order; the cache of Ideogram 4's image tokens and text features; Command A+'s chat template, tokenizer and image tiles, and its cache of conversations |

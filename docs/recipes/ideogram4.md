@@ -14,7 +14,7 @@ JAX-Titan's own model:
 ```bash
 export JAX_TITAN_LAUNCH_TIME=$(date +%s.%N)
 HIP_VISIBLE_DEVICES=0,1,2,3 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" \
-  python -m jax_titan.trainer.train --model=ideogram4 --parallel=fsdp --num_stages=1 \
+  python -m jax_titan.trainer.train --model=ideogram4 \
   --microbatches=1 --microbatch_size=8 --resolution=1024 --lr=1e-5 --steps=1000 \
   --eval_every=50 --run_dir=runs/ideogram4
 python -m jax_titan.observability.summarize runs/ideogram4
@@ -26,9 +26,9 @@ that branch installed ([getting_started.md](../getting_started.md)):
 ```bash
 export JAX_TITAN_LAUNCH_TIME=$(date +%s.%N)
 HIP_VISIBLE_DEVICES=0,1,2,3 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" \
-  python -m jax_titan.trainer.train --model=maxdiffusion:ideogram4 --parallel=fsdp \
-  --num_stages=1 --microbatches=1 --microbatch_size=8 --resolution=1024 --lr=1e-5 \
-  --steps=1000 --eval_every=50 --run_dir=runs/maxdiffusion-ideogram4
+  python -m jax_titan.trainer.train --model=maxdiffusion:ideogram4 \
+  --microbatches=1 --microbatch_size=8 --resolution=1024 --lr=1e-5 --steps=1000 \
+  --eval_every=50 --run_dir=runs/maxdiffusion-ideogram4
 python -m jax_titan.observability.summarize runs/maxdiffusion-ideogram4
 ```
 
@@ -80,7 +80,7 @@ HIP_VISIBLE_DEVICES=0 python -m jax_titan.data.ideogram --checkpoint=$CKPT --ima
   --out=cache --resolution=512
 
 HIP_VISIBLE_DEVICES=0,1,2,3 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" \
-  python -m jax_titan.trainer.train --model=ideogram4 --parallel=fsdp --num_stages=1 \
+  python -m jax_titan.trainer.train --model=ideogram4 \
   --microbatches=1 --microbatch_size=8 --resolution=512 --data=cache \
   --init_from=$CKPT/transformer --lr=1e-5 --steps=300 --eval_every=50 \
   --save_params=finetuned --run_dir=runs/ideogram4-finetune
@@ -323,8 +323,10 @@ outside any mesh:
   text token.
 - The model trains through the layouts of `jax_titan.trainer.layout`:
   FSDP or data parallelism without a pipeline, or a pipeline with data
-  parallelism inside its stages and gradients reduced per microbatch. It has
-  no tensor parallelism and no FSDP inside pipeline stages.
+  parallelism inside its stages and gradients reduced per microbatch, which
+  names the devices of a device mesh: `--pipeline_parallel=2
+  --data_parallel=2` on 4 GPUs. It has no tensor parallelism and no FSDP
+  inside pipeline stages.
 - Attention runs on native JAX only: the model always passes a mask, which
   the TE and JAX-AITER attention decline.
 - Generation runs on one device, and training on one node.

@@ -427,12 +427,13 @@ in_jt bash $JT_SPUR/run.sh python examples/mpmd_two_mesh_spike.py --platform=roc
 
 ### Zero-bubble pipeline
 
-getting_started.md trains Llama 3.1 8B with 2 stages of 4 MI355X and the
-zero-bubble schedule (`ZERO_BUBBLE_H1`, the trainer's default) like this:
+getting_started.md trains Llama 3.1 8B with 2 stages of 4 MI355X, data
+parallelism inside each, and the zero-bubble schedule (`ZERO_BUBBLE_H1`, the
+trainer's default) like this:
 
 ```bash
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
-  --model=llama3.1-8b --num_stages=2 \
+  --model=llama3.1-8b --pipeline_parallel=2 --data_parallel=4 \
   --microbatches=8 --microbatch_size=4 --seq_len=2048 --steps=100
 ```
 
@@ -442,25 +443,26 @@ SPUR, detached:
 ```bash
 gpus_free && \
 in_jt -d bash $JT_SPUR/train.sh zb_pp2 \
-  --model=llama3.1-8b --num_stages=2 \
+  --model=llama3.1-8b --pipeline_parallel=2 --data_parallel=4 \
   --microbatches=8 --microbatch_size=4 --seq_len=2048 --steps=100
 ```
 
 ### No-pipeline baseline
 
 The same model, weights and batches as one `jax.jit` program on all 8 GPUs,
-with parameters and optimizer state sharded (`--parallel=fsdp`; `--parallel=dp`
-replicates them):
+with parameters and optimizer state sharded (FSDP, with no flag;
+`--data_parallel=8` replicates them):
 
 ```bash
 gpus_free && \
 in_jt -d bash $JT_SPUR/train.sh fsdp8 \
-  --model=llama3.1-8b --parallel=fsdp \
+  --model=llama3.1-8b \
   --microbatches=8 --microbatch_size=4 --seq_len=2048 --steps=100
 ```
 
-pipelines.md describes `--schedule`, `--stage_fsdp`, `--tensor_parallel`,
-`--stage_layers` and `--reduce_grads`.
+pipelines.md describes `--pipeline_parallel`, `--data_parallel`,
+`--tensor_parallel`, `--num_stages`, `--schedule`, `--stage_layers`,
+`--reduce_grads` and `--show_placement`.
 
 ### Follow a run
 
@@ -504,7 +506,7 @@ end by itself (section 11). Untested on SPUR:
 ```bash
 gpus_free && \
 TRAIN_TIMEOUT=30m in_jt -d bash $JT_SPUR/train.sh zb_pp2 \
-  --model=llama3.1-8b --num_stages=2 \
+  --model=llama3.1-8b --pipeline_parallel=2 --data_parallel=4 \
   --microbatches=8 --microbatch_size=4 --seq_len=2048 --steps=100
 ```
 
@@ -564,7 +566,7 @@ per stage:
 ```bash
 gpus_free && \
 in_jt -d bash $JT_SPUR/train.sh zb_fsdp_ckpt \
-  --model=llama3.1-8b --num_stages=2 --stage_fsdp --stage_layers=17,15 \
+  --model=llama3.1-8b --pipeline_parallel=2 --stage_layers=17,15 \
   --microbatches=8 --microbatch_size=4 --seq_len=2048 --steps=100 \
   --checkpoint_dir=$JT_ROOT/checkpoints/llama8b --checkpoint_every=50
 ```
@@ -590,10 +592,14 @@ files.
   `--checkpoint_dir=$JT_SCRATCH/checkpoints/<name>` (node-local, mounted in
   the container) or to `/dev/shm` (memory, node-local, gone on reboot). Never
   keep the only copy of a checkpoint you need there.
-- **One model and structure per directory.** The trainer refuses a checkpoint
-  of another model or structure (`mpmd:<stages>` for pipelines, `spmd` for
-  `--parallel=dp` and `fsdp`) with a `ValueError`. It does restore into another
-  layout of the same stages, for example with `--stage_fsdp` added.
+- **One model and cut into stages per directory.** The trainer refuses a
+  checkpoint of another model, or of another cut into stages (another
+  `--num_stages` or `--stage_layers`), with a `ValueError`. It does restore
+  with other degrees, and with or without a pipeline over the same stages,
+  for example from a run with `--data_parallel=4` to one without it (FSDP
+  inside the stages). A
+  checkpoint that records no stages is refused too, and converted once with
+  `python -m jax_titan.trainer.convert_checkpoint DIR` (pipelines.md).
 - The files belong to you, since the container runs as your uid. Delete
   checkpoints you no longer need from the login node, or with
   `scripts/cleanup_after_train.sh --checkpoint DIR` (section 16), which only
@@ -610,7 +616,7 @@ the directory you name. Start after the first steps, since step 0 is slow.
 ```bash
 gpus_free && \
 in_jt -d bash $JT_SPUR/train.sh zb_pp2_profile \
-  --model=llama3.1-8b --num_stages=2 \
+  --model=llama3.1-8b --pipeline_parallel=2 --data_parallel=4 \
   --microbatches=8 --microbatch_size=4 --seq_len=2048 --steps=20 \
   --profile_steps=10:12 --profile_dir=$JT_ROOT/profiles/zb_pp2
 ```
@@ -686,7 +692,7 @@ sbatch --controller "$SPUR" --parsable -J "$USER-jax_titan" -p "$PART" \
   -N1 -w "$NODE" --gpus-per-node=8 --exclusive -c 64 -t 04:00:00 \
   -o "$JT_ROOT/logs/%j.out" -e "$JT_ROOT/logs/%j.err" \
   --wrap "bash $JT_SPUR/task.sh bash $JT_SPUR/train.sh zb_pp2_task \
-    --model=llama3.1-8b --num_stages=2 \
+    --model=llama3.1-8b --pipeline_parallel=2 --data_parallel=4 \
     --microbatches=8 --microbatch_size=4 --seq_len=2048 --steps=100"
 ```
 

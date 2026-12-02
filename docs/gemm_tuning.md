@@ -33,7 +33,7 @@ first for every problem the file lists, so that is what runs:
 ```bash
 source scripts/env.sh
 scripts/build_hipblaslt_sweep.sh          # once per container
-scripts/tune_gemms.sh OUT --model=llama3.1-8b --parallel=fsdp --ops=attention=te \
+scripts/tune_gemms.sh OUT --model=llama3.1-8b --ops=attention=te \
   --data=synthetic --seq_len=2048 --microbatches=1 --microbatch_size=32 --no-remat
 ```
 

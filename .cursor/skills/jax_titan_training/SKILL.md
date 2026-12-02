@@ -55,79 +55,90 @@ debug session.
 ## Launch
 
 ```bash
-# Pipeline: 2 stages x 4 GPUs, zero-bubble schedule (default).
+# Pipeline: 2 stages x 4 GPUs, data parallelism inside each, zero-bubble
+# schedule (default).
 export JAX_TITAN_LAUNCH_TIME=$(date +%s.%N)
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" timeout -s KILL 1800 python -m jax_titan.trainer.train \
-  --model=llama3.1-8b --num_stages=2 --microbatches=8 --microbatch_size=4 \
-  --seq_len=2048 --steps=30 --run_dir=$RUN > $RUN.out 2>&1
+  --model=llama3.1-8b --pipeline_parallel=2 --data_parallel=4 --microbatches=8 \
+  --microbatch_size=4 --seq_len=2048 --steps=30 --run_dir=$RUN > $RUN.out 2>&1
 
-# The same step without a pipeline: --parallel=dp or --parallel=fsdp.
+# The same step without a pipeline: no flag (FSDP over all GPUs) or
+# --data_parallel=8; --num_stages=2 alone keeps the pipeline's stages.
 
-# A model of another repository is called whole (docs/adapters/):
-# --parallel=dp or fsdp, no pipeline. MaxDiffusion's FLUX.1 on synthetic
-# batches:
-... --model=maxdiffusion:flux-dev --parallel=fsdp --microbatches=1 \
+# A model of another repository is called whole (docs/adapters/): FSDP
+# (no flag) or --data_parallel=8. MaxDiffusion's FLUX.1 on synthetic batches:
+... --model=maxdiffusion:flux-dev --microbatches=1 \
   --microbatch_size=8 --resolution=512 --lr=1e-5 ...
 
 # A MaxText model on its own token file
 # (python -m jax_titan.data.text --tokenizer=DIR --name=qwen3).
-... --model=maxtext:qwen3-8b --parallel=fsdp --microbatches=1 \
+... --model=maxtext:qwen3-8b --microbatches=1 \
   --microbatch_size=32 --data=$JAX_TITAN_ROOT/data/wikitext103_train.qwen3.bin ...
 
 # A causal language model of transformers, or FLUX.1's denoiser of diffusers,
 # traced through torchax (docs/adapters/).
-... --model=transformers:$MODELS/qwen3-8b --parallel=fsdp \
+... --model=transformers:$MODELS/qwen3-8b \
   --microbatches=1 --microbatch_size=32 --data=$JAX_TITAN_ROOT/data/wikitext103_train.qwen3.bin ...
 ... --model=diffusers:FluxTransformer2DModel --model_overrides='{"guidance_embeds": true}' \
-  --parallel=fsdp --microbatches=1 --microbatch_size=8 --resolution=512 --lr=1e-5 ...
+  --microbatches=1 --microbatch_size=8 --resolution=512 --lr=1e-5 ...
 
 # MaxDiffusion's Wan 2.1 1.3B on clips of 17 frames.
-... --model=maxdiffusion:wan2.1-t2v-1.3b --parallel=fsdp --microbatches=1 \
+... --model=maxdiffusion:wan2.1-t2v-1.3b --microbatches=1 \
   --microbatch_size=8 --resolution=480 --frames=17 --lr=1e-5 ...
 
 # JAX-Titan's own FLUX.1 on the batches of the two FLUX.1 adapters, no pipeline.
-... --model=flux-dev --parallel=fsdp --microbatches=1 --microbatch_size=8 \
+... --model=flux-dev --microbatches=1 --microbatch_size=8 \
   --resolution=512 --lr=1e-5 ...
 
 # JAX-Titan's own Ideogram 4, on synthetic batches (docs/recipes/ideogram4.md).
-... --model=ideogram4 --parallel=fsdp --num_stages=1 --microbatches=1 \
-  --microbatch_size=8 --lr=1e-5 ...
+... --model=ideogram4 --microbatches=1 --microbatch_size=8 --lr=1e-5 ...
 
 # Fine-tuned on images: a cache from jax_titan.data.ideogram, the published
 # transformer to start from, the trained parameters written at the end.
-... --model=ideogram4 --parallel=fsdp --num_stages=1 --microbatches=1 \
+... --model=ideogram4 --microbatches=1 \
   --microbatch_size=8 --resolution=512 --lr=1e-5 --data=$CACHE \
   --init_from=$CKPT/transformer --save_params=$OUT ...
 
 # JAX-Titan's own Command A+ on token windows, as one stage
 # (docs/recipes/command_a_plus.md); --init_from takes a checkpoint in the
 # published layout.
-... --model=command-a-plus --parallel=fsdp --num_stages=1 --lr=1e-5 ...
+... --model=command-a-plus --lr=1e-5 ...
 
 # The published Command A+ (218.75B) fine-tuned on a cache of conversations
 # from jax_titan.data.command_a: a pipeline of 4 stages on 4 GPUs, the experts
 # and the embedding frozen, 176-185 GiB in use per GPU.
-... --model=command-a-plus --parallel=mpmd --num_stages=4 --microbatches=4 \
+... --model=command-a-plus --pipeline_parallel=4 --microbatches=4 \
   --microbatch_size=2 --lr=1e-5 --data=$CACHE --init_from=$CKPT \
   --freeze=experts,embed --save_params=$OUT ...
 ```
 
-Layout flags: `--schedule`, `--stage_fsdp`, `--tensor_parallel`,
-`--stage_layers`, `--stages_per_mesh`, `--reduce_grads`. Checkpoints:
-`--checkpoint_dir`, `--checkpoint_every`; rerunning resumes. See
-`docs/pipelines.md`. Operators: `--ops=attention=te` (TE fused attention) or
-`--ops=attention=aiter`; TE's FP8 GEMMs and every JAX-AITER op need
-`--per_device=shard_map` with per-step reduction, and the `ops:` lines after
-`compiled in` show what each op ran on. `ideogram4`, `maxdiffusion:ideogram4`
-and `command-a-plus` support only data parallelism inside stages with
-gradients reduced per microbatch (the default for them); `--stage_layers`
-counts their layers or blocks, and `--model_overrides` takes JSON config
-overrides. `command-a-plus` is one stage, or more with `--freeze=embed`. Any
-other `maxtext:`, `maxdiffusion:`, `transformers:` or `diffusers:` model,
-and `flux-dev` and `flux-schnell`, has no pipeline: it
-trains with `--parallel=dp` or `fsdp`,
-a language model on token files of its own tokenizer (`--data` and
-`--eval_data` default to Llama 3's).
+Layout flags: the degrees multiply to the GPUs of the run, and FSDP takes
+what the others leave, so no flag is FSDP over all GPUs with no pipeline.
+`--pipeline_parallel=N` (N device meshes), `--data_parallel=N` (copies of the
+state along a device mesh's data axis; with FSDP above 1 as well it is hybrid
+sharding, which is refused), `--tensor_parallel=N`, `--num_stages` (a
+multiple of `--pipeline_parallel`, more for the circular schedules; alone,
+the stages run in one `jax.jit` program), `--stage_layers`, `--schedule`,
+`--reduce_grads` (pipelines only). `--show_placement` prints the device
+meshes and every parameter's tensor placement and stops; the first log line
+gives the parallelism, as `PP 2 x DP 4 | 2 stages | ...`. Checkpoints:
+`--checkpoint_dir`, `--checkpoint_every`; rerunning resumes, also with other
+degrees, as long as the stages are the same; `python -m
+jax_titan.trainer.convert_checkpoint DIR` converts a checkpoint the trainer
+refuses for recording no stages. See `docs/pipelines.md`. Operators:
+`--ops=attention=te` (TE fused attention) or `--ops=attention=aiter`; TE's
+FP8 GEMMs and every JAX-AITER op need `--per_device=shard_map` with per-step
+reduction, and the `ops:` lines after `compiled in` show what each op ran
+on. `ideogram4`, `maxdiffusion:ideogram4` and `command-a-plus` take a
+pipeline only with data parallelism inside, so name `--data_parallel` with
+the GPUs of a device mesh (`--pipeline_parallel=2 --data_parallel=4` on 8),
+and gradients are reduced per microbatch; `--stage_layers` counts their
+layers or blocks, and `--model_overrides` takes JSON config overrides.
+`command-a-plus` is one stage, or more with `--freeze=embed`. Any other
+`maxtext:`, `maxdiffusion:`, `transformers:` or `diffusers:` model, and
+`flux-dev` and `flux-schnell`, has no pipeline: it trains with FSDP (no
+flag) or `--data_parallel`, a language model on token files of its own
+tokenizer (`--data` and `--eval_data` default to Llama 3's).
 
 ## Monitor
 
@@ -145,7 +156,13 @@ a language model on token files of its own tokenizer (`--data` and
     who holds the GPUs with `scripts/preflight_dev.sh`, and rerun on an idle
     node.
   - `RESOURCE_EXHAUSTED` in a fragment such as `p33_stage1_fwd_call15`: use
-    fewer microbatches, `--stage_fsdp`, or `--tensor_parallel`.
+    fewer microbatches, FSDP inside the stages (drop `--data_parallel`), or
+    `--tensor_parallel`.
+  - `NotImplementedError` before compiling, naming the model (`has not run
+    with FSDP inside a pipeline`, `has no stages`, `has not run with TP`) or
+    hybrid sharding: the flags ask for what the model or the trainer does
+    not run; the message names the flag to write instead. Check the first
+    log line's parallelism, or `--show_placement`, before a long run.
   - `Input signature does not match the signature of the compiled function`
     at step 1: see `jax_titan_debug`.
   - A non-finite loss or gradient norm: the step made no update, nothing is
@@ -157,10 +174,11 @@ a language model on token files of its own tokenizer (`--data` and
 
 ## Compare
 
-- Include the no-pipeline baseline (`--parallel=dp` and `--parallel=fsdp`),
+- Include the no-pipeline baseline (`--data_parallel=8` and no flag, FSDP),
   measured on the same day and stack. Check every new pipeline layout with
-  Gate 0 against it: `summarize --gate0 REFERENCE RUN --gate0_steps 10
-  --gate0_rtol 2e-3`. With 16,384 tokens per step, bf16 rounding alone moved
+  Gate 0 against the same stages without a pipeline (`--num_stages=N`
+  alone): `summarize --gate0 REFERENCE RUN --gate0_steps 10 --gate0_rtol
+  2e-3`. With 16,384 tokens per step, bf16 rounding alone moved
   two runs of one layout apart by more than that; compare such layouts in fp32
   (`--dtype=float32`, or `--model_overrides='{"dtype": "float32"}'` for `maxtext:`
   models).
