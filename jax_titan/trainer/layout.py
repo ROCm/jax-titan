@@ -28,7 +28,9 @@ class Layout:
   rest, which are no part of the state and of no checkpoint: `step` takes them
   right after the state and `eval_step` right after the parameters, and
   `export` gives the trained parameters alone, which `--init_from` does not
-  read. A run that resumes calls `frozen()` without `init()`.
+  read. A run that resumes calls `frozen()` without `init()`. `resources` are
+  non-checkpointed runtime arrays passed after frozen parameters to `step`;
+  `close()` releases their external owners after the last executable call.
   """
 
   init: Callable[[], tuple]
@@ -42,6 +44,8 @@ class Layout:
   eval_step: Any = None
   export: Callable | None = None
   frozen: Callable[[], Any] | None = None
+  resources: tuple = ()
+  close: Callable[[], None] | None = None
 
 
 def placement(meshes: dict, stage_meshes) -> dict:

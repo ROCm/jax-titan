@@ -1,0 +1,17 @@
+diff --git a/third_party/amd/lib/Target/MFMASchedule/MFMASchedule.cpp b/third_party/amd/lib/Target/MFMASchedule/MFMASchedule.cpp
+index 38ef95c..5ac1bec 100644
+--- a/third_party/amd/lib/Target/MFMASchedule/MFMASchedule.cpp
++++ b/third_party/amd/lib/Target/MFMASchedule/MFMASchedule.cpp
+@@ -275,6 +275,12 @@ unsigned getLDSAccessBits(const Instruction *I) {
+ // Cycles of MFMA cover an LDS access asks for: the LDS port moves one byte
+ // per cycle in steady state, so the cost is proportional to the access width.
+ unsigned getLDSCoverCycles(const Instruction *I, unsigned MFMACycles) {
++  if (const auto *CI = dyn_cast<CallInst>(I))
++    if (const Function *F = CI->getCalledFunction())
++      // ds_read_tr services two lane groups serially. Its 64-bit result type
++      // understates the issue slot needed to hide it behind gfx950 MFMA.
++      if (F->getName().contains("ds.read.tr"))
++        return MFMACycles;
+   unsigned Bits = getLDSAccessBits(I);
+   return Bits ? (Bits / 8) : MFMACycles;
+ }

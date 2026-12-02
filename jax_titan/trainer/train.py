@@ -436,6 +436,7 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
   import jax.numpy as jnp  # pylint: disable=g-import-not-at-top
   import numpy as np  # pylint: disable=g-import-not-at-top
   from jax_titan import mpmd as jt_mpmd  # pylint: disable=g-import-not-at-top
+  from jax_titan import ops  # pylint: disable=g-import-not-at-top
   from jax_titan import parallel  # pylint: disable=g-import-not-at-top
   from jax_titan.models import llama  # pylint: disable=g-import-not-at-top
 
@@ -448,6 +449,25 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
       (parallel.DATA_AXIS, parallel.TENSOR_AXIS),
   )
   batch_sharding = NamedSharding(mesh, P(parallel.DATA_AXIS))
+  uses_mori = any(
+      "mori_gluon" in providers
+      for providers in ops.current_policy().prefs.values()
+  )
+  mori_runtime = None
+  mori_shape = (
+      args.model == "llama3.1-8b"
+      and args.microbatches * args.microbatch_size * args.seq_len == 65536
+  )
+  if (
+      uses_mori
+      and args.parallel == "fsdp"
+      and len(devices) == 8
+      and tp == 1
+      and mori_shape
+  ):
+    from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
+
+    mori_runtime = mori.Runtime.create(devices, mesh)
 
   layers = _stage_layers(args)
 
@@ -489,9 +509,23 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
 
   param_shardings, opt_shardings = shardings
   scalar = NamedSharding(mesh, P())
+  resources = ()
+  resource_shardings = ()
+  if mori_runtime is not None:
+    resources = (mori_runtime.packet,)
+    resource_shardings = (mori_runtime.packet.sharding,)
+    base_train_step = train_step
+
+    def train_step(params, opt_state, packet, tokens, targets):
+      from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
+
+      with mori.bind_resources(packet):
+        return base_train_step(params, opt_state, tokens, targets)
   jitted = jax.jit(
       train_step,
-      in_shardings=(param_shardings, opt_shardings, batch_sharding, batch_sharding),
+      in_shardings=(
+          param_shardings, opt_shardings, *resource_shardings,
+          batch_sharding, batch_sharding),
       out_shardings=(param_shardings, opt_shardings, scalar, scalar),
       donate_argnums=(0, 1),
   )
@@ -511,6 +545,7 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
   return Layout(
       init, abstract(shapes, shardings), jitted, batch_spec, batch_spec, put_batch, "spmd",
       placement=layout_placement({"mesh": mesh}, ["mesh"]), eval_step=eval_step,
+      resources=resources, close=mori_runtime.close if mori_runtime else None,
   )
 
 
@@ -715,7 +750,9 @@ def main(argv=None, listeners=()):
 
   t0 = time.time()
   ops.reset_selections()
-  lowered = layout.step.lower(params, opt_states, *frozen, layout.input_spec, layout.target_spec)
+  lowered = layout.step.lower(
+      params, opt_states, *frozen, *layout.resources,
+      layout.input_spec, layout.target_spec)
   t1 = time.time()
   compiled = lowered.compile()
   t2 = time.time()
@@ -822,7 +859,8 @@ def main(argv=None, listeners=()):
       return layout.put_batch(rng.integers(0, work.vocab_size, (batch, seq + 1), dtype=np.int32))
 
     for _ in range(args.synthetic_warmup):
-      params, opt_states, _, _ = compiled(params, opt_states, *frozen, *synthetic(num_mb * mb))
+      params, opt_states, _, _ = compiled(
+          params, opt_states, *frozen, *layout.resources, *synthetic(num_mb * mb))
     if load_eval or eval_batches:
       placed = synthetic(eval_batch)
       compiled_eval = layout.eval_step.lower(params, *frozen, *placed).compile()
@@ -851,7 +889,7 @@ def main(argv=None, listeners=()):
         watchdog.start(step)
       with jax.profiler.StepTraceAnnotation("train_step", step_num=step):
         params, opt_states, loss, grad_norm = compiled(
-            params, opt_states, *frozen, tokens, targets)
+            params, opt_states, *frozen, *layout.resources, tokens, targets)
         loss, grad_norm = float(loss), float(grad_norm)
       if watchdog:
         watchdog.stop()
@@ -942,6 +980,8 @@ def main(argv=None, listeners=()):
   finally:
     if power_sampler:
       power_sampler.stop()
+    if layout.close:
+      layout.close()
     log.event("end", status=status, steps_done=done - start,
               **({"target_reached": reached} if args.target_eval_loss else {}))
     log.close()

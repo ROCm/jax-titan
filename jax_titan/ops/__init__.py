@@ -10,7 +10,9 @@ Engine); `aiter` and `aiter_mxfp4` (JAX-AITER); `triton` (AITER's Triton
 kernels) and `gluon` (gfx950 Gluon GEMMs), both through JAX-Triton; `flydsl`
 (FlyDSL GEMMs compiled ahead of time, through XLA's FFI); `xla_fp8`,
 `xla_mxfp8` and `xla_mxfp4` (quantized GEMMs compiled by XLA). Packages can add
-more under the `jax_titan.ops_providers` entry-point group.
+more under the `jax_titan.ops_providers` entry-point group. `mori_gluon` is the
+single-node, exact-shape FSDP gate-gradient experiment; every other call falls
+back to native XLA.
 """
 
 import importlib
@@ -53,6 +55,7 @@ for _name, _module, _factory in (
     ("aiter_mxfp4", "jax_titan.ops.providers.aiter", "mxfp4"),
     ("triton", "jax_titan.ops.providers.triton", "aiter"),
     ("gluon", "jax_titan.ops.providers.triton", "gluon"),
+    ("mori_gluon", "jax_titan.ops.providers.mori", "gluon"),
     ("flydsl", "jax_titan.ops.providers.flydsl", "bf16"),
     ("xla_fp8", "jax_titan.ops.providers.xla", "fp8"),
     ("xla_mxfp8", "jax_titan.ops.providers.xla", "mxfp8"),

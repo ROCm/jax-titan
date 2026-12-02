@@ -16,6 +16,7 @@ selection, which needs no code change, is in [gemm_tuning.md](gemm_tuning.md).
 | Vendor library | Transformer Engine GEMM | `ops` provider `te` (`linear`) | TE wheels per ROCm; hipBLASLt underneath |
 | Own kernel | Triton (AITER's BF16 GEMM) | jax-triton `triton_call`, `ops` provider `triton` (`linear`) | Triton and jax-triton versions; sharding and autodiff rules you write |
 | Own kernel | Gluon | jax-triton, `ops` provider `gluon` (gfx950 only) | As Triton, plus layouts written per architecture |
+| Own kernel + communication | Gluon + MORI CCO | `ops` provider `mori_gluon` (one exact FSDP `swiglu` gradient shape) | One 8x gfx950 node; pinned MORI and Triton builds; fixed CCO arena |
 | Own kernel | FlyDSL | Exported ahead of time to a C object, called through XLA's FFI, `ops` provider `flydsl` | A build step per shape set; your FFI handler; sharding and autodiff rules |
 
 Own kernels pay off only when they beat the library on the shapes that

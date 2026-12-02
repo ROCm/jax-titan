@@ -1,0 +1,83 @@
+"""MORI CCO resources and the shape-gated Gluon FSDP weight gradient."""
+
+import os
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from jax_titan import ops
+from jax_titan import parallel
+from jax_titan.ops import registry
+
+
+@pytest.fixture(autouse=True)
+def _reset_ops():
+  registry.reset_selections()
+  ops.set_policy("")
+  yield
+  ops.set_policy("")
+
+
+def test_mori_gluon_falls_back_without_an_fsdp_runtime():
+  ops.set_policy("swiglu=mori_gluon")
+  x = jnp.ones((2, 8), jnp.bfloat16)
+  weights = (
+      jnp.ones((8, 16), jnp.bfloat16),
+      jnp.ones((8, 16), jnp.bfloat16),
+      jnp.ones((16, 8), jnp.bfloat16),
+  )
+  np.testing.assert_allclose(
+      ops.swiglu(x, *weights), ops.native.swiglu(x, *weights)
+  )
+  [selection] = ops.selections()
+  assert selection.provider == "native"
+  assert selection.skipped[0][0] == "mori_gluon"
+
+
+@pytest.mark.gpu(8)
+def test_mori_gluon_exact_dw_and_reused_epochs():
+  pytest.importorskip("mori.cco")
+  os.environ.setdefault("MORI_ENABLE_SDMA", "1")
+  from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
+  from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
+
+  devices = jax.devices()[:8]
+  mesh = jax.sharding.Mesh(
+      np.asarray(devices).reshape(8, 1),
+      (parallel.DATA_AXIS, parallel.TENSOR_AXIS),
+  )
+  sharding = jax.sharding.NamedSharding(
+      mesh, jax.sharding.PartitionSpec(parallel.DATA_AXIS, None)
+  )
+  runtime = mori.Runtime.create(devices, mesh)
+  try:
+    query = np.asarray(jax.jit(mori.resource_query)(runtime.packet))
+    np.testing.assert_array_equal(
+        query,
+        np.asarray([[r, 8, r, 8] for r in range(8)], dtype=np.int32),
+    )
+    x = jax.jit(
+        lambda: jnp.full((65536, 4096), 0.001, jnp.bfloat16),
+        out_shardings=sharding,
+    )()
+    dy = jax.jit(
+        lambda: jnp.full((65536, 14336), 0.001, jnp.bfloat16),
+        out_shardings=sharding,
+    )()
+    fused = jax.jit(
+        _mori_gluon.dw_reduce_scatter, out_shardings=sharding
+    )
+    reference = jax.jit(lambda a, b: a.T @ b, out_shardings=sharding)
+    expected = reference(x, dy)
+    for _ in range(2):
+      actual = fused(x, dy, runtime.packet)
+      error = jax.jit(
+          lambda a, b: jnp.max(
+              jnp.abs(a.astype(jnp.float32) - b.astype(jnp.float32))
+          )
+      )(actual, expected)
+      assert float(error) <= 5e-4
+  finally:
+    runtime.close()
