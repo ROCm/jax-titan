@@ -939,6 +939,72 @@ def _dw_partial_persistent_sdma(x, dy, packet, workers: int = _PATHB_WORKERS):
 
 
 @gluon.jit
+def _dw_reduce_role(
+    packet,
+    staging,
+    output_ptr,
+    role,
+    roles: gl.constexpr,
+    world: gl.constexpr,
+    done_offset: gl.constexpr,
+    reducer_epoch_offset: gl.constexpr,
+    tiles_per_band: gl.constexpr,
+    band_elements: gl.constexpr,
+    band_bytes: gl.constexpr,
+    reduce_block: gl.constexpr,
+):
+  dev_comm = _gluon_packet_u64(packet, 0)
+  window = _gluon_packet_u64(packet, 2)
+  local_ptr = _gluon_packet_u64(packet, 4)
+  rank = gluon_cco.DevComm.rank(dev_comm)
+  reducer_epochs = (local_ptr + reducer_epoch_offset).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+  epoch = (
+      gl.atomic_add(
+          reducer_epochs + role, 1, sem="acq_rel", scope="sys"
+      )
+      + 1
+  )
+  expected = epoch * tiles_per_band
+  done = (local_ptr + done_offset).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+  while gl.atomic_add(
+      done + rank, 0, sem="acquire", scope="sys"
+  ) < expected:
+    pass
+  for source in range(0, world):
+    if source != rank:
+      _gluon_wait_sdma_acquire(dev_comm, source, epoch)
+
+  remote_base = gluon_cco.Window.lsa_ptr(window, rank, 0)
+  own_base = staging + rank * band_elements
+  layout: gl.constexpr = gl.BlockedLayout([1], [64], [8], [0])
+  tile = role
+  while tile * reduce_block < band_elements:
+    offsets = tile * reduce_block + gl.arange(
+        0, reduce_block, layout
+    )
+    mask = offsets < band_elements
+    acc = gl.load(
+        own_base + offsets, mask=mask, other=0.0
+    ).to(gl.float32)
+    source = 0
+    while source < world:
+      if source != rank:
+        source_ptr = (
+            remote_base + source * band_bytes
+        ).to(gl.pointer_type(gl.bfloat16), bitcast=True)
+        acc += gl.load(
+            source_ptr + offsets, mask=mask, other=0.0
+        ).to(gl.float32)
+      source += 1
+    gl.store(output_ptr + offsets, acc.to(gl.bfloat16), mask=mask)
+    tile += roles
+
+
+@gluon.jit
 def _dw_persistent_full_kernel(
     x_ptr,
     dy_ptr,
@@ -966,6 +1032,7 @@ def _dw_persistent_full_kernel(
     BAND_ELEMENTS: gl.constexpr,
     BAND_BYTES: gl.constexpr,
     REDUCE_BLOCK: gl.constexpr,
+    ROLE_SWITCH: gl.constexpr,
 ):
   program = gl.program_id(0)
   dev_comm = _gluon_packet_u64(packet, 0)
@@ -1061,7 +1128,7 @@ def _dw_persistent_full_kernel(
       gluon_cco.Sdma.quiet_queue(dev_comm, band, 0)
   else:
     reducer = program - WORKERS - MOVERS
-    if reducer < REDUCERS:
+    if reducer < REDUCERS and not ROLE_SWITCH:
       epoch = (
           gl.atomic_add(
               reducer_epochs + reducer,
@@ -1108,9 +1175,31 @@ def _dw_persistent_full_kernel(
         )
         tile += REDUCERS
 
+  if ROLE_SWITCH and program >= WORKERS:
+    _dw_reduce_role(
+        packet,
+        staging,
+        output_ptr,
+        program - WORKERS,
+        MOVERS + REDUCERS,
+        WORLD,
+        DONE_OFFSET,
+        REDUCER_EPOCH_OFFSET,
+        TILES_PER_BAND,
+        BAND_ELEMENTS,
+        BAND_BYTES,
+        REDUCE_BLOCK,
+    )
+
 
 def _dw_reduce_scatter_local_one_launch(
-    x, dy, packet, workers, reducers, reduce_block
+    x,
+    dy,
+    packet,
+    workers,
+    reducers,
+    reduce_block,
+    role_switch,
 ):
   if workers + _PATHB_FULL_MOVERS + reducers != 256:
     raise ValueError(
@@ -1139,6 +1228,7 @@ def _dw_reduce_scatter_local_one_launch(
       BAND_ELEMENTS=_DW_BAND_ELEMENTS,
       BAND_BYTES=_DW_BAND_BYTES,
       REDUCE_BLOCK=reduce_block,
+      ROLE_SWITCH=role_switch,
       extern_libs=_extern_libs(),
       has_side_effect=True,
       num_warps=8,
@@ -1535,7 +1625,7 @@ def _dw_reduce_scatter_one_launch(x, dy, packet, params):
 
 
 def _dw_partition_one_launch(params, mesh, arg_shapes, result_shapes):
-  workers, reducers, reduce_block = params
+  workers, reducers, reduce_block, role_switch = params
   del result_shapes
   x, dy, packet = arg_shapes
   x_spec = tuple(x.sharding.spec) + (None,) * (
@@ -1561,6 +1651,7 @@ def _dw_partition_one_launch(params, mesh, arg_shapes, result_shapes):
         workers,
         reducers,
         reduce_block,
+        role_switch,
     )
 
   return (
@@ -1594,6 +1685,7 @@ def dw_reduce_scatter_one_launch(
     workers: int = _PATHB_FULL_WORKERS,
     reducers: int = _PATHB_FULL_REDUCERS,
     reduce_block: int = _PATHB_FULL_REDUCE_BLOCK,
+    role_switch: bool = False,
 ):
   """One persistent Gluon launch computes, moves and reduces dW."""
   if x.shape != (_DW_K_LOCAL * _WORLD, _DW_M):
@@ -1601,7 +1693,41 @@ def dw_reduce_scatter_one_launch(
   if dy.shape != (_DW_K_LOCAL * _WORLD, _DW_N):
     raise ValueError(f"unsupported global dy shape {dy.shape}")
   return _dw_reduce_scatter_one_launch(
-      x, dy, packet, (int(workers), int(reducers), int(reduce_block))
+      x,
+      dy,
+      packet,
+      (
+          int(workers),
+          int(reducers),
+          int(reduce_block),
+          bool(role_switch),
+      ),
+  )
+
+
+def dw_reduce_scatter_role_switch(
+    x,
+    dy,
+    packet,
+    *,
+    workers: int = 248,
+    movers: int = _PATHB_FULL_MOVERS,
+    reduce_block: int = 1024,
+):
+  """Switches movers and standby CTAs to reduction after communication."""
+  if movers != _PATHB_FULL_MOVERS:
+    raise ValueError(
+        f"this kernel has {_PATHB_FULL_MOVERS} mover roles, got {movers}"
+    )
+  reducers = 256 - int(workers) - int(movers)
+  return dw_reduce_scatter_one_launch(
+      x,
+      dy,
+      packet,
+      workers=workers,
+      reducers=reducers,
+      reduce_block=reduce_block,
+      role_switch=True,
   )
 
 

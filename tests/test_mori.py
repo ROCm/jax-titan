@@ -36,6 +36,27 @@ def test_mori_gluon_falls_back_without_an_fsdp_runtime():
   assert selection.skipped[0][0] == "mori_gluon"
 
 
+def test_mori_plan_selection(monkeypatch):
+  from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
+
+  assert mori.resolve_plan("balanced") == mori.PLANS["balanced"]
+  monkeypatch.setenv("JAX_TITAN_MORI_PLAN", "eco")
+  assert mori.resolve_plan("aggressive") == mori.PLANS["eco"]
+  monkeypatch.delenv("JAX_TITAN_MORI_PLAN")
+  with pytest.raises(ValueError, match="unknown MORI plan"):
+    mori.resolve_plan("missing")
+  for ratio, expected in (
+      (1.0, "eco"),
+      (0.9, "eco"),
+      (0.7, "fixed"),
+      (None, "eco"),
+  ):
+    monkeypatch.setattr(
+        mori, "_power_cap_ratio", lambda ratio=ratio: ratio
+    )
+    assert mori.resolve_plan() == mori.PLANS[expected]
+
+
 @pytest.mark.gpu(8)
 def test_mori_gluon_cco_sdma_epochs():
   pytest.importorskip("mori.cco")
@@ -276,7 +297,9 @@ def test_mori_gluon_one_launch_dw_and_reused_epochs():
         out_shardings=sharding,
     )()
     fused = jax.jit(
-        _mori_gluon.dw_reduce_scatter_one_launch,
+        lambda a, b, packet: _mori_gluon.dw_reduce_scatter_role_switch(
+            a, b, packet, workers=224, reduce_block=2048
+        ),
         out_shardings=sharding,
     )
     expected = jax.jit(lambda a, b: a.T @ b, out_shardings=sharding)(

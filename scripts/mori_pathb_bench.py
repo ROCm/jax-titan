@@ -18,7 +18,7 @@ def main() -> int:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument(
       "--backend",
-      choices=("oracle", "pathb", "one_launch", "native"),
+      choices=("oracle", "pathb", "one_launch", "role_switch", "native"),
       default="one_launch",
   )
   parser.add_argument("--workers", type=int, default=224)
@@ -39,7 +39,7 @@ def main() -> int:
   )
   arena_bytes = (
       _mori_gluon._PATHB_ARENA_BYTES
-      if args.backend == "one_launch"
+      if args.backend in ("one_launch", "role_switch")
       else 128 * 1024 * 1024
   )
   runtime = mori.Runtime.create(devices, mesh, arena_bytes=arena_bytes)
@@ -63,6 +63,12 @@ def main() -> int:
           reducers=args.reducers,
           reduce_block=args.reduce_block,
       )
+    elif args.backend == "role_switch":
+      fn = functools.partial(
+          _mori_gluon.dw_reduce_scatter_role_switch,
+          workers=args.workers,
+          reduce_block=args.reduce_block,
+      )
     else:
       fn = lambda a, b, _: a.T @ b
     compiled = jax.jit(fn, out_shardings=sharding)
@@ -73,10 +79,15 @@ def main() -> int:
       start = time.perf_counter()
       jax.block_until_ready(compiled(x, dy, runtime.packet))
       times.append(time.perf_counter() - start)
+    reducers = (
+        248 - args.workers
+        if args.backend == "role_switch"
+        else args.reducers
+    )
     print(
         f"{args.backend}: median {np.median(times) * 1e3:.4f} ms, "
         f"sample {float(output[0, 0]):.7f}, "
-        f"workers={args.workers}, reducers={args.reducers}, "
+        f"workers={args.workers}, reducers={reducers}, "
         f"reduce_block={args.reduce_block}",
         flush=True,
     )

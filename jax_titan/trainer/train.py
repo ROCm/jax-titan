@@ -59,6 +59,14 @@ def parse_args(argv=None):
       "native JAX everywhere.",
   )
   parser.add_argument(
+      "--mori_plan",
+      default="auto",
+      choices=("auto", "aggressive", "balanced", "eco", "fixed", "oracle"),
+      help="Persistent compute/communication plan for mori_gluon. auto chooses "
+      "once from the local GPU power cap before tracing; oracle retains the "
+      "four-call correctness path for A/B validation.",
+  )
+  parser.add_argument(
       "--parallel", default="mpmd", choices=["mpmd", "dp", "fsdp"],
       help="mpmd: Shardy MPMD pipeline, data parallel inside each stage. "
       "dp, fsdp: no pipeline; one jax.jit program over all devices with "
@@ -454,6 +462,7 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
       for providers in ops.current_policy().prefs.values()
   )
   mori_runtime = None
+  mori_plan = None
   mori_shape = (
       args.model == "llama3.1-8b"
       and args.microbatches * args.microbatch_size * args.seq_len == 65536
@@ -467,6 +476,26 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
   ):
     from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
 
+    mori_plan = mori.resolve_plan(args.mori_plan)
+    if mori_plan.implementation == "one_launch":
+      # custom_partitioning's static plan is not represented in JAX's
+      # persistent-cache key, so another plan can otherwise reuse its binary.
+      jax.config.update("jax_enable_compilation_cache", False)
+      print(
+          "mori_gluon: disabled JAX persistent compilation cache for "
+          "plan-safe lowering",
+          flush=True,
+      )
+    if mori_plan.implementation == "oracle":
+      print("mori_gluon plan: oracle (four calls)", flush=True)
+    else:
+      print(
+          "mori_gluon plan: "
+          f"{mori_plan.name} ({mori_plan.workers} compute, "
+          f"{mori_plan.reducers} reducer roles, "
+          f"role_switch={mori_plan.role_switch})",
+          flush=True,
+      )
     mori_runtime = mori.Runtime.create(
         devices, mesh, arena_bytes=mori.runtime_arena_bytes()
     )
@@ -521,7 +550,7 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
     def train_step(params, opt_state, packet, tokens, targets):
       from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
 
-      with mori.bind_resources(packet):
+      with mori.bind_resources(packet, mori_plan):
         return base_train_step(params, opt_state, tokens, targets)
   jitted = jax.jit(
       train_step,

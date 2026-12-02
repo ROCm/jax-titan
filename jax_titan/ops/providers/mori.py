@@ -22,6 +22,67 @@ _PACKET_WORDS = 8
 _DEFAULT_ARENA_BYTES = 128 * 1024 * 1024
 _PER_RANK_VMM_BYTES = 256 * 1024 * 1024
 _CURRENT_PACKET = contextvars.ContextVar("jax_titan_mori_packet", default=None)
+_CURRENT_PLAN = contextvars.ContextVar("jax_titan_mori_plan", default=None)
+
+
+@dataclasses.dataclass(frozen=True)
+class Plan:
+  """A precompiled persistent compute/communication allocation."""
+
+  name: str
+  workers: int
+  reducers: int
+  reduce_block: int
+  role_switch: bool
+  implementation: str = "one_launch"
+
+
+PLANS = {
+    "aggressive": Plan("aggressive", 248, 0, 8192, True),
+    "balanced": Plan("balanced", 224, 24, 2048, True),
+    "eco": Plan("eco", 192, 56, 4096, True),
+    "fixed": Plan("fixed", 192, 56, 16384, False),
+    "oracle": Plan("oracle", 0, 0, 0, False, implementation="oracle"),
+}
+
+
+def _power_cap_ratio() -> float | None:
+  """Returns the lowest local GPU power-cap/max-cap ratio."""
+  try:
+    from jax_titan.observability import env as env_lib  # pylint: disable=g-import-not-at-top
+
+    amdsmi = env_lib._amdsmi()  # pylint: disable=protected-access
+    if amdsmi is None:
+      return None
+
+    amdsmi.amdsmi_init()
+    try:
+      ratios = []
+      for handle in amdsmi.amdsmi_get_processor_handles():
+        info = amdsmi.amdsmi_get_power_cap_info(handle)
+        cap, maximum = info.get("power_cap"), info.get("max_power_cap")
+        if isinstance(cap, (int, float)) and isinstance(maximum, (int, float)) and maximum:
+          ratios.append(cap / maximum)
+      return min(ratios) if ratios else None
+    finally:
+      amdsmi.amdsmi_shut_down()
+  except Exception:  # pylint: disable=broad-exception-caught
+    return None
+
+
+def resolve_plan(name: str = "auto") -> Plan:
+  """Resolves a static plan once, before JAX traces the training step."""
+  name = os.environ.get("JAX_TITAN_MORI_PLAN", name)
+  if name != "auto":
+    if name not in PLANS:
+      raise ValueError(
+          f"unknown MORI plan {name!r}; choose auto or {', '.join(PLANS)}"
+      )
+    return PLANS[name]
+  ratio = _power_cap_ratio()
+  if ratio is None or ratio >= 0.80:
+    return PLANS["eco"]
+  return PLANS["fixed"]
 
 
 class _Hip:
@@ -153,13 +214,15 @@ class Runtime:
 
 
 @contextlib.contextmanager
-def bind_resources(packet):
+def bind_resources(packet, plan: Plan | None = None):
   """Makes a traced CCO packet visible to semantic provider calls."""
-  token = _CURRENT_PACKET.set(packet)
+  packet_token = _CURRENT_PACKET.set(packet)
+  plan_token = _CURRENT_PLAN.set(plan or resolve_plan())
   try:
     yield
   finally:
-    _CURRENT_PACKET.reset(token)
+    _CURRENT_PLAN.reset(plan_token)
+    _CURRENT_PACKET.reset(packet_token)
 
 
 def current_packet():
@@ -168,6 +231,14 @@ def current_packet():
   if packet is None:
     raise RuntimeError("mori_gluon is not bound to a Layout CCO runtime")
   return packet
+
+
+def current_plan() -> Plan:
+  """Returns the persistent plan selected before tracing."""
+  plan = _CURRENT_PLAN.get()
+  if plan is None:
+    raise RuntimeError("mori_gluon has no selected persistent plan")
+  return plan
 
 
 def runtime_arena_bytes() -> int:
@@ -247,9 +318,19 @@ def _swiglu_bwd(residuals, dy):
   d_gate = silu_vjp(d_hidden * up)[0]
   from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
 
-  d_w_gate = _mori_gluon.dw_reduce_scatter_one_launch(
-      x2, d_gate, packet
-  )
+  plan = current_plan()
+  if plan.implementation == "oracle":
+    d_w_gate = _mori_gluon.dw_reduce_scatter(x2, d_gate, packet)
+  else:
+    d_w_gate = _mori_gluon.dw_reduce_scatter_one_launch(
+        x2,
+        d_gate,
+        packet,
+        workers=plan.workers,
+        reducers=plan.reducers,
+        reduce_block=plan.reduce_block,
+        role_switch=plan.role_switch,
+    )
   d_w_up = x2.T @ d_up
   d_w_down = hidden.T @ dy2
   d_x = d_gate @ w_gate.T + d_up @ w_up.T
