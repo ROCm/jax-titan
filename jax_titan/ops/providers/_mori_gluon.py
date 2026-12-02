@@ -28,6 +28,7 @@ _DW_K_LOCAL = 8192
 _DW_ROWS_PER_RANK = _DW_M // _WORLD
 _DW_BAND_ELEMENTS = _DW_ROWS_PER_RANK * _DW_N
 _DW_BAND_BYTES = _DW_BAND_ELEMENTS * 2
+_DW_PARTIAL_ELEMENTS = _DW_M * _DW_N
 _DW_EPOCH_OFFSET = _WORLD * _DW_BAND_BYTES
 _DW_BLOCK = 1024
 _DW_REDUCE_GRID = 256
@@ -53,6 +54,20 @@ _PATHB_TILES_PER_BAND = (
     (_DW_ROWS_PER_RANK // _DW_GEMM["BLOCK_M"])
     * (_DW_N // _DW_GEMM["BLOCK_N"])
 )
+
+_PATHB_FULL_WORKERS = 192
+_PATHB_FULL_MOVERS = _WORLD
+_PATHB_FULL_REDUCERS = 56
+_PATHB_FULL_STAGING_OFFSET = _WORLD * _DW_BAND_BYTES
+_PATHB_FULL_DONE_OFFSET = (
+    _PATHB_FULL_STAGING_OFFSET + _DW_PARTIAL_ELEMENTS * 2
+)
+_PATHB_FULL_MOVER_EPOCH_OFFSET = _PATHB_FULL_DONE_OFFSET + 64
+_PATHB_FULL_REDUCER_EPOCH_OFFSET = (
+    _PATHB_FULL_MOVER_EPOCH_OFFSET + 64
+)
+_PATHB_FULL_REDUCE_BLOCK = 16384
+_PATHB_ARENA_BYTES = 256 * 1024 * 1024
 
 
 def _cco_query(symbol):
@@ -923,6 +938,220 @@ def _dw_partial_persistent_sdma(x, dy, packet, workers: int = _PATHB_WORKERS):
   )
 
 
+@gluon.jit
+def _dw_persistent_full_kernel(
+    x_ptr,
+    dy_ptr,
+    packet,
+    output_ptr,
+    M: gl.constexpr,
+    N: gl.constexpr,
+    K: gl.constexpr,
+    BLOCK_M: gl.constexpr,
+    BLOCK_N: gl.constexpr,
+    BLOCK_K: gl.constexpr,
+    GRID_MN: gl.constexpr,
+    NUM_XCDS: gl.constexpr,
+    GROUP_SIZE_M: gl.constexpr,
+    WORLD: gl.constexpr,
+    WORKERS: gl.constexpr,
+    MOVERS: gl.constexpr,
+    REDUCERS: gl.constexpr,
+    STAGING_OFFSET: gl.constexpr,
+    DONE_OFFSET: gl.constexpr,
+    MOVER_EPOCH_OFFSET: gl.constexpr,
+    REDUCER_EPOCH_OFFSET: gl.constexpr,
+    TILES_PER_BAND: gl.constexpr,
+    M_TILES_PER_BAND: gl.constexpr,
+    BAND_ELEMENTS: gl.constexpr,
+    BAND_BYTES: gl.constexpr,
+    REDUCE_BLOCK: gl.constexpr,
+):
+  program = gl.program_id(0)
+  dev_comm = _gluon_packet_u64(packet, 0)
+  window = _gluon_packet_u64(packet, 2)
+  local_ptr = _gluon_packet_u64(packet, 4)
+  rank = gluon_cco.DevComm.rank(dev_comm)
+  staging = (local_ptr + STAGING_OFFSET).to(
+      gl.pointer_type(gl.bfloat16), bitcast=True
+  )
+  done = (local_ptr + DONE_OFFSET).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+  mover_epochs = (local_ptr + MOVER_EPOCH_OFFSET).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+  reducer_epochs = (local_ptr + REDUCER_EPOCH_OFFSET).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+
+  if program < WORKERS:
+    tile = program
+    while tile < GRID_MN:
+      _REGISTER_PIPELINE(
+          x_ptr,
+          dy_ptr,
+          staging,
+          M,
+          N,
+          K,
+          1,
+          M,
+          N,
+          1,
+          N,
+          1,
+          BLOCK_M,
+          BLOCK_N,
+          BLOCK_K,
+          2,
+          4,
+          GRID_MN,
+          NUM_XCDS,
+          GROUP_SIZE_M,
+          B_ROW_MAJOR_KN=True,
+          A_COLUMN_MAJOR_MK=True,
+          TILE_ID=tile,
+      )
+      gl.barrier()
+      pid_m, _ = _GET_PIDS(
+          M,
+          N,
+          BLOCK_M,
+          BLOCK_N,
+          GRID_MN,
+          NUM_XCDS,
+          GROUP_SIZE_M,
+          tile,
+      )
+      band = pid_m // M_TILES_PER_BAND
+      gl.atomic_add(done + band, 1, sem="release", scope="sys")
+      tile += WORKERS
+  elif program < WORKERS + MOVERS:
+    band = program - WORKERS
+    epoch = (
+        gl.atomic_add(
+            mover_epochs + band, 1, sem="acq_rel", scope="sys"
+        )
+        + 1
+    )
+    expected = epoch * TILES_PER_BAND
+    while gl.atomic_add(
+        done + band, 0, sem="acquire", scope="sys"
+    ) < expected:
+      pass
+    if band != rank:
+      dst = gluon_cco.Window.lsa_ptr(
+          window, band, rank * BAND_BYTES
+      )
+      src = (staging + band * BAND_ELEMENTS).to(
+          gl.uint64, bitcast=True
+      )
+      nbytes = src - src + BAND_BYTES
+      gluon_cco.Sdma.put_ptr(
+          dev_comm,
+          band,
+          dst,
+          src,
+          nbytes,
+          0,
+          coop=gluon_cco.CoopScope.BLOCK,
+          remote_signal=True,
+      )
+      gluon_cco.Sdma.quiet_queue(dev_comm, band, 0)
+  else:
+    reducer = program - WORKERS - MOVERS
+    if reducer < REDUCERS:
+      epoch = (
+          gl.atomic_add(
+              reducer_epochs + reducer,
+              1,
+              sem="acq_rel",
+              scope="sys",
+          )
+          + 1
+      )
+      expected = epoch * TILES_PER_BAND
+      while gl.atomic_add(
+          done + rank, 0, sem="acquire", scope="sys"
+      ) < expected:
+        pass
+      for source in range(0, WORLD):
+        if source != rank:
+          _gluon_wait_sdma_acquire(dev_comm, source, epoch)
+
+      remote_base = gluon_cco.Window.lsa_ptr(window, rank, 0)
+      own_base = staging + rank * BAND_ELEMENTS
+      layout: gl.constexpr = gl.BlockedLayout(
+          [1], [64], [8], [0]
+      )
+      tile = reducer
+      while tile * REDUCE_BLOCK < BAND_ELEMENTS:
+        offsets = (
+            tile * REDUCE_BLOCK
+            + gl.arange(0, REDUCE_BLOCK, layout)
+        )
+        mask = offsets < BAND_ELEMENTS
+        acc = gl.load(
+            own_base + offsets, mask=mask, other=0.0
+        ).to(gl.float32)
+        for source in range(0, WORLD):
+          if source != rank:
+            source_ptr = (
+                remote_base + source * BAND_BYTES
+            ).to(gl.pointer_type(gl.bfloat16), bitcast=True)
+            acc += gl.load(
+                source_ptr + offsets, mask=mask, other=0.0
+            ).to(gl.float32)
+        gl.store(
+            output_ptr + offsets, acc.to(gl.bfloat16), mask=mask
+        )
+        tile += REDUCERS
+
+
+def _dw_reduce_scatter_local_one_launch(
+    x, dy, packet, workers, reducers, reduce_block
+):
+  if workers + _PATHB_FULL_MOVERS + reducers != 256:
+    raise ValueError(
+        "one-launch workers + movers + reducers must equal 256, got "
+        f"{workers} + {_PATHB_FULL_MOVERS} + {reducers}"
+    )
+  return jt.triton_call(
+      x,
+      dy,
+      packet,
+      kernel=_dw_persistent_full_kernel,
+      M=_DW_M,
+      N=_DW_N,
+      K=_DW_K_LOCAL,
+      **_DW_GEMM,
+      WORLD=_WORLD,
+      WORKERS=workers,
+      MOVERS=_PATHB_FULL_MOVERS,
+      REDUCERS=reducers,
+      STAGING_OFFSET=_PATHB_FULL_STAGING_OFFSET,
+      DONE_OFFSET=_PATHB_FULL_DONE_OFFSET,
+      MOVER_EPOCH_OFFSET=_PATHB_FULL_MOVER_EPOCH_OFFSET,
+      REDUCER_EPOCH_OFFSET=_PATHB_FULL_REDUCER_EPOCH_OFFSET,
+      TILES_PER_BAND=_PATHB_TILES_PER_BAND,
+      M_TILES_PER_BAND=_DW_ROWS_PER_RANK // _DW_GEMM["BLOCK_M"],
+      BAND_ELEMENTS=_DW_BAND_ELEMENTS,
+      BAND_BYTES=_DW_BAND_BYTES,
+      REDUCE_BLOCK=reduce_block,
+      extern_libs=_extern_libs(),
+      has_side_effect=True,
+      num_warps=8,
+      backend_options={"llvm_fn_attrs": (("amdgpu-agpr-alloc", "0,0"),)},
+      grid=(
+          workers + _PATHB_FULL_MOVERS + reducers,
+      ),
+      out_type=jax.ShapeDtypeStruct(
+          (_DW_ROWS_PER_RANK, _DW_N), x.dtype
+      ),
+  )
+
+
 def _dw_partial(x, dy):
   if x.shape != (_DW_K_LOCAL, _DW_M) or dy.shape != (_DW_K_LOCAL, _DW_N):
     raise ValueError(f"unsupported local dW operands {x.shape} and {dy.shape}")
@@ -1296,6 +1525,84 @@ def dw_reduce_scatter_pathb(x, dy, packet):
   if dy.shape != (_DW_K_LOCAL * _WORLD, _DW_N):
     raise ValueError(f"unsupported global dy shape {dy.shape}")
   return _dw_reduce_scatter_pathb(x, dy, packet, ())
+
+
+@functools.partial(custom_partitioning, static_argnums=(3,))
+def _dw_reduce_scatter_one_launch(x, dy, packet, params):
+  del params
+  marker = packet[0, 0].astype(x.dtype) * jnp.asarray(0, x.dtype)
+  return (x.T @ dy + marker).astype(x.dtype)
+
+
+def _dw_partition_one_launch(params, mesh, arg_shapes, result_shapes):
+  workers, reducers, reduce_block = params
+  del result_shapes
+  x, dy, packet = arg_shapes
+  x_spec = tuple(x.sharding.spec) + (None,) * (
+      x.ndim - len(x.sharding.spec)
+  )
+  dy_spec = tuple(dy.sharding.spec) + (None,) * (
+      dy.ndim - len(dy.sharding.spec)
+  )
+  if x_spec[0] is None or x_spec[0] != dy_spec[0]:
+    raise ValueError(
+        "one-launch Path B dW needs matching row shardings, got "
+        f"{x.sharding} and {dy.sharding}"
+    )
+  out_sharding = jax.sharding.NamedSharding(
+      mesh, jax.sharding.PartitionSpec(x_spec[0], None)
+  )
+
+  def lowered(local_x, local_dy, local_packet):
+    return _dw_reduce_scatter_local_one_launch(
+        local_x,
+        local_dy,
+        local_packet,
+        workers,
+        reducers,
+        reduce_block,
+    )
+
+  return (
+      mesh,
+      lowered,
+      out_sharding,
+      (x.sharding, dy.sharding, packet.sharding),
+  )
+
+
+_dw_reduce_scatter_one_launch.def_partition(
+    _dw_partition_one_launch,
+    infer_sharding_from_operands=_dw_infer,
+    sharding_rule=(
+        "(device local_rows) input_feature, "
+        "(device local_rows) output_feature, device word -> "
+        "(device local_feature) output_feature"
+    ),
+    reduction_factors=("local_rows",),
+    need_replication_factors=("input_feature", "word"),
+    local_rows=_DW_K_LOCAL,
+    local_feature=_DW_ROWS_PER_RANK,
+)
+
+
+def dw_reduce_scatter_one_launch(
+    x,
+    dy,
+    packet,
+    *,
+    workers: int = _PATHB_FULL_WORKERS,
+    reducers: int = _PATHB_FULL_REDUCERS,
+    reduce_block: int = _PATHB_FULL_REDUCE_BLOCK,
+):
+  """One persistent Gluon launch computes, moves and reduces dW."""
+  if x.shape != (_DW_K_LOCAL * _WORLD, _DW_M):
+    raise ValueError(f"unsupported global x shape {x.shape}")
+  if dy.shape != (_DW_K_LOCAL * _WORLD, _DW_N):
+    raise ValueError(f"unsupported global dy shape {dy.shape}")
+  return _dw_reduce_scatter_one_launch(
+      x, dy, packet, (int(workers), int(reducers), int(reduce_block))
+  )
 
 
 @triton.jit

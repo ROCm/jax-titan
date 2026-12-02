@@ -170,6 +170,13 @@ def current_packet():
   return packet
 
 
+def runtime_arena_bytes() -> int:
+  """Symmetric bytes per rank required by the production Path B plan."""
+  from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
+
+  return _mori_gluon._PATHB_ARENA_BYTES
+
+
 def resource_query(packet):
   """Queries each packet through a Gluon kernel linked with MORI CCO bitcode."""
   from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
@@ -240,7 +247,9 @@ def _swiglu_bwd(residuals, dy):
   d_gate = silu_vjp(d_hidden * up)[0]
   from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
 
-  d_w_gate = _mori_gluon.dw_reduce_scatter(x2, d_gate, packet)
+  d_w_gate = _mori_gluon.dw_reduce_scatter_one_launch(
+      x2, d_gate, packet
+  )
   d_w_up = x2.T @ d_up
   d_w_down = hidden.T @ dy2
   d_x = d_gate @ w_gate.T + d_up @ w_up.T
@@ -298,7 +307,7 @@ def gluon():
   return {
       "swiglu": Impl(
           swiglu,
-          "Gluon register-pipelined gate dW + MORI CCO SDMA reduce-scatter",
+          "one-launch persistent Gluon gate dW + MORI CCO SDMA reduce-scatter",
           _swiglu_supports,
       )
   }

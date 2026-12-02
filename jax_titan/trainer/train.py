@@ -467,7 +467,9 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
   ):
     from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
 
-    mori_runtime = mori.Runtime.create(devices, mesh)
+    mori_runtime = mori.Runtime.create(
+        devices, mesh, arena_bytes=mori.runtime_arena_bytes()
+    )
 
   layers = _stage_layers(args)
 
