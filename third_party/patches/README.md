@@ -9,6 +9,8 @@ land upstream.
 | `shardy-mpmd-oss-mlir-import.patch` | openxla/shardy | Import MLIR from JAX in the MPMD JAX API | |
 | `shardy-mpmd-parse-partitioning-options.patch` | openxla/shardy | Pass every boolean MPMD partitioning option to the partitioner. jaxlib dropped five of them silently, including `mpmd_merge_inferred_after_scheduling` | |
 | `triton-mfma-schedule-transposed-lds.patch` | triton-lang/triton | Charge gfx950 transposed LDS reads one MFMA issue slot so the opt-in scheduler hides both lane-group phases | |
+| `jax-triton-extern-libs.patch` | jax-ml/jax-triton | Make external LLVM bitcode libraries content-addressed, hashable compiler options | |
+| `gluon-native-layout-wgrad.patch` | ROCm/gfx950-gluon-tutorials | Add row-major B and column-major A variants for JAX-Titan’s stored operands and weight gradients | |
 | `maxdiffusion-optional-torch.patch` | AI-Hypercomputer/maxdiffusion | Import the PyTorch weight converter only when loading PyTorch weights, so Flax models import without PyTorch | |
 | `maxdiffusion-flux1-guidance-embedding.patch` | AI-Hypercomputer/maxdiffusion | FLUX.1 with guidance (FLUX.1-dev): project timestep and guidance to sinusoids once, as before the FLUX.2 Klein change `64450df4`, instead of twice | |
 | `mori-local-rdma-headers.patch` | ROCm/mori | Accept a pinned local rdma-core include tree when the container has no system libibverbs development package | |
@@ -33,7 +35,7 @@ pass fails with a shape error. With the patch, the embedding matches the code
 before `64450df4` exactly, parameter names included. FLUX.1-schnell does not
 use guidance and is unaffected.
 
-The JAX, Shardy and MaxDiffusion patches contain and modify Apache-2.0 code and
-are provided under that license. The MORI patch contains and modifies
-MIT-licensed code and is provided under that license, not the MIT license that
-covers JAX-Titan itself.
+The JAX, Shardy, JAX-Triton and MaxDiffusion patches contain and modify
+Apache-2.0 code and are provided under that license. The Triton, MORI and
+Gluon tutorial patches contain and modify MIT-licensed code and are provided
+under their respective upstream licenses.

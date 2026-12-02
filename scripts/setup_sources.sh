@@ -62,6 +62,26 @@ patch_tree() {
   done
 }
 
+# Initializes a customized submodule. Local development branches can supply the
+# parent commit directly; a fresh clone falls back to the public base plus the
+# checked-in patch when that commit has not been published upstream.
+submodule_with_fallback() {
+  local path=$1 base=$2 patch=$3
+  if git -C "$REPO" submodule update --init "$path"; then
+    echo "$path: checked out parent revision"
+    return 0
+  fi
+  if git -C "$REPO/$path" apply --reverse --check "$PATCHES/$patch" 2>/dev/null; then
+    echo "$path: fallback patch already applied"
+    return 0
+  fi
+  git -C "$REPO/$path" cat-file -e "$base^{commit}" 2>/dev/null ||
+    git -C "$REPO/$path" fetch -q origin "$base"
+  git -C "$REPO/$path" switch -q --detach "$base"
+  git -C "$REPO/$path" apply "$PATCHES/$patch"
+  echo "$path: public base $base with $patch"
+}
+
 tree jax "$JAX_REPO" https://github.com/jax-ml/jax "$JAX_REV"
 if $CREATED; then patch_tree "$SRC/jax" jaxlib-ifrt-ir-on-pjrt.patch; fi
 tree xla "$XLA_REPO" https://github.com/openxla/xla "$XLA_REV"
@@ -80,4 +100,8 @@ tree triton "$TRITON_REPO" https://github.com/triton-lang/triton "$TRITON_REV"
 if $CREATED; then
   patch_tree "$SRC/triton" triton-mfma-schedule-transposed-lds.patch
 fi
+submodule_with_fallback third_party/gfx950-gluon-tutorials \
+  32418e5af4214c8bcd5343eda02574fab5148edf gluon-native-layout-wgrad.patch
+submodule_with_fallback third_party/jax-triton \
+  0020412f3e69e9a6e57a56e416e4a58e38f5fc70 jax-triton-extern-libs.patch
 echo "sources ready in $SRC"

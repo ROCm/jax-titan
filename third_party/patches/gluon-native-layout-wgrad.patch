@@ -1,0 +1,313 @@
+diff --git a/kernels/gemm/gfx942/inter_wave/matmul_kernel.py b/kernels/gemm/gfx942/inter_wave/matmul_kernel.py
+index 07b2ff3..d3519d4 100644
+--- a/kernels/gemm/gfx942/inter_wave/matmul_kernel.py
++++ b/kernels/gemm/gfx942/inter_wave/matmul_kernel.py
+@@ -155,6 +155,8 @@ def a16w16_inter_wave_gfx942(
+     GRID_MN: gl.constexpr,
+     NUM_XCDS: gl.constexpr,
+     GROUP_SIZE_M: gl.constexpr,
++    B_ROW_MAJOR_KN: gl.constexpr = False,
++    A_COLUMN_MAJOR_MK: gl.constexpr = False,
+ ):
+     pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
+
+@@ -166,40 +168,66 @@ def a16w16_inter_wave_gfx942(
+     # register base ([128,0] for A, [0,128] for B) is what widens these from the
+     # half-tile layouts to the full [256x64] / [64x256] tensors: 32 elements per
+     # lane = 64 B = 4 x dwordx4 per wave.
+-    gLoadLayoutA: gl.constexpr = gl.DistributedLinearLayout(
+-        reg_bases=[[0, 1], [0, 2], [0, 4], [8, 0], [128, 0]],
+-        lane_bases=[[0, 8], [0, 16], [0, 32], [1, 0], [2, 0], [4, 0]],
+-        warp_bases=[[16, 0], [32, 0], [64, 0]],
+-        block_bases=[],
+-        shape=[BLOCK_M, BLOCK_K],
+-    )
+-    gLoadLayoutB: gl.constexpr = gl.DistributedLinearLayout(
+-        reg_bases=[[1, 0], [2, 0], [4, 0], [0, 8], [0, 128]],
+-        lane_bases=[[8, 0], [16, 0], [32, 0], [0, 1], [0, 2], [0, 4]],
+-        warp_bases=[[0, 16], [0, 32], [0, 64]],
+-        block_bases=[],
+-        shape=[BLOCK_K, BLOCK_N],
+-    )
+-
++    if A_COLUMN_MAJOR_MK:
++        gLoadLayoutA: gl.constexpr = gl.DistributedLinearLayout(
++            reg_bases=[[1, 0], [2, 0], [4, 0], [8, 0], [0, 8]],
++            lane_bases=[[16, 0], [32, 0], [64, 0], [128, 0], [0, 16], [0, 32]],
++            warp_bases=[[0, 1], [0, 2], [0, 4]],
++            block_bases=[],
++            shape=[BLOCK_M, BLOCK_K],
++        )
++    else:
++        gLoadLayoutA: gl.constexpr = gl.DistributedLinearLayout(
++            reg_bases=[[0, 1], [0, 2], [0, 4], [8, 0], [128, 0]],
++            lane_bases=[[0, 8], [0, 16], [0, 32], [1, 0], [2, 0], [4, 0]],
++            warp_bases=[[16, 0], [32, 0], [64, 0]],
++            block_bases=[],
++            shape=[BLOCK_M, BLOCK_K],
++        )
++    if B_ROW_MAJOR_KN:
++        gLoadLayoutB: gl.constexpr = gl.DistributedLinearLayout(
++            reg_bases=[[0, 1], [0, 2], [0, 4], [0, 8], [8, 0]],
++            lane_bases=[[0, 16], [0, 32], [0, 64], [0, 128], [16, 0], [32, 0]],
++            warp_bases=[[1, 0], [2, 0], [4, 0]],
++            block_bases=[],
++            shape=[BLOCK_K, BLOCK_N],
++        )
++    else:
++        gLoadLayoutB: gl.constexpr = gl.DistributedLinearLayout(
++            reg_bases=[[1, 0], [2, 0], [4, 0], [0, 8], [0, 128]],
++            lane_bases=[[8, 0], [16, 0], [32, 0], [0, 1], [0, 2], [0, 4]],
++            warp_bases=[[0, 16], [0, 32], [0, 64]],
++            block_bases=[],
++            shape=[BLOCK_K, BLOCK_N],
++        )
++
++    swz_vec: gl.constexpr = 16 if A_COLUMN_MAJOR_MK else SWZ_VEC
++    swz_per_phase: gl.constexpr = 1 if A_COLUMN_MAJOR_MK else SWZ_PER_PHASE
++    swz_max_phase: gl.constexpr = 8 if A_COLUMN_MAJOR_MK else SWZ_MAX_PHASE
+     sharedLayoutA: gl.constexpr = gl.SwizzledSharedLayout(
+-        SWZ_VEC, SWZ_PER_PHASE, SWZ_MAX_PHASE, order=[1, 0]
++        swz_vec, swz_per_phase, swz_max_phase,
++        order=[0, 1] if A_COLUMN_MAJOR_MK else [1, 0],
+     )
+     sharedLayoutB: gl.constexpr = gl.SwizzledSharedLayout(
+-        SWZ_VEC, SWZ_PER_PHASE, SWZ_MAX_PHASE, order=[0, 1]
++        swz_vec, swz_per_phase, swz_max_phase,
++        order=[1, 0] if B_ROW_MAJOR_KN else [0, 1],
+     )
+
+     mfmaLayout: gl.constexpr = gl.amd.AMDMFMALayout(
+-        version=3,
+-        instr_shape=[16, 16, 16],
++        version=4 if A_COLUMN_MAJOR_MK else 3,
++        instr_shape=[16, 16, 32] if A_COLUMN_MAJOR_MK else [16, 16, 16],
+         transposed=True,
+         warps_per_cta=[WARPS_M, WARPS_N],
+     )
+     dotA: gl.constexpr = gl.DotOperandLayout(operand_index=0, parent=mfmaLayout, k_width=8)
+     dotB: gl.constexpr = gl.DotOperandLayout(operand_index=1, parent=mfmaLayout, k_width=8)
+
+-    # ---- LDS: one buffer, whole tensors, 64 KB exactly ----------------------
+-    smemA = gl.allocate_shared_memory(a_ptr.dtype.element_ty, [BLOCK_M, BLOCK_K], sharedLayoutA)
+-    smemB = gl.allocate_shared_memory(b_ptr.dtype.element_ty, [BLOCK_K, BLOCK_N], sharedLayoutB)
++    smemA = gl.allocate_shared_memory(
++        a_ptr.dtype.element_ty, [BLOCK_M, BLOCK_K], sharedLayoutA
++    )
++    smemB = gl.allocate_shared_memory(
++        b_ptr.dtype.element_ty, [BLOCK_K, BLOCK_N], sharedLayoutB
++    )
+
+     offs_am = gl.arange(0, BLOCK_M, gl.SliceLayout(1, gLoadLayoutA))
+     offs_ak = gl.arange(0, BLOCK_K, gl.SliceLayout(0, gLoadLayoutA))
+diff --git a/kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/matmul_kernel.py b/kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/matmul_kernel.py
+index 90025c6..a41ac6b 100644
+--- a/kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/matmul_kernel.py
++++ b/kernels/gemm/intra_wave/a16w16/v9_beyond_hotloop/matmul_kernel.py
+@@ -49,6 +49,8 @@ def v9_beyond_hotloop(
+     GRID_MN: gl.constexpr,
+     NUM_XCDS: gl.constexpr,
+     GROUP_SIZE_M: gl.constexpr,  #
++    B_ROW_MAJOR_KN: gl.constexpr = False,
++    A_COLUMN_MAJOR_MK: gl.constexpr = False,
+ ):
+     """
+     Beyond the hot loop: L2 locality + interleaved epilogue on top of v8_sliceMN.
+@@ -64,65 +66,129 @@ def v9_beyond_hotloop(
+
+     pid_m, pid_n = get_pids(M, N, BLOCK_M, BLOCK_N, GRID_MN, NUM_XCDS, GROUP_SIZE_M)
+
+-    # Half-M global load layout
+-    gLoadLayoutA: gl.constexpr = gl.DistributedLinearLayout(
+-        reg_bases=[[0, 1], [0, 2], [0, 4], [4, 0], [8, 0]],
+-        lane_bases=[[0, 8], [0, 16], [0, 32], [16, 0], [32, 0], [64, 0]],
+-        warp_bases=[[1, 0], [2, 0]],
+-        block_bases=[],
+-        shape=[BLOCK_M // 2, BLOCK_K],
+-    )
+-    # Half-N global load layout
+-    gLoadLayoutB: gl.constexpr = gl.DistributedLinearLayout(
+-        reg_bases=[[1, 0], [2, 0], [4, 0], [0, 4], [0, 8]],
+-        lane_bases=[[8, 0], [16, 0], [32, 0], [0, 16], [0, 32], [0, 64]],
+-        warp_bases=[[0, 1], [0, 2]],
+-        block_bases=[],
+-        shape=[BLOCK_K, BLOCK_N // 2],
+-    )
++    # Half-M global load layout. A gradient GEMM reads logical [M,K] A
++    # column-major from the row-major [K,M] activation.
++    if A_COLUMN_MAJOR_MK:
++        gLoadLayoutA: gl.constexpr = gl.DistributedLinearLayout(
++            reg_bases=[[1, 0], [2, 0], [4, 0], [0, 4], [0, 8]],
++            lane_bases=[[8, 0], [16, 0], [32, 0], [64, 0], [0, 16], [0, 32]],
++            warp_bases=[[0, 1], [0, 2]],
++            block_bases=[],
++            shape=[BLOCK_M // 2, BLOCK_K],
++        )
++    else:
++        gLoadLayoutA: gl.constexpr = gl.DistributedLinearLayout(
++            reg_bases=[[0, 1], [0, 2], [0, 4], [4, 0], [8, 0]],
++            lane_bases=[[0, 8], [0, 16], [0, 32], [16, 0], [32, 0], [64, 0]],
++            warp_bases=[[1, 0], [2, 0]],
++            block_bases=[],
++            shape=[BLOCK_M // 2, BLOCK_K],
++        )
++    # Half-N global load layout. The tutorial stores logical [K,N] B
++    # column-major; JAX-Titan's variant stores it row-major.
++    if B_ROW_MAJOR_KN:
++        gLoadLayoutB: gl.constexpr = gl.DistributedLinearLayout(
++            reg_bases=[[0, 1], [0, 2], [0, 4], [4, 0], [8, 0]],
++            lane_bases=[[0, 8], [0, 16], [0, 32], [0, 64], [1, 0], [2, 0]],
++            warp_bases=[[16, 0], [32, 0]],
++            block_bases=[],
++            shape=[BLOCK_K, BLOCK_N // 2],
++        )
++    else:
++        gLoadLayoutB: gl.constexpr = gl.DistributedLinearLayout(
++            reg_bases=[[1, 0], [2, 0], [4, 0], [0, 4], [0, 8]],
++            lane_bases=[[8, 0], [16, 0], [32, 0], [0, 16], [0, 32], [0, 64]],
++            warp_bases=[[0, 1], [0, 2]],
++            block_bases=[],
++            shape=[BLOCK_K, BLOCK_N // 2],
++        )
+
+     # Half-M padded shared layout
+-    sharedLayoutA: gl.constexpr = gl.PaddedSharedLayout(
+-        [[512, 16]],
+-        [
+-            [0, 1],
+-            [0, 2],
+-            [0, 4],
+-            [0, 8],
+-            [0, 16],
+-            [0, 32],
+-            [16, 0],
+-            [32, 0],
+-            [64, 0],
+-            [1, 0],
+-            [2, 0],
+-            [4, 0],
+-            [8, 0],
+-        ],
+-        [],
+-        [BLOCK_M // 2, BLOCK_K],
+-    )
++    if A_COLUMN_MAJOR_MK:
++        sharedLayoutA: gl.constexpr = gl.PaddedSharedLayout(
++            [[512, 16]],
++            [
++                [1, 0],
++                [2, 0],
++                [4, 0],
++                [8, 0],
++                [16, 0],
++                [32, 0],
++                [64, 0],
++                [0, 16],
++                [0, 32],
++                [0, 1],
++                [0, 2],
++                [0, 4],
++                [0, 8],
++            ],
++            [],
++            [BLOCK_M // 2, BLOCK_K],
++        )
++    else:
++        sharedLayoutA: gl.constexpr = gl.PaddedSharedLayout(
++            [[512, 16]],
++            [
++                [0, 1],
++                [0, 2],
++                [0, 4],
++                [0, 8],
++                [0, 16],
++                [0, 32],
++                [16, 0],
++                [32, 0],
++                [64, 0],
++                [1, 0],
++                [2, 0],
++                [4, 0],
++                [8, 0],
++            ],
++            [],
++            [BLOCK_M // 2, BLOCK_K],
++        )
+     # Half-N padded shared layout
+-    sharedLayoutB: gl.constexpr = gl.PaddedSharedLayout(
+-        [[512, 16]],
+-        [
+-            [1, 0],
+-            [2, 0],
+-            [4, 0],
+-            [8, 0],
+-            [16, 0],
+-            [32, 0],
+-            [0, 16],
+-            [0, 32],
+-            [0, 64],
+-            [0, 1],
+-            [0, 2],
+-            [0, 4],
+-            [0, 8],
+-        ],
+-        [],
+-        [BLOCK_K, BLOCK_N // 2],
+-    )
++    if B_ROW_MAJOR_KN:
++        sharedLayoutB: gl.constexpr = gl.PaddedSharedLayout(
++            [[512, 16]],
++            [
++                [0, 1],
++                [0, 2],
++                [0, 4],
++                [0, 8],
++                [0, 16],
++                [0, 32],
++                [0, 64],
++                [1, 0],
++                [2, 0],
++                [4, 0],
++                [8, 0],
++                [16, 0],
++                [32, 0],
++            ],
++            [],
++            [BLOCK_K, BLOCK_N // 2],
++        )
++    else:
++        sharedLayoutB: gl.constexpr = gl.PaddedSharedLayout(
++            [[512, 16]],
++            [
++                [1, 0],
++                [2, 0],
++                [4, 0],
++                [8, 0],
++                [16, 0],
++                [32, 0],
++                [0, 16],
++                [0, 32],
++                [0, 64],
++                [0, 1],
++                [0, 2],
++                [0, 4],
++                [0, 8],
++            ],
++            [],
++            [BLOCK_K, BLOCK_N // 2],
++        )
+
+     nBuffers: gl.constexpr = 2
+     smemA_top = gl.allocate_shared_memory(
+@@ -159,7 +225,10 @@ def v9_beyond_hotloop(
+     b_right_offsets_next = b_right_offsets + BLOCK_K * stride_bk
+
+     mfmaLayout: gl.constexpr = gl.amd.AMDMFMALayout(
+-        version=4, instr_shape=[16, 16, 32], transposed=True, warps_per_cta=[2, 2]
++        version=4,
++        instr_shape=[16, 16, 32],
++        transposed=not A_COLUMN_MAJOR_MK,
++        warps_per_cta=[2, 2],
+     )
+
+     dotOpLayoutA: gl.constexpr = gl.DotOperandLayout(operand_index=0, parent=mfmaLayout, k_width=8)

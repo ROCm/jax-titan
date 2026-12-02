@@ -39,7 +39,10 @@ patched `shardy` tree.
 The operator providers JAX-AITER and JAX-Triton, and the Gluon GEMMs of
 gfx950-gluon-tutorials, are git submodules in `third_party/`, pinned to tested
 commits. JAX-AITER has AITER as its own submodule, which the `triton` provider
-takes AITER's Triton kernels from:
+takes AITER's Triton kernels from. `scripts/setup_sources.sh` initializes the
+customized JAX-Triton and Gluon revisions; if those local commits have not been
+published, it reconstructs them from their public bases with
+`jax-triton-extern-libs.patch` and `gluon-native-layout-wgrad.patch`:
 
 ```bash
 git submodule update --init third_party/jax-triton third_party/gfx950-gluon-tutorials
