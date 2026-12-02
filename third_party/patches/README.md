@@ -11,6 +11,7 @@ land upstream.
 | `triton-mfma-schedule-transposed-lds.patch` | triton-lang/triton | Charge gfx950 transposed LDS reads one MFMA issue slot so the opt-in scheduler hides both lane-group phases | |
 | `jax-triton-extern-libs.patch` | jax-ml/jax-triton | Make external LLVM bitcode libraries content-addressed, hashable compiler options | |
 | `gluon-native-layout-wgrad.patch` | ROCm/gfx950-gluon-tutorials | Add row-major B and column-major A variants for JAX-Titan’s stored operands and weight gradients | |
+| `mori-gluon-cco.patch` | ROCm/mori | Generate Gluon builtins for every CCO device symbol and add LSA/SDMA method facades | |
 | `maxdiffusion-optional-torch.patch` | AI-Hypercomputer/maxdiffusion | Import the PyTorch weight converter only when loading PyTorch weights, so Flax models import without PyTorch | |
 | `maxdiffusion-flux1-guidance-embedding.patch` | AI-Hypercomputer/maxdiffusion | FLUX.1 with guidance (FLUX.1-dev): project timestep and guidance to sinusoids once, as before the FLUX.2 Klein change `64450df4`, instead of twice | |
 | `mori-local-rdma-headers.patch` | ROCm/mori | Accept a pinned local rdma-core include tree when the container has no system libibverbs development package | |

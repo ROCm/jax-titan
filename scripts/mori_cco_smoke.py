@@ -162,7 +162,9 @@ def main() -> int:
       )
       placed = jax.device_put(source, sharding)
       received = np.asarray(
-          jax.jit(lambda packet, x: mori.sdma_ring(packet, x, epoch))(
+          jax.jit(
+              lambda packet, x: mori.gluon_sdma_ring(packet, x, epoch)
+          )(
               runtime.packet, placed
           )
       )
@@ -174,6 +176,10 @@ def main() -> int:
           dtype=np.uint32,
       )
       np.testing.assert_array_equal(received, expected)
+      counts = np.asarray(jax.jit(mori.gluon_signal_count)(runtime.packet))
+      np.testing.assert_array_equal(
+          counts, np.full((args.devices,), epoch, dtype=np.uint32)
+      )
       print(
           f"epoch {epoch}: all {args.devices} ranks passed",
           flush=True,

@@ -29,7 +29,7 @@ Create worktrees in `${JAX_TITAN_ROOT}/src` and apply the patches from
 | `xla` | openxla/xla main at or after `dfca2c9`, which has the ROCm IFRT IR fix ([#52290](https://github.com/openxla/xla/pull/52290); `d23c30982a` was tested) | none |
 | `shardy` | the commit pinned in that XLA's `third_party/shardy/workspace.bzl` (`b6b99997`) | `shardy-mpmd-oss-mlir-import.patch`, `shardy-mpmd-parse-partitioning-options.patch` |
 | `triton` | `gfx950-tutorial-v3.0` (`3b0c7f081`) | `triton-mfma-schedule-transposed-lds.patch` |
-| `mori` | the XLA MORI pin (`994a8c882`) | `mori-local-rdma-headers.patch` |
+| `mori` | the XLA MORI pin (`994a8c882`) | `mori-local-rdma-headers.patch`, `mori-gluon-cco.patch` |
 | `rdma-core` | v48.0, headers for the MORI build | none |
 
 jax's `MODULE.bazel` can pin an older XLA than the fix; the build script

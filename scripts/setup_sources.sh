@@ -86,7 +86,9 @@ tree jax "$JAX_REPO" https://github.com/jax-ml/jax "$JAX_REV"
 if $CREATED; then patch_tree "$SRC/jax" jaxlib-ifrt-ir-on-pjrt.patch; fi
 tree xla "$XLA_REPO" https://github.com/openxla/xla "$XLA_REV"
 tree mori "$MORI_REPO" https://github.com/ROCm/mori "$MORI_REV"
-if $CREATED; then patch_tree "$SRC/mori" mori-local-rdma-headers.patch; fi
+if $CREATED; then
+  patch_tree "$SRC/mori" mori-local-rdma-headers.patch mori-gluon-cco.patch
+fi
 tree rdma-core "$RDMA_CORE_REPO" https://github.com/linux-rdma/rdma-core "$RDMA_CORE_REV"
 
 # Shardy: the commit XLA pins, with the Shardy patches.

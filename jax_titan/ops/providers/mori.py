@@ -184,6 +184,36 @@ def sdma_ring(packet, source, epoch: int):
   return _mori_gluon.sdma_ring(packet, source, epoch)
 
 
+def gluon_sdma_ring(
+    packet,
+    source,
+    epoch: int,
+    *,
+    coop=None,
+    signal_per_copy: bool = False,
+    num_warps: int = 1,
+):
+  """The same ring with the CCO calls emitted directly by Gluon."""
+  from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
+
+  kwargs = {
+      "signal_per_copy": signal_per_copy,
+      "num_warps": num_warps,
+  }
+  if coop is not None:
+    kwargs["coop"] = coop
+  return _mori_gluon.gluon_sdma_ring(
+      packet, source, epoch, **kwargs
+  )
+
+
+def gluon_signal_count(packet):
+  """Returns the signal count produced by the previous rank."""
+  from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
+
+  return _mori_gluon.gluon_signal_count(packet)
+
+
 @jax.custom_vjp
 def _swiglu(x, w_gate, w_up, w_down, packet):
   del packet

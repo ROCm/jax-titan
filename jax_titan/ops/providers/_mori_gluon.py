@@ -9,6 +9,7 @@ from jax.experimental.custom_partitioning import custom_partitioning
 import triton
 import triton.language as tl
 from mori.ir.triton import cco
+from mori.ir.gluon import cco as gluon_cco
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 from triton.experimental.gluon.language import _core as gl_core
@@ -72,17 +73,15 @@ def _resource_query_kernel(packet, output, PACKET_WORDS: gl.constexpr):
   lo = gl.load(packet + base).to(gl.uint64)
   hi = gl.load(packet + base + 1).to(gl.uint64)
   dev_comm = lo | (hi << 32)
-  gl.store(output + row * 4, _cco_rank(dev_comm))
-  gl.store(output + row * 4 + 1, _cco_world_size(dev_comm))
-  gl.store(output + row * 4 + 2, _cco_lsa_rank(dev_comm))
-  gl.store(output + row * 4 + 3, _cco_lsa_size(dev_comm))
+  gl.store(output + row * 4, gluon_cco.DevComm.rank(dev_comm))
+  gl.store(output + row * 4 + 1, gluon_cco.DevComm.world_size(dev_comm))
+  gl.store(output + row * 4 + 2, gluon_cco.DevComm.lsa_rank(dev_comm))
+  gl.store(output + row * 4 + 3, gluon_cco.DevComm.lsa_size(dev_comm))
 
 
 @functools.cache
 def _extern_libs():
-  from mori.ir.triton import cco  # pylint: disable=g-import-not-at-top
-
-  return cco.get_extern_libs()
+  return gluon_cco.get_extern_libs()
 
 
 def _resource_query_local(packet, params):
@@ -208,6 +207,176 @@ def sdma_ring(packet, source, epoch: int):
   if source.ndim != 2 or source.shape[0] != packet.shape[0]:
     raise ValueError(f"source must be [devices, elements], got {source.shape}")
   return _sdma_ring(packet, source, (int(epoch), source.shape[1]))
+
+
+@gluon.jit
+def _gluon_packet_u64(packet, word: gl.constexpr):
+  lo = gl.load(packet + word).to(gl.uint64)
+  hi = gl.load(packet + word + 1).to(gl.uint64)
+  return lo | (hi << 32)
+
+
+@gluon.jit
+def _gluon_wait_sdma_acquire(dev_comm, source, expected):
+  slot = gluon_cco.Sdma.signal_slot(dev_comm, source, 0)
+  pointer = slot.to(gl.pointer_type(gl.uint64), bitcast=True)
+  while gl.atomic_add(pointer, 0, sem="acquire", scope="sys") < expected:
+    pass
+
+
+@gluon.jit
+def _gluon_sdma_ring_kernel(
+    packet,
+    source_ptr,
+    output_ptr,
+    COUNT: gl.constexpr,
+    BLOCK: gl.constexpr,
+    EPOCH: gl.constexpr,
+    RECV_OFFSET: gl.constexpr,
+    COOP: gl.constexpr,
+    SIGNAL_PER_COPY: gl.constexpr,
+    NUM_WARPS: gl.constexpr,
+):
+  dev_comm = _gluon_packet_u64(packet, 0)
+  window = _gluon_packet_u64(packet, 2)
+  rank = gluon_cco.DevComm.rank(dev_comm)
+  world = gluon_cco.DevComm.world_size(dev_comm)
+  peer = (rank + 1) % world
+  source = (rank + world - 1) % world
+  nbytes = (source_ptr.to(gl.uint64, bitcast=True) -
+            source_ptr.to(gl.uint64, bitcast=True)) + COUNT * 4
+  dst = gluon_cco.Window.lsa_ptr(
+      window, peer, RECV_OFFSET + rank * nbytes
+  )
+  gluon_cco.Sdma.put_ptr(
+      dev_comm,
+      peer,
+      dst,
+      source_ptr.to(gl.uint64, bitcast=True),
+      nbytes,
+      0,
+      coop=COOP,
+      remote_signal=True,
+      signal_per_copy=SIGNAL_PER_COPY,
+  )
+  gluon_cco.Sdma.quiet_queue(dev_comm, peer, 0)
+  _gluon_wait_sdma_acquire(dev_comm, source, EPOCH)
+  recv = gluon_cco.Window.lsa_ptr(
+      window, rank, RECV_OFFSET + source * nbytes
+  ).to(gl.pointer_type(gl.uint32), bitcast=True)
+  layout: gl.constexpr = gl.BlockedLayout(
+      [1], [64], [NUM_WARPS], [0]
+  )
+  offsets = gl.arange(0, BLOCK, layout)
+  mask = offsets < COUNT
+  gl.store(
+      output_ptr + offsets,
+      gl.load(recv + offsets, mask=mask, other=0),
+      mask=mask,
+  )
+
+
+def _gluon_sdma_ring_local(packet, source, params):
+  epoch, count, coop, signal_per_copy, num_warps = params
+  if source.dtype != jnp.uint32 or source.shape[1] != count:
+    raise ValueError(
+        f"Gluon SDMA smoke needs uint32[:, {count}], got "
+        f"{source.dtype}{source.shape}"
+    )
+  return jt.triton_call(
+      packet,
+      source,
+      kernel=_gluon_sdma_ring_kernel,
+      COUNT=count,
+      BLOCK=triton.next_power_of_2(count),
+      EPOCH=epoch,
+      RECV_OFFSET=_SMOKE_RECV_OFFSET,
+      COOP=coop,
+      SIGNAL_PER_COPY=signal_per_copy,
+      NUM_WARPS=num_warps,
+      extern_libs=_extern_libs(),
+      has_side_effect=True,
+      num_warps=num_warps,
+      grid=(1,),
+      out_type=jax.ShapeDtypeStruct(source.shape, source.dtype),
+  )
+
+
+_gluon_sdma_ring = partitioned(
+    _gluon_sdma_ring_local,
+    (("device", "word"), ("device", "element")),
+    (("device", "element"),),
+    replicated=("word", "element"),
+)
+
+
+def gluon_sdma_ring(
+    packet,
+    source,
+    epoch: int,
+    *,
+    coop: int = gluon_cco.CoopScope.BLOCK,
+    signal_per_copy: bool = False,
+    num_warps: int = 1,
+):
+  """Runs the CCO SDMA ring entirely from one Gluon kernel per rank."""
+  if source.ndim != 2 or source.shape[0] != packet.shape[0]:
+    raise ValueError(f"source must be [devices, elements], got {source.shape}")
+  return _gluon_sdma_ring(
+      packet,
+      source,
+      (
+          int(epoch),
+          source.shape[1],
+          int(coop),
+          bool(signal_per_copy),
+          int(num_warps),
+      ),
+  )
+
+
+@gluon.jit
+def _gluon_signal_count_kernel(
+    packet, output, PACKET_WORDS: gl.constexpr
+):
+  row = gl.program_id(0)
+  packet += row * PACKET_WORDS
+  dev_comm = _gluon_packet_u64(packet, 0)
+  rank = gluon_cco.DevComm.rank(dev_comm)
+  world = gluon_cco.DevComm.world_size(dev_comm)
+  source = (rank + world - 1) % world
+  slot = gluon_cco.Sdma.signal_slot(dev_comm, source, 0)
+  pointer = slot.to(gl.pointer_type(gl.uint64), bitcast=True)
+  count = gl.atomic_add(pointer, 0, sem="acquire", scope="sys")
+  gl.store(output + row, count.to(gl.uint32))
+
+
+def _gluon_signal_count_local(packet, params):
+  del params
+  rows = packet.shape[0]
+  return jt.triton_call(
+      packet,
+      kernel=_gluon_signal_count_kernel,
+      PACKET_WORDS=_PACKET_WORDS,
+      extern_libs=_extern_libs(),
+      has_side_effect=True,
+      num_warps=1,
+      grid=(rows,),
+      out_type=jax.ShapeDtypeStruct((rows,), jnp.uint32),
+  )
+
+
+_gluon_signal_count = partitioned(
+    _gluon_signal_count_local,
+    (("device", "word"),),
+    (("device",),),
+    replicated=("word",),
+)
+
+
+def gluon_signal_count(packet):
+  """Returns the previous rank's SDMA queue-0 signal count."""
+  return _gluon_signal_count(packet, ())
 
 
 @gluon.jit
