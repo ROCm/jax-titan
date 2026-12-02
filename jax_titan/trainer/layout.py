@@ -1,9 +1,10 @@
 """What a trainer builder returns: how training state is placed and stepped,
-and what one step processes. `spmd_layout` and `mpmd_layout` make the first
-from a model (`jax_titan.models.contract`), without a pipeline and with one."""
+and what one step processes. `make_layout` makes the first from a model
+(`jax_titan.models.contract`) and a `Parallelism` (`jax_titan.parallel`):
+`spmd_layout` without a pipeline, and `mpmd_layout` with one."""
 
 import dataclasses
-import json
+import functools
 from typing import Any, Callable
 
 from jax_titan.models import contract
@@ -34,7 +35,8 @@ class Layout:
   `export` gives the trained parameters alone, which `--init_from` does not
   read. A run that resumes calls `frozen()` without `init()`.
 
-  `config` is the model's configuration, which a run records.
+  `config` is the model's configuration, which a run records, and
+  `parallelism` the `Parallelism` the layout was made for.
   """
 
   init: Callable[[], tuple]
@@ -49,6 +51,7 @@ class Layout:
   export: Callable | None = None
   frozen: Callable[[], Any] | None = None
   config: Any = None
+  parallelism: Any = None
 
 
 def placement(meshes: dict, stage_meshes) -> dict:
@@ -87,25 +90,6 @@ def abstract(shapes, shardings):
   return jax.tree.map(
       lambda x, s: jax.ShapeDtypeStruct(x.shape, x.dtype, sharding=s), shapes, shardings
   )
-
-
-def stage_topology(args, devices, make_mesh) -> dict:
-  """One mesh per group of stages from `make_mesh(devices)`."""
-  from jax_titan import mpmd as jt_mpmd  # pylint: disable=g-import-not-at-top
-
-  num_meshes = args.num_stages // args.stages_per_mesh
-  if len(devices) % num_meshes:
-    raise ValueError(f"{len(devices)} devices do not split into {num_meshes} meshes")
-  per_mesh = len(devices) // num_meshes
-  if args.microbatch_size % per_mesh:
-    raise ValueError(
-        f"--microbatch_size={args.microbatch_size} does not split across "
-        f"{per_mesh} data-parallel ranks per stage"
-    )
-  return {
-      jt_mpmd.mesh_name(i): make_mesh(devices[i * per_mesh:(i + 1) * per_mesh])
-      for i in range(num_meshes)
-  }
 
 
 def _is_pair(v) -> bool:
@@ -152,23 +136,41 @@ def _on_pair(fn):
   return lambda pair, *args: fn(_merged(*pair), *args)
 
 
-def _init_state(args, model: contract.Model, optimizer, meshes, fsdp=False):
-  """Init and abstract state for stage state on its mesh: replicated, or with
-  `fsdp` sharded along the model's logical axes.
+def _copy_axes(model: contract.Model, params):
+  """Where each device's copy of a parameter is stacked: after a leading
+  `layers` axis, which the model scans over, and in front otherwise."""
+  import jax  # pylint: disable=g-import-not-at-top
 
-  Also returns the shardings of the stages' frozen parameters and `frozen()`,
-  which places them, or None for a model that trains all of its parameters.
+  def axis(path, leaf):
+    axes = model.logical_axes(path, leaf)
+    return int(bool(axes) and axes[0] == "layers")
+
+  return jax.tree_util.tree_map_with_path(axis, params)
+
+
+def _init_state(args, model: contract.Model, optimizer, meshes, fsdp: bool):
+  """Init and abstract state for stage state on its mesh, placed by the model's
+  logical axes (`jax_titan.parallel.tree_specs`): sharded along the data axis
+  with `fsdp`, and along the tensor axis where the mesh has one.
+
+  Also returns the PartitionSpecs of the stages' parameters, the shardings of
+  the stages' frozen parameters and `frozen()`, which places them, or None for
+  a model that trains all of its parameters.
+
+  A JAX-Titan model is initialized stage by stage on the stage's mesh: its
+  `init` is compiled with the stage's shardings as the outputs. An adapter
+  model's parameters are placed as its `init` returns them.
   """
   import jax  # pylint: disable=g-import-not-at-top
   from jax_titan import parallel  # pylint: disable=g-import-not-at-top
   from jax_titan.models import weights  # pylint: disable=g-import-not-at-top
+  from jax_titan.models.config import AdapterConfig  # pylint: disable=g-import-not-at-top
 
-  def shardings(tree, mesh):
-    if fsdp:
-      specs = parallel.tree_specs(tree, model.logical_axes, mesh.shape, fsdp=True)
-    else:
-      specs = jax.tree.map(lambda _: jax.sharding.PartitionSpec(), tree)
-    return jax.tree.map(lambda s: jax.sharding.NamedSharding(mesh, s), specs)
+  def specs(tree, mesh):
+    return parallel.tree_specs(tree, model.logical_axes, mesh.shape, fsdp=fsdp)
+
+  def shardings(tree_specs, mesh):
+    return jax.tree.map(lambda s: jax.sharding.NamedSharding(mesh, s), tree_specs)
 
   is_frozen = getattr(model, "is_frozen", lambda path: False)
   parts = [_split(p, is_frozen) for p in model.abstract(args.seed)]
@@ -176,10 +178,19 @@ def _init_state(args, model: contract.Model, optimizer, meshes, fsdp=False):
   frozen_shapes = tuple(
       jax.tree.map(lambda x: jax.ShapeDtypeStruct(x.shape, model.dtype), f) for _, f in parts)
   opt_shapes = tuple(jax.eval_shape(optimizer.init, p) for p in param_shapes)
-  param_sh = tuple(shardings(p, m) for p, m in zip(param_shapes, meshes))
-  frozen_sh = tuple(shardings(f, m) for f, m in zip(frozen_shapes, meshes))
-  opt_sh = tuple(shardings(s, m) for s, m in zip(opt_shapes, meshes))
+  param_specs = tuple(specs(p, m) for p, m in zip(param_shapes, meshes))
+  param_sh = tuple(shardings(s, m) for s, m in zip(param_specs, meshes))
+  frozen_sh = tuple(shardings(specs(f, m), m) for f, m in zip(frozen_shapes, meshes))
+  opt_sh = tuple(shardings(specs(s, m), m) for s, m in zip(opt_shapes, meshes))
   placed = []  # The frozen parameters, once they are on their devices.
+
+  def cast(tree):
+    return jax.tree.map(lambda x: x.astype(model.dtype), tree)
+
+  def init_stage(i, trained):
+    """Stage `i` of the model's `init`, as its trained and its frozen parameters."""
+    params, frozen = _split(model.init(args.seed)[i], is_frozen)
+    return (params, cast(frozen)) if trained else cast(frozen)
 
   def place(trained=True):
     """The trained and the frozen parameters on their shardings; without
@@ -191,14 +202,20 @@ def _init_state(args, model: contract.Model, optimizer, meshes, fsdp=False):
             _merged(abstract(p, ps), f) for p, ps, f in zip(param_shapes, param_sh, targets))
       stages = [_split(s, is_frozen) for s in model.place(args.init_from, targets)]
       return tuple(p for p, _ in stages), tuple(f for _, f in stages)
+    if not args.init_from and not isinstance(model.config, AdapterConfig):
+      if not trained:
+        return (), tuple(
+            jax.jit(functools.partial(init_stage, i, False), out_shardings=frozen_sh[i])()
+            for i in range(len(meshes)))
+      stages = [
+          jax.jit(functools.partial(init_stage, i, True),
+                  out_shardings=(param_sh[i], frozen_sh[i]))()
+          for i in range(len(meshes))]
+      return tuple(p for p, _ in stages), tuple(f for _, f in stages)
     stages = model.load(args.init_from) if args.init_from else model.init(args.seed)
     stages = [_split(s, is_frozen) for s in stages]
     params = jax.device_put(tuple(p for p, _ in stages), param_sh)
     frozen = jax.device_put(tuple(f for _, f in stages), frozen_sh)
-
-    def cast(tree):
-      return jax.tree.map(lambda x: x.astype(model.dtype), tree)
-
     return params, tuple(jax.jit(cast, out_shardings=s)(f) if f else f
                          for f, s in zip(frozen, frozen_sh))
 
@@ -220,16 +237,35 @@ def _init_state(args, model: contract.Model, optimizer, meshes, fsdp=False):
       tuple(abstract(s, sh) for s, sh in zip(param_shapes, param_sh)),
       tuple(abstract(s, sh) for s, sh in zip(opt_shapes, opt_sh)),
   )
-  return init, abstract_state, param_sh, opt_sh, frozen_sh, frozen if any(frozen_sh) else None
+  return (init, abstract_state, param_specs, param_sh, opt_sh, frozen_sh,
+          frozen if any(frozen_sh) else None)
 
 
-def mpmd_layout(args, topology, model: contract.Model, optimizer, inputs, targets,
-                split_batch) -> Layout:
-  """A pipeline step over `model.stage_fns()` with replicated stage state.
+def make_layout(args, parallelism, model: contract.Model, optimizer, inputs, targets,
+                split_batch, mesh=None) -> Layout:
+  """The layout of `model` under `parallelism`: one `jax.jit` program without
+  a pipeline, and one Shardy MPMD program with one.
 
   `inputs` and `targets` map each step input to `(ShapeDtypeStruct,
-  PartitionSpec)` on the first and last stage mesh; `split_batch` turns a
-  host batch into the step's inputs and targets.
+  PartitionSpec)`, leading with the microbatch axis; `split_batch` turns a
+  host batch into the step's inputs and targets. `mesh` is the device mesh of
+  an adapter model that brings its own, for a run without a pipeline.
+  """
+  if parallelism.pipeline_parallel == 1:
+    return spmd_layout(args, parallelism, model, optimizer, inputs, targets, split_batch, mesh)
+  if mesh is not None:
+    raise NotImplementedError("a pipeline runs on the device meshes of the Parallelism")
+  return mpmd_layout(args, parallelism, model, optimizer, inputs, targets, split_batch)
+
+
+def mpmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, targets,
+                split_batch) -> Layout:
+  """A pipeline step over `model.stage_fns()`: stage `i` on device mesh
+  `i % pipeline_parallel`, its state placed by the model's logical axes.
+
+  Gradients are reduced across a stage's data axis in every microbatch, or,
+  with `reduce_grads` of `step`, once per step from a copy of the stage's
+  parameters for each device of that axis.
   """
   import jax  # pylint: disable=g-import-not-at-top
   from jax_titan import mpmd as jt_mpmd  # pylint: disable=g-import-not-at-top
@@ -239,19 +275,30 @@ def mpmd_layout(args, topology, model: contract.Model, optimizer, inputs, target
   P = jax.sharding.PartitionSpec  # pylint: disable=invalid-name
   NamedSharding = jax.sharding.NamedSharding  # pylint: disable=invalid-name
 
-  num_stages, num_meshes = args.num_stages, len(topology)
-  options = json.loads(args.mpmd_options) if args.mpmd_options else None
-  config = jt_mpmd.make_config(topology, args.schedule or None, options, num_stages=num_stages)
-  meshes = [topology[jt_mpmd.mesh_name(i % num_meshes)] for i in range(num_stages)]
-  init, abstract_state, param_sh, opt_sh, frozen_sh, frozen = _init_state(
-      args, model, optimizer, meshes)
+  num_stages, num_meshes = parallelism.num_stages, parallelism.pipeline_parallel
+  topology = {jt_mpmd.mesh_name(i): m for i, m in enumerate(parallelism.meshes)}
+  options = dict(parallelism.mpmd_options) or None
+  config = jt_mpmd.make_config(
+      topology, parallelism.schedule or None, options, num_stages=num_stages)
+  meshes = [parallelism.meshes[i % num_meshes] for i in range(num_stages)]
+  init, abstract_state, param_specs, param_sh, opt_sh, frozen_sh, frozen = _init_state(
+      args, model, optimizer, meshes, fsdp=parallelism.fsdp_parallel > 1)
   extra = (frozen_sh,) if frozen else ()
 
   in_sh, tgt_sh = _shardings(inputs, meshes[0]), _shardings(targets, meshes[-1])
   stage_fns = [ops.for_stage(fn, i) for i, fn in enumerate(model.stage_fns())]
   if frozen:
     stage_fns = [_on_pair(fn) for fn in stage_fns]
-  train_step = jt_mpmd.make_train_step(stage_fns, optimizer, max_grad_norm=args.max_grad_norm)
+  copy_axes = None
+  if parallelism.reduce_grads == "step":
+    if frozen:
+      raise NotImplementedError(
+          "a pipeline with frozen parameters reduces its gradients in every microbatch: "
+          "--reduce_grads=microbatch")
+    copy_axes = [_copy_axes(model, p) for p in abstract_state[0]]
+  train_step = jt_mpmd.make_train_step(
+      stage_fns, optimizer, max_grad_norm=args.max_grad_norm, copy_axes=copy_axes,
+      param_specs=param_specs, mesh=meshes[0], per_device=parallelism.per_device)
   scalar = NamedSharding(meshes[-1], P())
   jitted = mpmd.jit(
       train_step,
@@ -281,13 +328,14 @@ def mpmd_layout(args, topology, model: contract.Model, optimizer, inputs, target
                 placement=placement(
                     topology, [jt_mpmd.mesh_name(i % num_meshes) for i in range(num_stages)]),
                 eval_step=eval_step, export=getattr(model, "merge", None), frozen=frozen,
-                config=model.config)
+                config=model.config, parallelism=parallelism)
 
 
-def spmd_layout(args, mesh, model: contract.Model, optimizer, inputs, targets,
-                split_batch) -> Layout:
-  """No pipeline: every stage in one `jax.jit` program on `mesh`, data-parallel
-  or, with `--parallel=fsdp`, with the state sharded too.
+def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, targets,
+                split_batch, mesh=None) -> Layout:
+  """No pipeline: every stage in one `jax.jit` program on the one device mesh
+  of `parallelism`, or on `mesh`, with the state placed by the model's logical
+  axes.
 
   The step runs the stages over all microbatches at once, which gives the
   pipeline's loss and gradients when microbatches hold equal token counts or
@@ -302,6 +350,9 @@ def spmd_layout(args, mesh, model: contract.Model, optimizer, inputs, targets,
   from jax_titan import ops  # pylint: disable=g-import-not-at-top
 
   P = jax.sharding.PartitionSpec  # pylint: disable=invalid-name
+
+  mesh = parallelism.meshes[0] if mesh is None else mesh
+  num_stages = parallelism.num_stages
 
   def batched(spec):
     return len(spec) > 1 and spec[1] is not None
@@ -321,8 +372,8 @@ def spmd_layout(args, mesh, model: contract.Model, optimizer, inputs, targets,
   flat_inputs = jax.tree.map(flat_spec, inputs, is_leaf=_is_pair)
   flat_targets = jax.tree.map(flat_spec, targets, is_leaf=_is_pair)
   in_sh, tgt_sh = _shardings(flat_inputs, mesh), _shardings(flat_targets, mesh)
-  init, abstract_state, param_sh, opt_sh, frozen_sh, frozen = _init_state(
-      args, model, optimizer, [mesh] * args.num_stages, fsdp=args.parallel == "fsdp")
+  init, abstract_state, _, param_sh, opt_sh, frozen_sh, frozen = _init_state(
+      args, model, optimizer, [mesh] * num_stages, fsdp=parallelism.fsdp_parallel > 1)
   extra = (frozen_sh,) if frozen else ()
 
   stage_fns = [ops.for_stage(fn, i) for i, fn in enumerate(model.stage_fns())]
@@ -362,6 +413,6 @@ def spmd_layout(args, mesh, model: contract.Model, optimizer, inputs, targets,
   eval_step = jax.jit(
       loss_fn, in_shardings=(param_sh, *extra, in_sh, tgt_sh), out_shardings=scalar)
   return Layout(init, abstract_state, jitted, _shapes(flat_inputs), _shapes(flat_targets),
-                put_batch, "spmd", placement=placement({"mesh": mesh}, ["mesh"] * args.num_stages),
+                put_batch, "spmd", placement=placement({"mesh": mesh}, ["mesh"] * num_stages),
                 eval_step=eval_step, export=getattr(model, "merge", None), frozen=frozen,
-                config=model.config)
+                config=model.config, parallelism=parallelism)

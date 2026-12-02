@@ -94,23 +94,33 @@ def init_stage_params(
   `layers` gives the decoder layers of each stage; the default splits them
   evenly. The last stage also holds the output head, so giving it fewer
   layers balances the stages.
+
+  A layer draws its weights from `key` and its index in the whole model, so a
+  stage draws only its own layers and `key` gives the same weights for every
+  cut.
   """
-  n = stage_layer_counts(cfg, num_stages, layers)[stage]
+  counts = stage_layer_counts(cfg, num_stages, layers)
+  first, n = sum(counts[:stage]), counts[stage]
   e, f, d = cfg.emb_dim, cfg.mlp_dim, cfg.head_dim
   hq, hkv = cfg.num_query_heads, cfg.num_kv_heads
   ks = jax.random.split(key, 9)
   out_std = 0.02 / (2 * cfg.num_layers) ** 0.5
+
+  def stacked(k, shape, std):
+    layer_keys = jax.vmap(lambda layer: jax.random.fold_in(k, layer))(first + jnp.arange(n))
+    return jax.vmap(lambda layer_key: _normal(layer_key, shape, std))(layer_keys)
+
   params = {
       "layers": {
           "attn_norm": jnp.ones((n, e), jnp.float32),
-          "wq": _normal(ks[0], (n, e, hq * d), 0.02),
-          "wk": _normal(ks[1], (n, e, hkv * d), 0.02),
-          "wv": _normal(ks[2], (n, e, hkv * d), 0.02),
-          "wo": _normal(ks[3], (n, hq * d, e), out_std),
+          "wq": stacked(ks[0], (e, hq * d), 0.02),
+          "wk": stacked(ks[1], (e, hkv * d), 0.02),
+          "wv": stacked(ks[2], (e, hkv * d), 0.02),
+          "wo": stacked(ks[3], (hq * d, e), out_std),
           "mlp_norm": jnp.ones((n, e), jnp.float32),
-          "w_gate": _normal(ks[4], (n, e, f), 0.02),
-          "w_up": _normal(ks[5], (n, e, f), 0.02),
-          "w_down": _normal(ks[6], (n, f, e), out_std),
+          "w_gate": stacked(ks[4], (e, f), 0.02),
+          "w_up": stacked(ks[5], (e, f), 0.02),
+          "w_down": stacked(ks[6], (f, e), out_std),
       }
   }
   if stage == 0:
@@ -263,32 +273,55 @@ def stage_forward(
 
 
 class Model:
-  """Llama as one stage, for the trainer's `--parallel=dp` and `fsdp` layouts.
+  """Llama, cut into `num_stages` stages of `layers` decoder layers each, even
+  by default. Stage 0 embeds the tokens, and the last stage holds the output
+  head and returns the loss.
 
   Parameters are fp32; the model computes in `dtype`. `constrain`, when given,
-  is applied to the hidden states after the embedding and after the layers.
+  is applied to the hidden states at the boundaries of a stage.
   """
 
   logical_axes = staticmethod(logical_axes)
   decays = staticmethod(decays)
 
-  def __init__(self, config: LlamaConfig, *, dtype=jnp.bfloat16, remat: bool = True,
+  def __init__(self, config: LlamaConfig, *, num_stages: int = 1,
+               layers: Sequence[int] | None = None, dtype=jnp.bfloat16, remat: bool = True,
                constrain: Callable | None = None):
     self.config = config
+    self.num_stages = num_stages
+    self.layers = stage_layer_counts(config, num_stages, layers)
     self.dtype = dtype
     self._remat = remat
     self._constrain = constrain
 
-  def init(self, seed: int = 0) -> tuple[dict]:
-    """The parameters of the one stage, randomly initialized."""
-    return (jax.jit(lambda key: init_stage_params(self.config, key, 0, 1))(jax.random.key(seed)),)
+  def init(self, seed: int = 0) -> tuple[dict, ...]:
+    """The parameters of each stage, randomly initialized: the same weights
+    for every cut of the model."""
+    key = jax.random.key(seed)
+    return tuple(
+        init_stage_params(self.config, key, i, self.num_stages, self.layers)
+        for i in range(self.num_stages))
 
-  def abstract(self, seed: int = 0) -> tuple[dict]:
+  def abstract(self, seed: int = 0) -> tuple[dict, ...]:
     """ShapeDtypeStructs of `init(seed)`, without initializing."""
-    return (jax.eval_shape(lambda: init_stage_params(self.config, jax.random.key(seed), 0, 1)),)
+    return jax.eval_shape(lambda: self.init(seed))
 
   def stage_fns(self) -> list[Callable[..., jax.Array]]:
-    """The one stage function, `fn(params, tokens, targets)`, which returns the loss."""
-    return [functools.partial(
-        stage_forward, cfg=self.config, stage=0, num_stages=1, remat=self._remat,
-        constrain=self._constrain, compute_dtype=self.dtype)]
+    """One function per stage, `fn(params, x)`; the last one is
+    `fn(params, x, targets)` and returns the loss."""
+    last = self.num_stages - 1
+    fns = []
+    for i in range(self.num_stages):
+      fn = functools.partial(
+          stage_forward, cfg=self.config, stage=i, num_stages=self.num_stages,
+          remat=self._remat, constrain=self._constrain, compute_dtype=self.dtype)
+      fns.append(fn if i == last else functools.partial(_without_targets, fn))
+    return fns
+
+  def merge(self, stage_params: Sequence[dict]) -> dict:
+    """The parameters of the one-stage model, from those of the stages."""
+    return merge_stage_params(stage_params)
+
+
+def _without_targets(fn, params, x):
+  return fn(params, x, None)

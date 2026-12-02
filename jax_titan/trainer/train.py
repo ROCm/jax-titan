@@ -36,9 +36,9 @@ def parse_args(argv=None):
       f"as <source>:<name>, with a source of {', '.join(models.SOURCES)}: "
       "maxtext:<MaxText model name>, maxdiffusion:flux-dev, maxdiffusion:flux-schnell or "
       "maxdiffusion:wan2.1-t2v-1.3b, transformers:<directory or model type>, "
-      "diffusers:<denoiser class or directory>. Llama, FLUX.1 and a model of another "
-      "repository take --parallel=dp or fsdp; maxdiffusion:ideogram4 is the pipeline of "
-      "MaxDiffusion's Ideogram branch.",
+      "diffusers:<denoiser class or directory>. FLUX.1 and a model of another repository "
+      "run on one device mesh, with data parallelism or FSDP; maxdiffusion:ideogram4 is the "
+      "model of MaxDiffusion's Ideogram branch, which also runs as a pipeline.",
   )
   parser.add_argument(
       "--model_overrides", default="",
@@ -80,18 +80,40 @@ def parse_args(argv=None):
       "native JAX everywhere.",
   )
   parser.add_argument(
-      "--parallel", default="mpmd", choices=["mpmd", "dp", "fsdp"],
-      help="mpmd: Shardy MPMD pipeline, data parallel inside each stage. "
-      "dp, fsdp: no pipeline; one jax.jit program over all devices with "
-      "replicated or sharded parameters and optimizer state. Llama, FLUX.1 and a model "
-      "of another repository take dp or fsdp only.",
+      "--pipeline_parallel", type=int, default=1,
+      help="Degree of pipeline parallelism: the device meshes that run the model's stages as "
+      "one Shardy MPMD program. 1 is no pipeline: one jax.jit program on one device mesh. The "
+      "degrees multiply to the devices of the run.",
+  )
+  parser.add_argument(
+      "--data_parallel", type=int, default=1,
+      help="Degree of data parallelism: the devices of a device mesh that each hold a copy of "
+      "the parameters and the optimizer state, and a slice of the batch.",
+  )
+  parser.add_argument(
+      "--fsdp_parallel", type=int, default=None,
+      help="Degree of FSDP: the devices of a device mesh that hold the parameters and the "
+      "optimizer state sharded across them, and a slice of the batch each. Default: what the "
+      "other degrees leave, so a run without a flag is FSDP over all devices. Written, it is "
+      "checked. With --data_parallel above 1 it is 1: both above 1 is hybrid sharding, which "
+      "is refused.",
+  )
+  parser.add_argument(
+      "--tensor_parallel", type=int, default=1,
+      help="Degree of tensor parallelism: the devices that share every layer, inside each "
+      "device mesh.",
   )
   parser.add_argument(
       "--num_stages", type=int, default=None,
-      help="Pipeline stages: 2 by default with --parallel=mpmd, and 1 without a pipeline. "
-      "With more than 1, dp and fsdp hold the model's parameters stage by stage, as the "
-      "pipeline of that many stages does. Llama, FLUX.1 and a model of another repository "
-      "take none.",
+      help="Stages the model is cut into, a multiple of --pipeline_parallel and by default "
+      "equal to it: stage i runs on device mesh i %% pipeline_parallel, so more stages than "
+      "device meshes are for the circular schedules. Without --pipeline_parallel, the stages "
+      "run in one jax.jit program on one device mesh, the reference of the pipeline of the "
+      "same stages.",
+  )
+  parser.add_argument(
+      "--stage_layers", default="",
+      help="Comma-separated decoder layers per stage, e.g. 17,15; default even.",
   )
   parser.add_argument(
       "--schedule", default="ZERO_BUBBLE_H1",
@@ -99,46 +121,28 @@ def parse_args(argv=None):
       "CIRCULAR, or empty for the default order.",
   )
   parser.add_argument(
-      "--stage_layers", default="",
-      help="Comma-separated decoder layers per stage, e.g. 17,15; default "
-      "even. dp and fsdp start from the weights of this split.",
-  )
-  parser.add_argument(
-      "--stages_per_mesh", type=int, default=1,
-      help="Pipeline stages on each mesh; above 1 for circular schedules, "
-      "which put stage i on mesh i %% (num_stages / stages_per_mesh).",
-  )
-  parser.add_argument(
       "--mpmd_options", default="",
       help="JSON object of extra Shardy MPMD partitioning options, e.g. "
       '\'{"mpmd_merge_inferred_after_scheduling": true}\'.',
   )
   parser.add_argument(
-      "--reduce_grads", default="microbatch", choices=["microbatch", "step"],
-      help="When mpmd stages sum gradients across their data-parallel ranks: "
-      "in every microbatch's backward pass, or once per step from per-rank "
-      "parameter copies, which no model takes.",
+      "--reduce_grads", default=None, choices=["microbatch", "step"],
+      help="When a stage of a pipeline sums its gradients across its data axis: in every "
+      "microbatch's backward pass, or once per step from a copy of the stage's parameters for "
+      "each device of that axis. Default: step for a model that takes it (Llama), else "
+      "microbatch.",
   )
   parser.add_argument(
       "--per_device", default="vmap", choices=["vmap", "shard_map"],
-      help="With --reduce_grads=step, how each rank's parameter copy runs: "
+      help="With --reduce_grads=step, how each device's parameter copy runs: "
       "vmap over the copies, or shard_map over the data axis, which also runs "
       "operators without a batching rule (JAX-AITER).",
-  )
-  parser.add_argument(
-      "--stage_fsdp", action="store_true",
-      help="mpmd: shard parameters and optimizer state across each stage's "
-      "data-parallel ranks.",
-  )
-  parser.add_argument(
-      "--tensor_parallel", type=int, default=1,
-      help="Tensor-parallel degree, inside each stage for mpmd.",
   )
   parser.add_argument("--microbatches", type=int, default=8)
   parser.add_argument(
       "--microbatch_size", type=int, default=4,
-      help="Sequences per microbatch, sharded across a stage's data-parallel "
-      "ranks. dp and fsdp run all microbatches as one batch.",
+      help="Sequences per microbatch, sharded across the data axis of a device mesh. "
+      "Without a pipeline, all microbatches of a step run as one batch.",
   )
   parser.add_argument(
       "--seq_len", type=int, default=2048,
@@ -306,10 +310,7 @@ def parse_args(argv=None):
   )
   parser.add_argument("--platform", default="", help="'cpu' runs on 8 CPU devices.")
   parser.add_argument("--seed", type=int, default=0)
-  args = parser.parse_args(argv)
-  if args.num_stages is None:
-    args.num_stages = 2 if args.parallel == "mpmd" else 1
-  return args
+  return parser.parse_args(argv)
 
 
 def _mkdir(*parts):
@@ -383,22 +384,6 @@ def main(argv=None, listeners=()):
   )
 
   ops.set_policy(args.ops)
-  tp = f", tensor parallel {args.tensor_parallel}" if args.tensor_parallel > 1 else ""
-  if args.parallel == "mpmd":
-    description = (
-        f"{args.num_stages} stages{' with FSDP' if args.stage_fsdp else ''}{tp} | "
-        f"schedule={args.schedule or 'default'} | "
-        f"gradients reduced per {args.reduce_grads}"
-    )
-    if args.reduce_grads == "step" and args.per_device != "vmap":
-      description += f" (copies via {args.per_device})"
-    if args.mpmd_options:
-      description += f" | {args.mpmd_options}"
-  else:
-    description = f"{args.parallel} over {len(devices)} devices{tp}, no pipeline"
-  if args.ops:
-    description += f" | ops {args.ops}"
-
   decay_steps = (args.lr_decay_steps
                  or max(args.steps, args.warmup_steps + 1) - args.warmup_steps)
   lr = schedules.SCHEDULES[args.lr_schedule](args.lr, args.warmup_steps, decay_steps,
@@ -424,6 +409,10 @@ def main(argv=None, listeners=()):
   if args.synthetic_warmup and not is_llama:
     raise NotImplementedError("--synthetic_warmup is for Llama")
   layout, work = builders.build(args, devices, make_optimizer)
+  parallelism = layout.parallelism
+  description = parallelism.describe()
+  if args.ops:
+    description += f" | ops {args.ops}"
   print(
       f"jax {jax.__version__} | {len(devices)} x {devices[0].device_kind} | "
       f"{args.model} ({work.num_params / 1e9:.2f}B params) | {description}",
@@ -439,6 +428,10 @@ def main(argv=None, listeners=()):
       tokens_per_step=work.tokens_per_step, flops_per_step=work.flops_per_step,
       hardware_flops_per_step=work.hardware_flops_per_step, placement=layout.placement,
       config=config,
+      parallelism={
+          k: getattr(parallelism, k) for k in (
+              "pipeline_parallel", "data_parallel", "fsdp_parallel", "tensor_parallel",
+              "num_stages", "stage_layers", "schedule", "reduce_grads", "per_device")},
   )
   if args.run_dir and jax.process_index() == 0:
     from jax_titan.observability import env as env_lib  # pylint: disable=g-import-not-at-top
