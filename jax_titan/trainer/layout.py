@@ -36,7 +36,8 @@ class Layout:
   read. A run that resumes calls `frozen()` without `init()`.
 
   `config` is the model's configuration, which a run records, and
-  `parallelism` the `Parallelism` the layout was made for.
+  `parallelism` the `Parallelism` the layout was made for. `abstract_frozen`
+  is `abstract_state`'s counterpart for the frozen parameters of each stage.
   """
 
   init: Callable[[], tuple]
@@ -52,6 +53,7 @@ class Layout:
   frozen: Callable[[], Any] | None = None
   config: Any = None
   parallelism: Any = None
+  abstract_frozen: tuple | None = None
 
 
 def placement(meshes: dict, stage_meshes) -> dict:
@@ -237,8 +239,10 @@ def _init_state(args, model: contract.Model, optimizer, meshes, fsdp: bool):
       tuple(abstract(s, sh) for s, sh in zip(param_shapes, param_sh)),
       tuple(abstract(s, sh) for s, sh in zip(opt_shapes, opt_sh)),
   )
-  return (init, abstract_state, param_specs, param_sh, opt_sh, frozen_sh,
-          frozen if any(frozen_sh) else None)
+  abstract_frozen = tuple(abstract(f, fs) for f, fs in zip(frozen_shapes, frozen_sh))
+  if not any(frozen_sh):
+    frozen = abstract_frozen = None
+  return init, abstract_state, param_specs, param_sh, opt_sh, frozen_sh, frozen, abstract_frozen
 
 
 def make_layout(args, parallelism, model: contract.Model, optimizer, inputs, targets,
@@ -281,8 +285,8 @@ def mpmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
   config = jt_mpmd.make_config(
       topology, parallelism.schedule or None, options, num_stages=num_stages)
   meshes = [parallelism.meshes[i % num_meshes] for i in range(num_stages)]
-  init, abstract_state, param_specs, param_sh, opt_sh, frozen_sh, frozen = _init_state(
-      args, model, optimizer, meshes, fsdp=parallelism.fsdp_parallel > 1)
+  init, abstract_state, param_specs, param_sh, opt_sh, frozen_sh, frozen, abstract_frozen = (
+      _init_state(args, model, optimizer, meshes, fsdp=parallelism.fsdp_parallel > 1))
   extra = (frozen_sh,) if frozen else ()
 
   in_sh, tgt_sh = _shardings(inputs, meshes[0]), _shardings(targets, meshes[-1])
@@ -328,7 +332,7 @@ def mpmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
                 placement=placement(
                     topology, [jt_mpmd.mesh_name(i % num_meshes) for i in range(num_stages)]),
                 eval_step=eval_step, export=getattr(model, "merge", None), frozen=frozen,
-                config=model.config, parallelism=parallelism)
+                config=model.config, parallelism=parallelism, abstract_frozen=abstract_frozen)
 
 
 def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, targets,
@@ -372,7 +376,7 @@ def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
   flat_inputs = jax.tree.map(flat_spec, inputs, is_leaf=_is_pair)
   flat_targets = jax.tree.map(flat_spec, targets, is_leaf=_is_pair)
   in_sh, tgt_sh = _shardings(flat_inputs, mesh), _shardings(flat_targets, mesh)
-  init, abstract_state, _, param_sh, opt_sh, frozen_sh, frozen = _init_state(
+  init, abstract_state, _, param_sh, opt_sh, frozen_sh, frozen, abstract_frozen = _init_state(
       args, model, optimizer, [mesh] * num_stages, fsdp=parallelism.fsdp_parallel > 1)
   extra = (frozen_sh,) if frozen else ()
 
@@ -415,4 +419,4 @@ def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
   return Layout(init, abstract_state, jitted, _shapes(flat_inputs), _shapes(flat_targets),
                 put_batch, "spmd", placement=placement({"mesh": mesh}, ["mesh"] * num_stages),
                 eval_step=eval_step, export=getattr(model, "merge", None), frozen=frozen,
-                config=model.config, parallelism=parallelism)
+                config=model.config, parallelism=parallelism, abstract_frozen=abstract_frozen)

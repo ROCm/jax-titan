@@ -138,6 +138,11 @@ def parse_args(argv=None):
       "vmap over the copies, or shard_map over the data axis, which also runs "
       "operators without a batching rule (JAX-AITER).",
   )
+  parser.add_argument(
+      "--show_placement", action="store_true",
+      help="Print the device meshes and the tensor placement of every parameter, and stop "
+      "before the training state is made.",
+  )
   parser.add_argument("--microbatches", type=int, default=8)
   parser.add_argument(
       "--microbatch_size", type=int, default=4,
@@ -313,6 +318,39 @@ def parse_args(argv=None):
   return parser.parse_args(argv)
 
 
+def _show_placement(layout) -> None:
+  """Prints the device meshes of `layout` and the tensor placement of every
+  parameter, stage by stage."""
+  import jax  # pylint: disable=g-import-not-at-top
+
+  from jax_titan.parallel import sharding  # pylint: disable=g-import-not-at-top
+
+  def rows(tree, note=""):
+    found = []
+
+    def row(path, leaf):
+      found.append((sharding._path_name(path), list(leaf.shape), leaf.dtype.name,  # pylint: disable=protected-access
+                    str(leaf.sharding.spec) + note))
+
+    jax.tree_util.tree_map_with_path(row, tree)
+    return found
+
+  meshes = layout.placement["meshes"]
+  print("device meshes:")
+  stage_meshes = [jax.tree.leaves(stage)[0].sharding.mesh for stage in layout.abstract_state[0]]
+  for name, ids in meshes.items():
+    mesh = next(m for m, n in zip(stage_meshes, layout.placement["stages"]) if n == name)
+    shape = " x ".join(f"{size} along {axis}" for axis, size in mesh.shape.items() if size > 1)
+    print(f"  {name}: devices {ids}, {shape or 'one device'}")
+  frozen = layout.abstract_frozen or [None] * len(stage_meshes)
+  for i, (stage, held) in enumerate(zip(layout.abstract_state[0], frozen)):
+    table = rows(stage) + (rows(held, "  (frozen)") if held else [])
+    width = max(len(r[0]) for r in table)
+    print(f"stage {i} on {layout.placement['stages'][i]}:")
+    for name, shape, dtype, spec in table:
+      print(f"  {name:<{width}}  {str(shape):<22} {dtype:<8} {spec}")
+
+
 def _mkdir(*parts):
   import pathlib  # pylint: disable=g-import-not-at-top
 
@@ -418,6 +456,19 @@ def main(argv=None, listeners=()):
       f"{args.model} ({work.num_params / 1e9:.2f}B params) | {description}",
       flush=True,
   )
+  left = []
+  if parallelism.fsdp_parallel > 1:
+    from jax_titan import parallel  # pylint: disable=g-import-not-at-top
+
+    left = [x for stage in layout.abstract_state[0] for x in parallel.unsharded(stage)]
+    if left:
+      names = ", ".join(name for name, _, _ in left[:6]) + (" ..." if len(left) > 6 else "")
+      print(
+          f"FSDP left {len(left)} parameters unsharded, "
+          f"{sum(b for _, _, b in left) / 2**30:.3f} GiB on every device: {names}", flush=True)
+  if args.show_placement:
+    _show_placement(layout)
+    return
   if layout.frozen:
     trained = sum(x.size for x in jax.tree.leaves(layout.abstract_state[0]))
     print(f"{trained / 1e9:.2f}B of the parameters are trained, the others are frozen", flush=True)
@@ -432,6 +483,7 @@ def main(argv=None, listeners=()):
           k: getattr(parallelism, k) for k in (
               "pipeline_parallel", "data_parallel", "fsdp_parallel", "tensor_parallel",
               "num_stages", "stage_layers", "schedule", "reduce_grads", "per_device")},
+      fsdp_unsharded_bytes=sum(b for _, _, b in left),
   )
   if args.run_dir and jax.process_index() == 0:
     from jax_titan.observability import env as env_lib  # pylint: disable=g-import-not-at-top
@@ -458,12 +510,19 @@ def main(argv=None, listeners=()):
     start = ckpt.latest_step() or 0
   t0 = time.time()
   if start:
-    (params, opt_states), meta = ckpt.restore(start, layout.abstract_state)
-    if meta["structure"] != layout.structure or meta["model"] != args.model:
+    # The cut of the model into stages ties a checkpoint; the degrees and the pipeline do not.
+    stages = checkpoint.stage_sizes(layout.abstract_state[0])
+    meta = ckpt.meta(start)
+    if "stages" not in meta:
       raise ValueError(
-          f"checkpoint holds {meta['model']} as {meta['structure']}, not "
-          f"{args.model} as {layout.structure}"
-      )
+          f"{args.checkpoint_dir} was written before checkpoints recorded the stages of the "
+          "model: convert it once with python -m jax_titan.trainer.convert_checkpoint")
+    if meta["model"] != args.model or meta["stages"] != stages:
+      raise ValueError(
+          f"the checkpoint holds {meta['model']} in stages of {meta['stages']} parameters, "
+          f"not {args.model} in stages of {stages}: resume with the same --num_stages and "
+          "--stage_layers")
+    (params, opt_states), meta = ckpt.restore(start, layout.abstract_state)
     # A checkpoint written before configurations were recorded has none.
     saved = meta.get("config", config)
     if saved != config:
@@ -567,7 +626,8 @@ def main(argv=None, listeners=()):
 
   def meta(step):
     return {
-        "step": step, "model": args.model, "structure": layout.structure, "config": config,
+        "step": step, "model": args.model, "config": config,
+        "stages": checkpoint.stage_sizes(layout.abstract_state[0]),
         "data": {"seed": args.seed, "step": step}, "ops": selected,
         **({"frozen_from": frozen_from} if layout.frozen else {}),
     }
