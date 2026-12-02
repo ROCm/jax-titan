@@ -141,6 +141,9 @@ def _losses(tmp_path, model, overrides, *flags):
 @pytest.mark.parametrize("model, overrides", [
     ("flux-dev", SMALL_FLUX), ("wan2.1-t2v-1.3b", SMALL_WAN)], ids=["flux-dev", "wan2.1"])
 def test_fsdp_trains_as_dp_does(model, overrides, tmp_path):
+  import jax  # pylint: disable=g-import-not-at-top
+
+  n = jax.device_count()
   np.testing.assert_allclose(
-      _losses(tmp_path, model, overrides, "--parallel=fsdp"),
-      _losses(tmp_path, model, overrides, "--parallel=dp"), rtol=1e-4)
+      _losses(tmp_path, model, overrides, f"--fsdp_parallel={n}"),
+      _losses(tmp_path, model, overrides, f"--data_parallel={n}"), rtol=1e-4)

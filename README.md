@@ -141,9 +141,11 @@ own trainer runs its pipeline at 1.76 s per step and FSDP at 0.72 s; see
 
 ```python
 from jax_titan import mpmd as jt_mpmd
+from jax_titan import parallel
 from shardy.integrations.python.jax import mpmd
 
-topology = jt_mpmd.make_topology(num_stages=2)            # mesh0, mesh1
+parallelism = parallel.resolve(jax.devices(), pipeline_parallel=2)
+topology = jt_mpmd.topology(parallelism.meshes)           # mesh0, mesh1
 config = jt_mpmd.make_config(topology, "ZERO_BUBBLE_H1")
 train_step = jt_mpmd.make_train_step(stage_fns, optimizer)
 compiled = mpmd.jit(

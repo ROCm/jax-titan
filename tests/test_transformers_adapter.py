@@ -109,7 +109,7 @@ def test_trainer_starts_at_the_models_loss(tmp_path):
   import jax.numpy as jnp  # pylint: disable=g-import-not-at-top
   from jax_titan.models.adapters import transformers as hf  # pylint: disable=g-import-not-at-top
 
-  losses = _losses(tmp_path, "--parallel=dp")
+  losses = _losses(tmp_path, f"--data_parallel={jax.device_count()}")
   model = hf.causal_lm(AdapterConfig("transformers", "llama"), hf.config("llama", **SMALL),
                        seed=0, dtype=jnp.float32)
   # The trainer's weights and its first synthetic batch, both of seed 0.
@@ -121,22 +121,26 @@ def test_trainer_starts_at_the_models_loss(tmp_path):
 
 @pytest.mark.gpu(2)
 def test_fsdp_trains_as_dp_does(tmp_path):
-  np.testing.assert_allclose(
-      _losses(tmp_path, "--parallel=fsdp"), _losses(tmp_path, "--parallel=dp"), rtol=1e-4)
+  import jax  # pylint: disable=g-import-not-at-top
+
+  n = jax.device_count()
+  np.testing.assert_allclose(_losses(tmp_path, f"--fsdp_parallel={n}"),
+                             _losses(tmp_path, f"--data_parallel={n}"), rtol=1e-4)
 
 
 @pytest.mark.gpu
 def test_refuses_what_was_not_compared_with_pytorch():
+  import jax  # pylint: disable=g-import-not-at-top
   import optax  # pylint: disable=g-import-not-at-top
   from jax_titan.trainer import builders  # pylint: disable=g-import-not-at-top
   from jax_titan.trainer import train  # pylint: disable=g-import-not-at-top
 
   def build(*flags):
-    args = train.parse_args(["--data=synthetic", "--parallel=dp", *flags])
-    return builders.build(args, [None], lambda decays=None: optax.sgd(0.0))
+    args = train.parse_args(["--data=synthetic", *flags])
+    return builders.build(args, jax.devices(), lambda decays=None: optax.sgd(0.0))
 
   # HRM's gradient is wrong through torchax without an error: its forward leans on no_grad.
   with pytest.raises(NotImplementedError, match="not compared with PyTorch"):
     build("--model=transformers:hrm_text")
-  with pytest.raises(NotImplementedError, match="no pipeline"):
+  with pytest.raises(NotImplementedError, match="transformers:llama has no stages"):
     build("--model=transformers:llama", "--num_stages=2")

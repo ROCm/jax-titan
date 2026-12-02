@@ -291,8 +291,9 @@ def parse_args(argv=None):
   )
   parser.add_argument(
       "--save_params", default="",
-      help="Writes the model's parameters here after the last step, as --init_from reads "
-      "them (ideogram4, command-a-plus). A model with frozen parameters writes the trained "
+      help="Writes the model's parameters here after the last step, those of the model as "
+      "one stage (Llama, ideogram4, command-a-plus), as --init_from reads them for the last "
+      "two. A model with frozen parameters writes the trained "
       "ones alone, which command_a.generate --params reads and --init_from does not. The "
       "directory must not exist.",
   )
@@ -500,7 +501,7 @@ def main(argv=None, listeners=()):
   if args.save_params:
     if layout.export is None:
       raise NotImplementedError(
-          "--save_params writes the parameters of ideogram4 and command-a-plus only")
+          "--save_params writes the parameters of Llama, ideogram4 and command-a-plus only")
     if os.path.exists(args.save_params):
       raise FileExistsError(f"--save_params={args.save_params} exists")
 

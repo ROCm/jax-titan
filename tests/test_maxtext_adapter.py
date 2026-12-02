@@ -165,7 +165,7 @@ def test_trainer_starts_at_the_whole_models_loss(tmp_path):
   from jax_titan.models.adapters import maxtext as mt  # pylint: disable=g-import-not-at-top
 
   name = "qwen3-30b-a3b"
-  losses = _losses(tmp_path, name, "--parallel=dp")
+  losses = _losses(tmp_path, name, f"--data_parallel={jax.device_count()}")
   cfg = mt.config(name, **{**SMALL, **WHOLE[name]})
   model = mt.AdapterModel(AdapterConfig("maxtext", name), cfg, mt.mesh(cfg, jax.devices()[:1]))
   # The trainer's weights and its first synthetic batch, both of seed 0.
@@ -179,6 +179,9 @@ def test_trainer_starts_at_the_whole_models_loss(tmp_path):
 @pytest.mark.gpu(2)
 @pytest.mark.parametrize("name", ["gemma3-4b", "llama3.1-8b", "qwen3-8b", "qwen3-30b-a3b"])
 def test_fsdp_trains_as_dp_does(name, tmp_path):
-  fsdp = _losses(tmp_path, name, "--parallel=fsdp")
-  dp = _losses(tmp_path, name, "--parallel=dp")
+  import jax  # pylint: disable=g-import-not-at-top
+
+  n = jax.device_count()
+  fsdp = _losses(tmp_path, name, f"--fsdp_parallel={n}")
+  dp = _losses(tmp_path, name, f"--data_parallel={n}")
   np.testing.assert_allclose(fsdp, dp, rtol=1e-4)

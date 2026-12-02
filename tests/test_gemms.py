@@ -309,7 +309,7 @@ def test_a_trainer_run(tmp_path):
              XLA_FLAGS=f"--xla_dump_to={dump} --xla_dump_hlo_as_text")
   result = subprocess.run(
       [sys.executable, "-m", "jax_titan.trainer.train", "--platform=cpu", "--model=llama3-test",
-       "--parallel=fsdp", "--data=synthetic", "--seq_len=32", "--microbatches=4",
+       "--data=synthetic", "--seq_len=32", "--microbatches=4",
        "--microbatch_size=4", "--steps=1", "--warmup_steps=1", f"--run_dir={run}", "--power_sample_s=0"],
       capture_output=True, text=True, check=False, cwd=REPO, env=env)
   assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-4000:]

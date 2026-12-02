@@ -191,21 +191,22 @@ def _run(log, *flags):
 @pytest.mark.parametrize("flags", [[], ["--model=flux-schnell", "--no-remat"]],
                          ids=["dev", "schnell-without-remat"])
 def test_fsdp_matches_data_parallel(flags, tmp_path):
-  def run(parallel):
-    log = tmp_path / f"{parallel}.jsonl"
-    steps, _ = _run(log, *flags, f"--parallel={parallel}", "--eval_every=4", "--eval_batches=1")
+  def run(name, *layout):
+    log = tmp_path / f"{name}.jsonl"
+    steps, _ = _run(log, *flags, *layout, "--eval_every=4", "--eval_batches=1")
     return steps, [r["loss"] for r in records.events(records.read(log), "eval")]
 
-  (reference, validation), (trained, trained_validation) = run("dp"), run("fsdp")
+  (reference, validation), (trained, trained_validation) = (
+      run("dp", "--data_parallel=8"), run("fsdp"))
   for step in range(4):
     assert trained[step]["loss"] == pytest.approx(reference[step]["loss"], rel=1e-5), step
     assert trained[step]["grad_norm"] == pytest.approx(reference[step]["grad_norm"], rel=1e-4), step
   assert trained_validation == pytest.approx(validation, rel=1e-5)
 
 
-@pytest.mark.parametrize("parallel_flag", ["--parallel=dp", "--parallel=fsdp"])
-def test_resume_is_exact(parallel_flag, tmp_path):
-  flags = [parallel_flag, "--checkpoint_every=2"]
+@pytest.mark.parametrize("layout", [["--data_parallel=8"], []], ids=["dp", "fsdp"])
+def test_resume_is_exact(layout, tmp_path):
+  flags = [*layout, "--checkpoint_every=2"]
   full, _ = _run(tmp_path / "full.jsonl", *flags, f"--checkpoint_dir={tmp_path / 'full'}")
   (tmp_path / "resumed").mkdir()
   shutil.copytree(tmp_path / "full" / "2", tmp_path / "resumed" / "2")
@@ -218,35 +219,29 @@ def test_resume_is_exact(parallel_flag, tmp_path):
 
 
 @pytest.mark.parametrize("flags,error", [
-    # main() reduces a staged model's gradients per microbatch unless told otherwise.
-    (["--parallel=mpmd", "--reduce_grads=microbatch"], "has no pipeline"),
-    (["--parallel=dp", "--num_stages=2"], "has no pipeline"),
-    (["--parallel=dp", "--init_from=/nonexistent"], "--init_from loads"),
-    (["--parallel=dp", "--data=tokens.bin"], "synthetic batches only"),
-    (["--parallel=dp", "--tensor_parallel=2"], "neither --stage_fsdp nor --tensor_parallel"),
+    (["--pipeline_parallel=2"], "flux-dev has no stages"),
+    (["--num_stages=2"], "flux-dev has no stages"),
+    (["--init_from=/nonexistent"], "--init_from loads"),
+    (["--data=tokens.bin"], "synthetic batches only"),
+    (["--tensor_parallel=2"], "flux-dev has not run with TP"),
 ])
 def test_refuses(flags, error):
   args = train.parse_args(["--model=flux-dev", *flags])
   with pytest.raises(NotImplementedError, match=error):
-    builders.build(args, [None], lambda decays=None: optax.sgd(0.0))
-
-
-def test_stages_default_to_two_in_a_pipeline_and_to_one_without():
-  assert train.parse_args(["--model=ideogram4"]).num_stages == 2
-  assert train.parse_args(["--model=ideogram4", "--parallel=fsdp"]).num_stages == 1
-  assert train.parse_args(["--model=flux-schnell", "--parallel=dp"]).num_stages == 1
+    builders.build(args, jax.devices(), lambda decays=None: optax.sgd(0.0))
 
 
 @pytest.mark.gpu(2)
 def test_fsdp_trains_as_dp_does_on_gpus(tmp_path):
   flags = [f for f in FLAGS if f != "--platform=cpu"]
 
-  def losses(*more):
-    log = tmp_path / f"{more[0][2:]}.jsonl"
+  def losses(name, *more):
+    log = tmp_path / f"{name}.jsonl"
     result = subprocess.run(
         [sys.executable, "-m", "jax_titan.trainer.train", *flags, f"--log_file={log}", *more],
         capture_output=True, text=True, check=False, cwd=REPO, env=dict(os.environ))
     assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-4000:]
     return [r["loss"] for r in records.steps(records.read(log))]
 
-  np.testing.assert_allclose(losses("--parallel=fsdp"), losses("--parallel=dp"), rtol=1e-4)
+  np.testing.assert_allclose(
+      losses("fsdp"), losses("dp", f"--data_parallel={jax.device_count()}"), rtol=1e-4)

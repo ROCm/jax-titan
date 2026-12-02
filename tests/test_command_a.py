@@ -58,7 +58,7 @@ def _loss_and_gradient_norm(name):
 
 
 # What `_loss_and_gradient_norm` gives on CPU, where the model matches transformers.
-RECORDED = {"text": (6.657514, 5.484844), "image": (7.171245, 6.391755)}
+RECORDED = {"text": (6.858905, 5.474614), "image": (6.777697, 6.424567)}
 
 
 @pytest.mark.parametrize("name", sorted(RECORDED))

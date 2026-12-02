@@ -83,16 +83,20 @@ def _losses(tmp_path, *flags):
 
 @pytest.mark.gpu(2)
 def test_fsdp_trains_as_dp_does(tmp_path):
-  np.testing.assert_allclose(
-      _losses(tmp_path, "--parallel=fsdp"), _losses(tmp_path, "--parallel=dp"), rtol=1e-4)
+  import jax  # pylint: disable=g-import-not-at-top
+
+  n = jax.device_count()
+  np.testing.assert_allclose(_losses(tmp_path, f"--fsdp_parallel={n}"),
+                             _losses(tmp_path, f"--data_parallel={n}"), rtol=1e-4)
 
 
 @pytest.mark.gpu
 def test_refuses_what_was_not_compared_with_pytorch():
+  import jax  # pylint: disable=g-import-not-at-top
   import optax  # pylint: disable=g-import-not-at-top
   from jax_titan.trainer import builders  # pylint: disable=g-import-not-at-top
   from jax_titan.trainer import train  # pylint: disable=g-import-not-at-top
 
-  args = train.parse_args(["--model=diffusers:UNet2DConditionModel", "--parallel=dp"])
+  args = train.parse_args(["--model=diffusers:UNet2DConditionModel"])
   with pytest.raises(NotImplementedError, match="not compared with PyTorch"):
-    builders.build(args, [None], lambda decays=None: optax.sgd(0.0))
+    builders.build(args, jax.devices(), lambda decays=None: optax.sgd(0.0))

@@ -257,10 +257,10 @@ def _run(log, *flags):
 
 @pytest.fixture(scope="module")
 def dp_reference(tmp_path_factory):
-  return _run(tmp_path_factory.mktemp("dp") / "dp.jsonl", "--parallel=dp")
+  return _run(tmp_path_factory.mktemp("dp") / "dp.jsonl", "--data_parallel=8")
 
 
-@pytest.mark.parametrize("flags", [["--parallel=fsdp"], ["--parallel=mpmd", "--num_stages=2"]],
+@pytest.mark.parametrize("flags", [[], ["--pipeline_parallel=2", "--data_parallel=4"]],
                          ids=["fsdp", "pipeline"])
 def test_layout_matches_data_parallel_reference(flags, dp_reference, tmp_path):
   layout = _run(tmp_path / "layout.jsonl", *flags)
@@ -279,7 +279,7 @@ def test_jax_titan_model_trains_like_the_adapter(dp_reference, tmp_path):
   _, jt_model, _, jt_params = _models()
   weights.save_params(tmp_path / "init", jt_params[0])
   # The branch's training timesteps, not the defaults of JAX-Titan's model.
-  trained = _run(tmp_path / "jax_titan.jsonl", "--parallel=dp", "--model=ideogram4",
+  trained = _run(tmp_path / "jax_titan.jsonl", "--data_parallel=8", "--model=ideogram4",
                  "--model_overrides=" + json.dumps(dataclasses.asdict(jt_model.config)),
                  "--timestep_mean=0.5", "--timestep_std=1.0", f"--init_from={tmp_path / 'init'}")
   for step in range(4):

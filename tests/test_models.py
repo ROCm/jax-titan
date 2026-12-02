@@ -6,6 +6,7 @@ import dataclasses
 import importlib
 import pathlib
 
+import jax
 import optax
 import pytest
 
@@ -46,9 +47,9 @@ def test_resolve_overrides_fields_and_refuses_what_is_none():
     (["--model=ideogram4", "--image_tiles=2"], "takes no --image_tiles"),
 ])
 def test_refuses_the_options_of_other_models(flags, error):
-  args = train.parse_args([*flags, "--parallel=dp"])
+  args = train.parse_args(flags)
   with pytest.raises(NotImplementedError, match=error):
-    builders.build(args, [None], lambda decays: optax.sgd(0.0))
+    builders.build(args, jax.devices(), lambda decays: optax.sgd(0.0))
 
 
 def test_every_module_has_a_builder():

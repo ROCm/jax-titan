@@ -36,7 +36,7 @@ CONFIG = {
     "vision_patch_size": 4,
 }
 FLAGS = [
-    "--platform=cpu", "--model=command-a-plus", "--num_stages=1", "--data=synthetic",
+    "--platform=cpu", "--model=command-a-plus", "--data=synthetic",
     "--seq_len=16", "--microbatches=2", "--microbatch_size=8", "--steps=4", "--warmup_steps=1",
 ]
 SMALL = ["--model_overrides=" + json.dumps(CONFIG), "--dtype=float32"]
@@ -59,12 +59,15 @@ def _validation(log) -> list[float]:
 
 
 @pytest.mark.parametrize("batch", [SMALL, IMAGES], ids=["text", "images"])
-@pytest.mark.parametrize("flags", [["--parallel=fsdp"], ["--parallel=mpmd"]], ids=["fsdp", "mpmd"])
-def test_layout_matches_data_parallel_reference(flags, batch, tmp_path):
+@pytest.mark.parametrize("frozen,flags", [
+    ([], []), (["--freeze=embed"], ["--pipeline_parallel=2", "--data_parallel=4"]),
+], ids=["fsdp", "pipeline"])
+def test_layout_matches_data_parallel_reference(frozen, flags, batch, tmp_path):
+  # A pipeline of Command A+ takes its embedding frozen, and so does its reference then.
   dp = tmp_path / "dp.jsonl"
-  reference = _run(dp, *batch, "--parallel=dp", "--eval_every=4", "--eval_batches=1")
+  reference = _run(dp, *batch, *frozen, "--data_parallel=8", "--eval_every=4", "--eval_batches=1")
   log = tmp_path / "layout.jsonl"
-  trained = _run(log, *batch, *flags, "--eval_every=4", "--eval_batches=1")
+  trained = _run(log, *batch, *frozen, *flags, "--eval_every=4", "--eval_batches=1")
   for step in range(4):
     assert trained[step]["loss"] == pytest.approx(reference[step]["loss"], rel=1e-5), step
     assert trained[step]["grad_norm"] == pytest.approx(reference[step]["grad_norm"], rel=1e-4), step
@@ -75,8 +78,7 @@ def test_starts_from_a_published_checkpoint_and_saves_what_generation_reads(tmp_
   toy, saved = tmp_path / "checkpoint", tmp_path / "saved"
   params = command_a_checkpoint.write(toy)
   cfg = command_a_checkpoint.CONFIG
-  flags = ["--dtype=float32", "--parallel=fsdp",
-           f"--init_from={toy}", "--eval_every=4", "--eval_batches=1"]
+  flags = ["--dtype=float32", f"--init_from={toy}", "--eval_every=4", "--eval_batches=1"]
   log = tmp_path / "trained.jsonl"
   trained = _run(log, *flags, f"--save_params={saved}")
 
@@ -90,8 +92,9 @@ def test_starts_from_a_published_checkpoint_and_saves_what_generation_reads(tmp_
   # --save_params wrote the language model after the last step: a run from it, which
   # has no config.json to read, validates alike.
   fields = json.dumps(dataclasses.asdict(cfg))
-  _run(tmp_path / "again.jsonl", f"--model_overrides={fields}", "--dtype=float32", "--parallel=dp",
-       f"--init_from={saved}", "--steps=1", "--lr=0", "--eval_every=1", "--eval_batches=1")
+  _run(tmp_path / "again.jsonl", f"--model_overrides={fields}", "--dtype=float32",
+       "--data_parallel=8", f"--init_from={saved}", "--steps=1", "--lr=0", "--eval_every=1",
+       "--eval_batches=1")
   assert _validation(tmp_path / "again.jsonl") == pytest.approx(_validation(log), rel=1e-5)
 
   # Generation takes the saved parameters in place of the checkpoint's.
@@ -110,9 +113,9 @@ def test_starts_from_a_published_checkpoint_and_saves_what_generation_reads(tmp_
 def test_frozen_parameters_stay_and_a_pipeline_matches_one_stage(tmp_path):
   flags = ["--eval_every=4", "--eval_batches=1"]
   dp, saved = tmp_path / "dp.jsonl", tmp_path / "saved"
-  reference = _run(dp, *FROZEN, *flags, "--parallel=dp", f"--save_params={saved}")
-  layouts = {"fsdp": ["--parallel=fsdp"], "pipeline": ["--parallel=mpmd", "--num_stages=2"],
-             "stages": ["--parallel=dp", "--num_stages=2", "--stage_layers=1,3"]}
+  reference = _run(dp, *FROZEN, *flags, "--data_parallel=8", f"--save_params={saved}")
+  layouts = {"fsdp": [], "pipeline": ["--pipeline_parallel=2", "--data_parallel=4"],
+             "stages": ["--data_parallel=8", "--num_stages=2", "--stage_layers=1,3"]}
   for name, layout_flags in layouts.items():
     log = tmp_path / f"{name}.jsonl"
     trained = _run(log, *FROZEN, *flags, *layout_flags)
@@ -123,7 +126,7 @@ def test_frozen_parameters_stay_and_a_pipeline_matches_one_stage(tmp_path):
     assert _validation(log) == pytest.approx(_validation(dp), rel=1e-5), name
 
   # The same weights give the first loss of a run that trains everything, and then part ways.
-  everything = _run(tmp_path / "all.jsonl", *SMALL, "--parallel=dp")
+  everything = _run(tmp_path / "all.jsonl", *SMALL, "--data_parallel=8")
   assert everything[0]["loss"] == pytest.approx(reference[0]["loss"], rel=1e-5)
   assert everything[0]["grad_norm"] > reference[0]["grad_norm"]
   assert everything[3]["loss"] != reference[3]["loss"]
@@ -171,11 +174,12 @@ def test_fine_tunes_on_a_cache_of_conversations(tmp_path, capsys):
 
   log, saved = tmp_path / "trained.jsonl", tmp_path / "saved"
   flags = ["--dtype=float32", "--freeze=experts,embed", f"--init_from={toy}",
-           f"--data={tmp_path / 'cache'}",
-           "--parallel=mpmd", "--num_stages=2", "--steps=40", "--lr=3e-3", "--eval_every=20",
+           f"--data={tmp_path / 'cache'}", "--steps=40", "--lr=3e-3", "--eval_every=20",
            "--eval_batches=1"]
+  pipeline = ["--pipeline_parallel=2", "--data_parallel=4"]
+  stages = ["--num_stages=2", "--data_parallel=8"]
   # Five conversations to train on, and the last one held out for validation.
-  args = train.parse_args([*FLAGS, *flags, "--parallel=dp"])
+  args = train.parse_args([*FLAGS, *flags, *stages])
   work = builders.build(args, jax.devices(), lambda decays=None: optax.sgd(0.0))[1]
   assert work.data.endswith("(5 conversations, 1 more held out)") and work.tokens_per_step == 144
   tokens, targets = work.next_batch(0)
@@ -185,14 +189,14 @@ def test_fine_tunes_on_a_cache_of_conversations(tmp_path, capsys):
   assert (tokens == cache.tokens[5]).all() and (targets == cache.targets[5]).all()
 
   # The model learns the five by heart.
-  trained = _run(log, *flags, f"--save_params={saved}")
+  trained = _run(log, *flags, *pipeline, f"--save_params={saved}")
   assert trained[39]["loss"] < 0.1 * trained[0]["loss"]
 
   # Microbatches hold different numbers of targets here, and data parallelism still gives
   # the pipeline's loss: the mean of the microbatches' means.
   counts = (work.next_batch(0)[1] >= 0).sum(axis=(1, 2))
   assert counts[0] != counts[1]
-  dp = _run(tmp_path / "dp.jsonl", *flags, "--parallel=dp")
+  dp = _run(tmp_path / "dp.jsonl", *flags, *stages)
   for step in range(4):
     assert dp[step]["loss"] == pytest.approx(trained[step]["loss"], rel=1e-5), step
   assert _validation(tmp_path / "dp.jsonl")[0] == pytest.approx(_validation(log)[0], rel=1e-5)
@@ -208,7 +212,7 @@ def test_fine_tunes_on_a_cache_of_conversations(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("layout", [
-    [*SMALL, "--parallel=fsdp"], [*FROZEN, "--parallel=mpmd", "--num_stages=2"],
+    [*SMALL], [*FROZEN, "--pipeline_parallel=2", "--data_parallel=4"],
 ], ids=["fsdp", "frozen pipeline"])
 def test_resume_is_exact(layout, tmp_path):
   flags = [*layout, "--eval_every=2", "--checkpoint_every=2"]
@@ -225,8 +229,8 @@ def test_resume_is_exact(layout, tmp_path):
 def test_a_resumed_run_reads_its_frozen_parameters_where_the_run_did(tmp_path):
   toy = tmp_path / "checkpoint"
   command_a_checkpoint.write(toy)
-  flags = ["--dtype=float32", "--freeze=experts,embed", "--parallel=mpmd", "--num_stages=2",
-           "--checkpoint_every=2"]
+  flags = ["--dtype=float32", "--freeze=experts,embed", "--pipeline_parallel=2",
+           "--data_parallel=4", "--checkpoint_every=2"]
   full = _run(tmp_path / "full.jsonl", *flags, f"--init_from={toy}",
               f"--checkpoint_dir={tmp_path / 'full'}")
   (tmp_path / "resumed").mkdir()
@@ -268,14 +272,14 @@ def test_trains_as_one_stage_and_with_tiles_on_synthetic_batches_only():
     return builders.build(args, jax.devices(), lambda decays=None: optax.sgd(0.0))
 
   with pytest.raises(NotImplementedError, match="one stage"):
-    build(*SMALL, "--parallel=dp", "--num_stages=2")
+    build(*SMALL, "--data_parallel=8", "--num_stages=2")
   with pytest.raises(NotImplementedError, match="synthetic batches only"):
-    build(*IMAGES, "--parallel=dp", "--data=tokens.bin")
+    build(*IMAGES, "--data_parallel=8", "--data=tokens.bin")
   with pytest.raises(ValueError, match="more than --seq_len=8 holds"):
-    build(*IMAGES, "--parallel=dp", "--seq_len=8")
-  _, work = build(*SMALL, "--parallel=dp")
+    build(*IMAGES, "--data_parallel=8", "--seq_len=8")
+  _, work = build(*SMALL, "--data_parallel=8")
   assert work.vocab_size == 128 and work.next_batch is None and work.tokens_per_step == 256
-  layout, work = build(*IMAGES, "--parallel=dp")
+  layout, work = build(*IMAGES, "--data_parallel=8")
   x, targets = work.next_batch(0)
   # Two tiles of 4 image tokens open every sequence, and no image token is a target.
   assert x["pixels"].shape == (2, 8, 2, 3, 16, 16)

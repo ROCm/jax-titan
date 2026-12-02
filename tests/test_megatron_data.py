@@ -230,7 +230,7 @@ def test_trainer_reads_megatron_data(tmp_path):
   log = tmp_path / "train.jsonl"
   result = subprocess.run(
       [sys.executable, "-m", "jax_titan.trainer.train", "--platform=cpu",
-       "--model=llama3-test", "--parallel=dp", "--seq_len=32", "--microbatches=2",
+       "--model=llama3-test", "--data_parallel=8", "--seq_len=32", "--microbatches=2",
        "--microbatch_size=8", "--steps=3", "--warmup_steps=1", "--eval_every=3",
        "--eval_batches=2", f"--data={tmp_path / 'train'}", f"--eval_data={tmp_path / 'valid'}",
        f"--log_file={log}", "--step_timeout=0", "--seed=7"],
