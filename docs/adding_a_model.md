@@ -282,7 +282,8 @@ class Model:
 - **What a stage function returns is what the next one takes.** A stage of
   Llama passes on the activations of its last layer.
 - **A layer draws its weights from the seed and its index in the whole
-  model,** `jax.random.fold_in(key, layer)`. A stage then draws only its own
+  model:** each of its parameters from a key of its own, folded with the
+  index, `jax.random.fold_in(ks[i], layer)`. A stage then draws only its own
   layers, and a seed gives the same weights for every cut.
 - **The builder gives the class** `parallelism.num_stages` and
   `parallelism.stage_layers`, and names `stages`.
@@ -324,7 +325,7 @@ source, with a builder under the adapter's module:
 
 - **Its class is `AdapterModel`,** with the members of the contract. Its
   `config` is an `AdapterConfig`: the source, the model's name there and the
-  overrides the source gets. The source's own configuration stays inside the
+  overrides the user gave. The source's own configuration stays inside the
   adapter.
 - **The model stays the source's:** its initialization, its parameter names
   and its layers. The adapter adds the loss, from `models/losses.py`, and
@@ -347,8 +348,8 @@ source, with a builder under the adapter's module:
 |---|---|
 | A model | `tests/test_models.py` checks its names, its builder and its imports without a change to the file, and the contract once the model is added to `test_models_meet_the_contract`. The model's own tests set it against its reference implementation, check that every parameter is sharded under FSDP and that only its norms take no weight decay, and train it through the trainer and resume it |
 | TP | the degree its builder refuses, in `tests/test_parallelism.py`, and a case with `--tensor_parallel` among the parity tests of the next row |
-| PP | a case in `tests/test_mpmd_parity.py`: four steps of the pipeline give the losses and the parameters of the same stages in one `jax.jit` program, in fp32 with SGD. In `tests/test_parallelism.py`, a seed gives the same weights for every cut |
-| An adapter | its own test file: the contract (`test_meets_the_contract`), the loss and the gradients of the source's own model, and FSDP against DP |
+| PP | a case in `tests/test_mpmd_parity.py`: four steps of the pipeline give the losses, the gradient norms and the parameters of the same stages in one `jax.jit` program, in fp32 with SGD. In `tests/test_parallelism.py`, a seed gives the same weights for every cut |
+| An adapter | its own test file: the contract (`test_meets_the_contract`), the refusal of TP and of a pipeline, the loss and the gradients of the source's own model, and FSDP against DP |
 
 - **On GPUs.** A test that needs a GPU is marked `gpu`, or `gpu(n)` for n
   GPUs, and runs with `python -m pytest tests/ --gpus=N`. The CPU tests say

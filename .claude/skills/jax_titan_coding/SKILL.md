@@ -162,13 +162,15 @@ for a later comparison: do not import from it or edit it.
   first, and a `Workload`. A model's configuration comes from
   `models.config.resolve`; a run option that is no field of it is a flag.
   Entry points import jax inside `main()`, after `--platform=cpu` sets
-  `JAX_PLATFORMS`.
+  `JAX_PLATFORMS`. An entry point inside a model's package, such as
+  `models/ideogram/generate.py`, sets `jax.config` instead: the package has
+  imported jax by then.
 - **Checkpoints** go through `jax_titan.trainer.checkpoint` (Orbax). Restoring
   takes target shardings from the current layout. A checkpoint records the
-  number of parameters of each stage and is tied to that cut alone: a run
-  resumes with other degrees, and with or without a pipeline over the same
-  stages. `trainer/convert_checkpoint.py` converts, once, a checkpoint that
-  records no stages.
+  number of parameters of each stage and is tied to that cut and to nothing
+  else of a run's parallelism: a run resumes with other degrees, and with or
+  without a pipeline over the same stages. `trainer/convert_checkpoint.py`
+  converts, once, a checkpoint that records no stages.
 
 ## Testing Rules
 
@@ -259,7 +261,7 @@ for a later comparison: do not import from it or edit it.
   complete sentences. A model of JAX-Titan's own has a recipe page in
   `docs/recipes/`, which holds what it is, how to run it and its measured
   numbers; `docs/pipelines.md` holds those of pipelines, layouts and
-  operators, and describes no particular model.
+  operators, and of a model only which strategies it takes.
 - Commit locally in logical pieces with a message that says what changed and
   why. Never push; the user pushes. Never edit the user's own `jax` or `xla`
   checkouts; use the worktrees in `${JAX_TITAN_ROOT}/src`.

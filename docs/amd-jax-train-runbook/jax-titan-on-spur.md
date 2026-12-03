@@ -481,7 +481,7 @@ A healthy start prints these lines, in this order (from a run on the
 development node, with the measured values replaced):
 
 ```text
-jax <version> | 8 x AMD Instinct MI355X | llama3.1-8b (8.03B params) | 2 stages | schedule=ZERO_BUBBLE_H1 | gradients reduced per step
+jax <version> | 8 x AMD Instinct MI355X | llama3.1-8b (8.03B params) | PP 2 x DP 4 | 2 stages | schedule=ZERO_BUBBLE_H1 | gradients reduced per step
 initialized params and optimizer state in <s>s
 lowered in <s>s, compiled in <s>s
 data: <JAX_TITAN_ROOT>/data/wikitext103_train.llama3.bin (120.1M tokens)
@@ -495,8 +495,9 @@ peak HBM per device (GiB): <one value per GPU>
 - Pipeline runs log each mesh's fragment order in lines starting
   `Module jit_train_step on mesh` while compiling (pipelines.md).
 - Step 0 takes much longer than the steps after it.
-- Every run starts from the same weights, so the step-0 loss should match the
-  one given with the results in pipelines.md.
+- Every run of a model starts from the same weights, whatever its parallelism,
+  so two runs print the same step-0 loss. The results in pipelines.md are of
+  an earlier version, which drew other weights.
 - The trainer stops with `FloatingPointError` if the loss is not finite.
 
 Give every run a time limit, sized from an earlier run, as the repository's
@@ -764,7 +765,7 @@ on_node 'docker exec "$JT_CONTAINER" find "$JT_SCRATCH" -mindepth 1 -delete'
 | `/dev/shm` collects `nccl-*` files | Killed runs leave RCCL segments behind | `scripts/cleanup_after_train.sh --yes` (section 16) |
 | Out of GPU memory at the start of a run | Another process holds GPU memory | `gpus_free.sh`; remove leftover containers |
 | `gpus_free.sh` reports `vram 75%` right after your run | The memory is still being released | Check again 30 seconds later |
-| `ValueError: checkpoint holds ... not ...` | `--checkpoint_dir` holds another model or structure | One directory per model and structure |
+| `ValueError: the checkpoint holds ... not ...` | `--checkpoint_dir` holds another model, or the model in another cut into stages | One directory per model and cut |
 | The shared home fills up | Checkpoints (80 GB each, two kept per directory) or GPU core dumps | Delete old checkpoints and `gpucore.*` files; throwaway checkpoints to scratch |
 | `Memory access fault by GPU node-<n>`, then `gpucore.<pid>` files of 50-80 GB | ROCm writes a GPU core dump into the working directory; seen with PyTorch on ROCm 7.0, untested with JAX-Titan | The working directory is the checkout on the shared home: delete `$JT_REPO/gpucore.*` at once. `HSA_ENABLE_COREDUMP=0` reportedly disables them; untested |
 | The job ended with a container still running | Containers outlive jobs | Remove containers before the job ends (section 16) |

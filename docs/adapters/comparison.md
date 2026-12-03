@@ -141,10 +141,11 @@ The comparison prints:
   same loss and gradients from the same weights
   ([maxtext.md](maxtext.md#jax-titans-own-llama-against-the-adapter)); here
   they start from different ones.
-- **The configurations differ in `--num_stages`** because these runs cut
-  JAX-Titan's Llama into 2 stages, which ran as one program under FSDP, as
-  `--num_stages=2` without `--pipeline_parallel` runs them; the cut decided
-  only how the random weights were drawn.
+- **The configurations differ in `--num_stages`** because these runs, made
+  with the trainer's earlier flags, gave JAX-Titan's Llama `--num_stages=2`.
+  Without a pipeline that trainer held the model as one stage, and the flag
+  decided only how the random weights were drawn. The command above records
+  one stage for all three.
 - **JAX-Titan's Llama is the slowest of the three:** transformers' Llama,
   traced through torchax, runs at 1.32 times its tokens/s per GPU and
   MaxText's at 1.15. They peak at 39.1 and 28.2 GiB per GPU, where JAX-Titan's

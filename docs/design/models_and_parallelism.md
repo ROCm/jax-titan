@@ -185,7 +185,8 @@ The loss stays in the last stage. The copies of one loss become one function in
 - **`--model_overrides`** holds fields of the configuration only. `--dtype`, `--freeze`,
   `--image_tiles`, `--timestep_mean` and `--timestep_std` become flags.
 - **An adapter model** has `AdapterConfig(source, name, overrides)`: a reference to the source's
-  own configuration, which stays inside the adapter.
+  own configuration, which stays inside the adapter. The overrides are the ones the user gave,
+  by name, so a run option such as `--seq_len` is no part of the record.
 - **The configuration is recorded** in a checkpoint, and a resume with another one is refused. It
   reaches the trainer's loop as `Layout.config`, which a layout function takes from
   `model.config`.
@@ -333,7 +334,7 @@ def _maxtext(args, parallelism, make_optimizer):
   cfg = mt.config(name, **overrides)              # MaxText's own configuration
   _needs_own_tokens(args, cfg.vocab_size)
   mesh = mt.mesh(cfg, parallelism.devices)        # MaxText's own mesh
-  model = mt.AdapterModel(AdapterConfig("maxtext", name, tuple(overrides.items())), cfg, mesh,
+  model = mt.AdapterModel(_adapter_config(args, "maxtext"), cfg, mesh,
                           attention=_routed_attention(), fsdp=parallelism.fsdp_parallel > 1)
   tokens, split_batch = _token_batches(args)
   layout = make_layout(args, parallelism, model, make_optimizer(model.decays), tokens, tokens,
@@ -374,7 +375,7 @@ def _maxdiffusion(args, parallelism, make_optimizer):
   kwargs = overrides | {k: jnp.dtype(overrides[k]) for k in ("dtype", "weights_dtype")}
   mesh, fsdp = parallelism.meshes[0], parallelism.fsdp_parallel > 1
   flux = md.transformer(name, **kwargs)           # Wan 2.1 goes through whole_wan in the same way
-  model = md.whole_flux(AdapterConfig("maxdiffusion", name, tuple(overrides.items())), flux, mesh,
+  model = md.whole_flux(_adapter_config(args, "maxdiffusion"), flux, mesh,
                         fsdp=fsdp, attention=_routed_attention())
   batches, text_tokens = _flux_batches(args, in_channels=flux.in_channels, ...)
   inputs, targets = _batch_specs(batches)
@@ -420,7 +421,7 @@ def _transformers(args, parallelism, make_optimizer):
   cfg = hf.config(name, **overrides)              # refused unless its model type is verified
   vocab_size = hf.vocab_size(cfg)
   _needs_own_tokens(args, vocab_size)
-  model = hf.causal_lm(AdapterConfig("transformers", name, tuple(overrides.items())), cfg,
+  model = hf.causal_lm(_adapter_config(args, "transformers"), cfg,
                        seed=args.seed, dtype=_dtype(args), remat=args.remat,
                        init_from=args.init_from)
   tokens, split_batch = _token_batches(args)
@@ -454,7 +455,7 @@ def _diffusers(args, parallelism, make_optimizer):
   name, overrides = args.model.partition(":")[2], _overrides(args)
   parallelism = _takes(args.model, parallelism)   # DP and FSDP alone (5.2)
   cfg = hfd.config(name, **overrides)             # refused unless its class is verified
-  model = hfd.denoiser(AdapterConfig("diffusers", name, tuple(overrides.items())), cfg,
+  model = hfd.denoiser(_adapter_config(args, "diffusers"), cfg,
                        seed=args.seed, dtype=_dtype(args), remat=args.remat)
   c = model.module.config
   batches, _ = _flux_batches(args, in_channels=c.in_channels, ...)
@@ -867,7 +868,7 @@ class Model:
   def merge(self, stage_params): ...              # for --save_params: joined on the host, as one stage
 
 def init_stage_params(cfg, key, stage, num_stages, layers=None) -> dict:
-  ...                                             # layer l of the whole model: fold_in(key, l)
+  ...                                             # parameter i of layer l of the whole model: fold_in(ks[i], l)
 ```
 
 - **A layer draws its weights from the seed and from its index in the whole model.** A stage
@@ -1007,7 +1008,7 @@ def _maxtext(args, parallelism, make_optimizer):
   parallelism = _takes(args.model, parallelism)                     # DP and FSDP alone
   ...
   mesh = mt.mesh(cfg, parallelism.devices)                          # MaxText's axis names
-  model = mt.AdapterModel(AdapterConfig("maxtext", name, tuple(overrides.items())), cfg, mesh,
+  model = mt.AdapterModel(_adapter_config(args, "maxtext"), cfg, mesh,
                           attention=_routed_attention(), fsdp=parallelism.fsdp_parallel > 1)
   layout = make_layout(args, parallelism, model, make_optimizer(model.decays), tokens, tokens,
                        split_batch, mesh=mesh)
@@ -1134,7 +1135,9 @@ each other, and `main` never has one of them without the other. What changes for
 | Models | 1 and 2 | the run options `--dtype`, `--freeze`, `--image_tiles`, `--timestep_mean` and `--timestep_std` as flags of their own; a checkpoint records the model's configuration, and a run with another one does not resume from it |
 | Parallelism | 3 to 5 | the flags of 3.1 and 4.1 in place of `--parallel`, `--stage_fsdp` and `--stages_per_mesh`. With no flag a run is FSDP on one device mesh, where today's default is a pipeline of two stages. Llama's pipeline, with tensor parallelism, FSDP inside stages and the reduction of gradients once per step, runs through the layout functions of every model. A degree of tensor parallelism that a model does not take is refused, a run reports the parameters that FSDP left unsharded, and `--show_placement` is new. A seed gives other initial weights than before, the same for every cut of the model |
 
-`python -m jax_titan.trainer.train --help` has the flags of today.
+`python -m jax_titan.trainer.train --help` lists the flags. The generation commands move with
+their models into packages: `python -m jax_titan.models.ideogram.generate` and
+`python -m jax_titan.models.command_a.generate`.
 
 **Compatibility with `main`.** For the runs of today, Llama's pipeline first:
 
@@ -1142,7 +1145,9 @@ each other, and `main` never has one of them without the other. What changes for
 - **A checkpoint of `main` is converted once, by a tool,** and the trainer reads the new form
   alone. A checkpoint holds one tree for each stage already, so its arrays stay and the tool
   rewrites its record (4.2.3). Llama without a pipeline is the exception: its checkpoint holds
-  one tree for the whole model, which becomes its one stage.
+  one tree for the whole model, which becomes its one stage. The tool refuses a checkpoint
+  whose frozen parameters came from a seed: it does not hold them, and a seed gives other
+  weights now.
 - **A command of today has a translation that trains the same.** The flags and the defaults
   change (3.1, 4.1), and the documentation has the table from today's commands to the new ones.
   The pull request is accepted when a command of today and its translation compile the same
