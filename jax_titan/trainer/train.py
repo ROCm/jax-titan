@@ -236,13 +236,13 @@ def parse_args(argv=None):
   )
   parser.add_argument(
       "--eval_samples", type=int, default=0,
-      help="Token models: sequences per validation pass, the same ones every pass, in "
+      help="Llama: sequences per validation pass, the same ones every pass, in "
       "batches of --eval_batch_size; default --eval_batches batches.",
   )
   parser.add_argument(
       "--eval_batch_size", type=int, default=0,
-      help="Token models: sequences per validation batch, a multiple of the data-parallel "
-      "ranks; default one step's batch.",
+      help="Llama: sequences per validation batch, a multiple of the devices of the data "
+      "axis; default one step's batch, the only size a pipeline takes.",
   )
   parser.add_argument(
       "--target_eval_loss", type=float, default=0.0,
@@ -417,7 +417,8 @@ def main(argv=None, listeners=()):
   if args.run_dir and not args.log_file:
     index = jax.process_index()
     args.log_file = os.path.join(args.run_dir, f"train.p{index}.jsonl" if index else "train.jsonl")
-  log = records.Log(args.log_file, listeners)
+  # --show_placement is no attempt of a run: it writes no record.
+  log = records.Log(None if args.show_placement else args.log_file, listeners)
   launch = os.environ.get("JAX_TITAN_LAUNCH_TIME")
   log.event(
       "start", launch_time=float(launch) if launch else None,
@@ -480,10 +481,7 @@ def main(argv=None, listeners=()):
       tokens_per_step=work.tokens_per_step, flops_per_step=work.flops_per_step,
       hardware_flops_per_step=work.hardware_flops_per_step, placement=layout.placement,
       config=config,
-      parallelism={
-          k: getattr(parallelism, k) for k in (
-              "pipeline_parallel", "data_parallel", "fsdp_parallel", "tensor_parallel",
-              "num_stages", "stage_layers", "schedule", "reduce_grads", "per_device")},
+      parallelism={k: getattr(parallelism, k) for k in records.PARALLELISM},
       fsdp_unsharded_bytes=sum(b for _, _, b in left),
   )
   if args.run_dir and jax.process_index() == 0:
@@ -518,12 +516,8 @@ def main(argv=None, listeners=()):
       raise ValueError(
           f"{args.checkpoint_dir} was written before checkpoints recorded the stages of the "
           "model: convert it once with python -m jax_titan.trainer.convert_checkpoint")
-    if meta["model"] != args.model or meta["stages"] != stages:
-      raise ValueError(
-          f"the checkpoint holds {meta['model']} in stages of {meta['stages']} parameters, "
-          f"not {args.model} in stages of {stages}: resume with the same --num_stages and "
-          "--stage_layers")
-    (params, opt_states), meta = ckpt.restore(start, layout.abstract_state)
+    if meta["model"] != args.model:
+      raise ValueError(f"the checkpoint holds {meta['model']}, not {args.model}")
     # A checkpoint written before configurations were recorded has none.
     saved = meta.get("config", config)
     if saved != config:
@@ -538,6 +532,12 @@ def main(argv=None, listeners=()):
           f"and this one would take them from {frozen_from}: resume with the same --init_from "
           "and --seed"
       )
+    if meta["stages"] != stages:
+      raise ValueError(
+          f"the checkpoint holds {meta['model']} in stages of {meta['stages']} parameters, "
+          f"not {args.model} in stages of {stages}: resume with the same --num_stages and "
+          "--stage_layers")
+    (params, opt_states), _ = ckpt.restore(start, layout.abstract_state)
     state_s = time.time() - t0
     print(f"restored step {start} from {args.checkpoint_dir} in {state_s:.1f}s", flush=True)
   else:

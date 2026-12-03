@@ -160,10 +160,6 @@ def resolve(
     raise ValueError(
         f"--num_stages={num_stages} does not split over --pipeline_parallel={pipeline_parallel} "
         "device meshes")
-  if reduce_grads not in (None, "microbatch", "step"):
-    raise ValueError(f"--reduce_grads={reduce_grads!r}; expected microbatch or step")
-  if per_device not in ("vmap", "shard_map"):
-    raise ValueError(f"--per_device={per_device!r}; expected vmap or shard_map")
   if pipeline_parallel == 1 and (reduce_grads == "step" or per_device != "vmap"):
     raise ValueError(
         "--reduce_grads=step and --per_device say how a pipeline reduces its gradients: "

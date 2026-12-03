@@ -19,7 +19,6 @@ Ideogram 4 is trained on structured JSON captions; plain text works less well.
 
 import argparse
 import math
-import os
 import pathlib
 import statistics
 import time
@@ -145,7 +144,10 @@ def main(argv=None):
   if args.resolution % 16:
     parser.error("--resolution must be a multiple of 16")
   if args.platform:
-    os.environ["JAX_PLATFORMS"] = args.platform
+    import jax  # pylint: disable=g-import-not-at-top
+
+    # The package has imported JAX by now, which reads JAX_PLATFORMS when imported.
+    jax.config.update("jax_platforms", args.platform)
 
   from PIL import Image  # pylint: disable=g-import-not-at-top
 

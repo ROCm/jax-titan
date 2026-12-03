@@ -8,22 +8,17 @@ with other degrees, and with or without a pipeline over the same stages.
 `stage_sizes` is the record of the cut that a checkpoint carries.
 """
 
+import math
 import pathlib
 
 import jax
 import orbax.checkpoint as ocp
 
 
-def abstract_like(tree):
-  """ShapeDtypeStructs with the shapes, dtypes and shardings of `tree`."""
-  return jax.tree.map(
-      lambda x: jax.ShapeDtypeStruct(x.shape, x.dtype, sharding=x.sharding), tree
-  )
-
-
 def stage_sizes(stage_params) -> list[int]:
-  """The number of parameters of each stage: the record of a model's cut."""
-  return [sum(int(x.size) for x in jax.tree.leaves(stage)) for stage in stage_params]
+  """The number of parameters of each stage: the record of a model's cut. The
+  leaves are arrays, ShapeDtypeStructs or Orbax's metadata of arrays."""
+  return [sum(math.prod(x.shape) for x in jax.tree.leaves(stage)) for stage in stage_params]
 
 
 class Checkpointer:

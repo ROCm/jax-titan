@@ -138,7 +138,7 @@ def _on_pair(fn):
   return lambda pair, *args: fn(_merged(*pair), *args)
 
 
-def _copy_axes(model: contract.Model, params):
+def copy_axes(model: contract.Model, params):
   """Where each device's copy of a parameter is stacked: after a leading
   `layers` axis, which the model scans over, and in front otherwise."""
   import jax  # pylint: disable=g-import-not-at-top
@@ -257,8 +257,6 @@ def make_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
   """
   if parallelism.pipeline_parallel == 1:
     return spmd_layout(args, parallelism, model, optimizer, inputs, targets, split_batch, mesh)
-  if mesh is not None:
-    raise NotImplementedError("a pipeline runs on the device meshes of the Parallelism")
   return mpmd_layout(args, parallelism, model, optimizer, inputs, targets, split_batch)
 
 
@@ -293,15 +291,11 @@ def mpmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
   stage_fns = [ops.for_stage(fn, i) for i, fn in enumerate(model.stage_fns())]
   if frozen:
     stage_fns = [_on_pair(fn) for fn in stage_fns]
-  copy_axes = None
+  axes = None
   if parallelism.reduce_grads == "step":
-    if frozen:
-      raise NotImplementedError(
-          "a pipeline with frozen parameters reduces its gradients in every microbatch: "
-          "--reduce_grads=microbatch")
-    copy_axes = [_copy_axes(model, p) for p in abstract_state[0]]
+    axes = [copy_axes(model, p) for p in abstract_state[0]]
   train_step = jt_mpmd.make_train_step(
-      stage_fns, optimizer, max_grad_norm=args.max_grad_norm, copy_axes=copy_axes,
+      stage_fns, optimizer, max_grad_norm=args.max_grad_norm, copy_axes=axes,
       param_specs=param_specs, mesh=meshes[0], per_device=parallelism.per_device)
   scalar = NamedSharding(meshes[-1], P())
   jitted = mpmd.jit(

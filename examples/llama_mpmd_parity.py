@@ -75,6 +75,7 @@ def main(argv=None):
   from jax_titan import mpmd as jt_mpmd  # pylint: disable=g-import-not-at-top
   from jax_titan import parallel  # pylint: disable=g-import-not-at-top
   from jax_titan.models import llama  # pylint: disable=g-import-not-at-top
+  from jax_titan.trainer import layout  # pylint: disable=g-import-not-at-top
   from shardy.integrations.python.jax import mpmd  # pylint: disable=g-import-not-at-top
 
   P = jax.sharding.PartitionSpec  # pylint: disable=invalid-name
@@ -154,7 +155,7 @@ def main(argv=None):
   tgt_sh = NamedSharding(meshes[-1], P(None, jt_mpmd.DATA_AXIS, None))
   copy_axes = None
   if parallelism.reduce_grads == "step":
-    copy_axes = [llama.device_copy_axes(p) for p in host_params]
+    copy_axes = [layout.copy_axes(model, p) for p in host_params]
   train_step = jt_mpmd.make_train_step(
       stage_fns, optimizer, max_grad_norm=args.max_grad_norm, copy_axes=copy_axes,
       param_specs=[s[0] for s in specs], mesh=meshes[0], per_device=parallelism.per_device,

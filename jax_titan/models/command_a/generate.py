@@ -16,7 +16,6 @@ checkpoint's: all of the model's, or the part that a fine-tuning run trained.
 """
 
 import argparse
-import os
 import pathlib
 import time
 
@@ -98,10 +97,11 @@ def main(argv=None):
                       "checkpoint's own.")
   parser.add_argument("--platform", default="", help="cpu to run without a GPU.")
   args = parser.parse_args(argv)
-  if args.platform:
-    os.environ["JAX_PLATFORMS"] = args.platform
-
   import jax  # pylint: disable=g-import-not-at-top
+
+  if args.platform:
+    # The package has imported JAX by now, which reads JAX_PLATFORMS when imported.
+    jax.config.update("jax_platforms", args.platform)
   from jax_titan.data import command_a as data  # pylint: disable=g-import-not-at-top
   from jax_titan.models import command_a  # pylint: disable=g-import-not-at-top
   from jax_titan.models import weights as weights_lib  # pylint: disable=g-import-not-at-top

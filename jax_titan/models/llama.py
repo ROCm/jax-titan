@@ -171,27 +171,6 @@ def decays(path: tuple, leaf) -> bool:
   return path[-1].key not in ("attn_norm", "mlp_norm", "final_norm")
 
 
-def device_copy_axes(params: dict) -> dict:
-  """Axes to stack per-device parameter copies along, one per leaf.
-
-  Layer weights take axis 1, after the layer axis, where `lax.scan` batches
-  its inputs; other weights take axis 0.
-  """
-  return {k: jax.tree.map(lambda _, k=k: int(k == "layers"), v) for k, v in params.items()}
-
-
-def merge_stage_params(stage_params: Sequence[dict]) -> dict:
-  """Joins per-stage parameters into the parameters of a one-stage model."""
-  return {
-      "layers": jax.tree.map(
-          lambda *xs: jnp.concatenate(xs), *(p["layers"] for p in stage_params)
-      ),
-      "embed": stage_params[0]["embed"],
-      "final_norm": stage_params[-1]["final_norm"],
-      "lm_head": stage_params[-1]["lm_head"],
-  }
-
-
 def _rope_freqs(cfg: LlamaConfig) -> jax.Array:
   dim = cfg.head_dim
   freqs = cfg.rope_theta ** (-jnp.arange(0, dim, 2, dtype=jnp.float32) / dim)
