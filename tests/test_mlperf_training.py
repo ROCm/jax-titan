@@ -313,7 +313,7 @@ def test_synthetic_warmup_trains_from_the_initial_state(tmp_path, layout):
 @pytest.mark.parametrize("flags,message", [
     (["--target_eval_loss=3.3"], "needs validation passes"),
     (["--eval_every=1", "--eval_samples=20", "--eval_batch_size=8"], "not whole batches of 8"),
-    (["--model=command-a-plus", "--synthetic_warmup=1"], "--synthetic_warmup is for Llama"),
+    (["--model=command-a-plus", "--synthetic_warmup=1"], "takes no --synthetic_warmup"),
 ])
 def test_validation_flags_are_checked(tmp_path, flags, message):
   result, _ = _train(tmp_path, "bad", "--data=synthetic", "--steps=1", *flags, check=False)

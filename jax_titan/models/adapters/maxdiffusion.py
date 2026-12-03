@@ -71,7 +71,7 @@ def _attention_interceptor(attention: Callable):
 
 
 class AdapterModel:
-  """A MaxDiffusion denoiser called whole, as one stage for `--parallel=dp` and `fsdp`.
+  """A MaxDiffusion denoiser called whole, as one stage under data parallelism or FSDP.
 
   `init_full(seed)` gives its parameters as MaxDiffusion initializes them and
   `apply(params, x)` its prediction for a batch of `jax_titan.data.diffusion`;

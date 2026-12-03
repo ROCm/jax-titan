@@ -45,6 +45,7 @@ def test_resolve_overrides_fields_and_refuses_what_is_none():
     (["--model=llama3-test", "--freeze=embed"], "takes no --freeze"),
     (["--model=flux-dev", "--timestep_mean=0.5"], "takes no --timestep_mean"),
     (["--model=ideogram4", "--image_tiles=2"], "takes no --image_tiles"),
+    (["--model=command-a-plus", "--eval_samples=16"], "takes no --eval_samples"),
 ])
 def test_refuses_the_options_of_other_models(flags, error):
   args = train.parse_args(flags)

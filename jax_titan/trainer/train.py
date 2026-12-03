@@ -447,11 +447,6 @@ def main(argv=None, listeners=()):
     raise ValueError("--target_eval_loss needs validation passes: set --eval_every")
   if eval_count % eval_batch:
     raise ValueError(f"--eval_samples={eval_count} is not whole batches of {eval_batch}")
-  is_llama = models.MODELS.get(args.model) == "llama"
-  if (args.eval_samples or args.eval_batch_size) and not is_llama:
-    raise NotImplementedError("--eval_samples and --eval_batch_size are for Llama")
-  if args.synthetic_warmup and not is_llama:
-    raise NotImplementedError("--synthetic_warmup is for Llama")
   layout, work = builders.build(args, devices, make_optimizer)
   parallelism = layout.parallelism
   description = parallelism.describe()

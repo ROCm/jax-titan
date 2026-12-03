@@ -11,6 +11,7 @@ import sys
 import numpy as np
 import pytest
 
+from jax_titan.models import contract
 from jax_titan.models.config import AdapterConfig
 from jax_titan.observability import records
 
@@ -45,6 +46,16 @@ FAMILIES = {
     "gpt_oss": {**SMALL, "head_dim": 16, "num_local_experts": 8, "num_experts_per_tok": 2},
     "gpt2": {"vocab_size": 256, "n_embd": 64, "n_layer": 2, "n_head": 4, "n_positions": 128},
 }
+
+
+@pytest.mark.gpu
+def test_meets_the_contract():
+  import jax.numpy as jnp  # pylint: disable=g-import-not-at-top
+  from jax_titan.models.adapters import transformers as hf  # pylint: disable=g-import-not-at-top
+
+  model = hf.causal_lm(AdapterConfig("transformers", "llama"), hf.config("llama", **SMALL), seed=0,
+                       dtype=jnp.float32)
+  assert isinstance(model, contract.Model)
 
 
 @pytest.mark.gpu

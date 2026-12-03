@@ -72,7 +72,7 @@ is the pattern:
 
 ```python
 def _llama(args, parallelism, make_optimizer):
-  _options(args, "dtype")                 # refuses the run options of other models
+  _options(args, "dtype", "eval_samples", ...)  # the run options Llama takes; the others are refused
   _no_init_from(args)
   parallelism = _takes(args.model, parallelism, "stages", "pipeline_fsdp", "tensor_parallel",
                        "reduce_per_step")  # what the model has run with

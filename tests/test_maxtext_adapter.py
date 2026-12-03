@@ -11,6 +11,7 @@ import sys
 import numpy as np
 import pytest
 
+from jax_titan.models import contract
 from jax_titan.models.config import AdapterConfig
 from jax_titan.observability import records
 
@@ -39,6 +40,16 @@ WHOLE = {
     "deepseek3-tiny": {"base_num_kv_heads": 4, "base_moe_mlp_dim": 96,
                        "load_balance_loss_weight": 0.01, "moe_use_megatron_seq_aux_loss": True},
 }
+
+
+def test_meets_the_contract():
+  import jax  # pylint: disable=g-import-not-at-top
+  from jax_titan.models.adapters import maxtext as mt  # pylint: disable=g-import-not-at-top
+
+  cfg = mt.config("llama3.1-8b", **SMALL)
+  model = mt.AdapterModel(
+      AdapterConfig("maxtext", "llama3.1-8b"), cfg, mt.mesh(cfg, jax.devices()[:1]))
+  assert isinstance(model, contract.Model)
 
 
 @pytest.mark.parametrize("name", ["llama3.1-8b", "qwen3-8b", "deepseek3-tiny"])
