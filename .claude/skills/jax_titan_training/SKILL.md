@@ -161,7 +161,7 @@ tokenizer (`--data` and `--eval_data` default to Llama 3's).
   - `NotImplementedError` before compiling, naming the model (`has not run
     with FSDP inside a pipeline`, `has no stages`, `has not run with TP`) or
     hybrid sharding: the flags ask for what the model or the trainer does
-    not run; the message names the flag to write instead. Check the first
+    not run; most messages name the flag to write instead. Check the first
     log line's parallelism, or `--show_placement`, before a long run.
   - `Input signature does not match the signature of the compiled function`
     at step 1: see `jax_titan_debug`.

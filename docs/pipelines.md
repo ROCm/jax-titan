@@ -132,8 +132,11 @@ A checkpoint that does not record its stages is refused, and is converted
 once with `python -m jax_titan.trainer.convert_checkpoint DIR`. Where it
 holds one tree per stage, the tool rewrites its record in place. Where it
 holds one tree for the whole model, as a Llama checkpoint written without a
-pipeline does, `--out NEW_DIR` writes it as a model of one stage into a new
-directory. The tool runs on the CPU.
+pipeline does, `--out NEW_DIR` writes it as a model of one stage into a
+directory that does not exist yet. The tool refuses a checkpoint of a run
+that drew its frozen parameters from a seed and not from `--init_from`: a
+checkpoint does not hold frozen parameters, and a seed gives other weights
+than it did. The tool runs on the CPU.
 
 - On CPU, a run resumed from step 3 matches the uninterrupted run exactly.
 - On 8x MI355X, Llama 3.1 8B resumed from step 10 matches the uninterrupted
@@ -162,13 +165,24 @@ on this page are such translations of the commands that ran.
 | `--stage_fsdp` alone | `--pipeline_parallel=2` |
 | `--tensor_parallel=T` alone: a pipeline of two stages with data parallelism inside | `--pipeline_parallel=2 --data_parallel=D/(2T) --tensor_parallel=T` |
 | `--num_stages=N --stages_per_mesh=K`, data parallelism inside | `--pipeline_parallel=N/K --num_stages=N --data_parallel=D*K/N` |
-| `--parallel=dp --num_stages=N` | `--num_stages=N --data_parallel=D` |
-| `--parallel=fsdp --num_stages=N` | `--num_stages=N` |
+| `--parallel=dp --num_stages=N`, a model other than Llama | `--num_stages=N --data_parallel=D` |
+| `--parallel=fsdp --num_stages=N`, a model other than Llama | `--num_stages=N` |
 | `--tensor_parallel`, `--stage_layers`, `--schedule`, `--reduce_grads`, `--per_device`, `--mpmd_options` | the same |
 
+Without a pipeline, that version did not hold every model in the stages its
+flags named, and a checkpoint is tied to the stages it holds:
+
+- **Llama** was one stage under `--parallel=dp` and `fsdp`, whatever
+  `--num_stages` said: the flag chose only how the weights were drawn. Its
+  translation has no `--num_stages`.
+- **Ideogram 4 and Command A+** were two stages under `--parallel=dp` and
+  `fsdp` where `--num_stages` was not given. Their translation adds
+  `--num_stages=2`.
+
 A checkpoint of that version is converted once with `convert_checkpoint`
-([Checkpoints](#checkpoints)). A seed gives other initial weights than it did
-in that version, and the same weights for every cut of a model into stages.
+([Checkpoints](#checkpoints)), which prints the stages of every step it
+converts. A seed gives other initial weights than it did in that version, and
+the same weights for every cut of a model into stages.
 
 ## Results (2026-11-05, 8x MI355X)
 

@@ -322,7 +322,8 @@ is recomputed; XLA recomputed 70% of it.
   first-run work), and other.
 - **ETTR** (Meta FAIR, arXiv 2410.21680) is productive time over wall time.
   Productive time is the committed steps times the steady step time; committed
-  steps are those before an attempt's last save, and all of the last attempt.
+  steps are those before the checkpoint that the next attempt restored, and all
+  of the last attempt.
   The remainder is `u0`, `w_cp`, lost work (steps redone after a restart),
   validation, queue time and other. **Effective training throughput** is the
   steady tokens/s times ETTR, which is committed tokens over wall time.
