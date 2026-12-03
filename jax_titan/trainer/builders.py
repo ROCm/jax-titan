@@ -61,6 +61,14 @@ def _overrides(args) -> dict:
   return json.loads(args.model_overrides) if args.model_overrides else {}
 
 
+def _adapter_config(args, source: str) -> AdapterConfig:
+  """What a run records of an adapter model's configuration: the source, the model's name
+  there and the overrides the user gave, by name. A run option such as `--seq_len` is no
+  part of it."""
+  given = {k: tuple(v) if isinstance(v, list) else v for k, v in _overrides(args).items()}
+  return AdapterConfig(source, args.model.partition(":")[2], tuple(sorted(given.items())))
+
+
 def _options(args, *taken):
   """Refuses the run options of other models: the flags `--dtype`, `--freeze`,
   `--image_tiles`, `--timestep_mean`, `--timestep_std`, `--eval_samples`,
@@ -136,6 +144,8 @@ def _takes(model: str, parallelism, *names: str):
   if p.num_stages > 1 and "stages" not in names:
     raise NotImplementedError(
         f"{model} has no stages: no --pipeline_parallel and no --num_stages")
+  if p.stage_layers and "stages" not in names:
+    raise NotImplementedError(f"{model} has no stages: no --stage_layers")
   if pipeline and p.fsdp_parallel > 1 and "pipeline_fsdp" not in names:
     raise NotImplementedError(
         f"{model} has not run with FSDP inside a pipeline: write "
@@ -205,7 +215,7 @@ def _maxtext(args, parallelism, make_optimizer):
   cfg = mt.config(name, **overrides)
   _needs_own_tokens(args, cfg.vocab_size)
   mesh = mt.mesh(cfg, parallelism.devices)
-  model = mt.AdapterModel(AdapterConfig("maxtext", name, tuple(overrides.items())), cfg, mesh,
+  model = mt.AdapterModel(_adapter_config(args, "maxtext"), cfg, mesh,
                           attention=_routed_attention(), fsdp=parallelism.fsdp_parallel > 1)
   tokens, split_batch = _token_batches(args)
   layout = make_layout(args, parallelism, model, make_optimizer(model.decays), tokens, tokens,
@@ -235,9 +245,8 @@ def _transformers(args, parallelism, make_optimizer):
         f"compared with PyTorch through torchax: {', '.join(hf.VERIFIED)}")
   vocab_size = hf.vocab_size(cfg)
   _needs_own_tokens(args, vocab_size)
-  model = hf.causal_lm(AdapterConfig("transformers", name, tuple(overrides.items())), cfg,
-                       seed=args.seed, dtype=_dtype(args), remat=args.remat,
-                       init_from=args.init_from)
+  model = hf.causal_lm(_adapter_config(args, "transformers"), cfg, seed=args.seed,
+                       dtype=_dtype(args), remat=args.remat, init_from=args.init_from)
   tokens, split_batch = _token_batches(args)
   layout = make_layout(args, parallelism, model, make_optimizer(model.decays), tokens, tokens,
                        split_batch)
@@ -294,8 +303,8 @@ def _diffusers(args, parallelism, make_optimizer):
     raise NotImplementedError(
         f"{args.model} is diffusers' {cfg['_class_name']}, which was not compared with PyTorch "
         f"through torchax: {', '.join(hfd.FAMILIES)}")
-  model = hfd.denoiser(AdapterConfig("diffusers", name, tuple(overrides.items())), cfg,
-                       seed=args.seed, dtype=_dtype(args), remat=args.remat)
+  model = hfd.denoiser(_adapter_config(args, "diffusers"), cfg, seed=args.seed,
+                       dtype=_dtype(args), remat=args.remat)
   c = model.module.config
   batches, _ = _flux_batches(
       args, in_channels=c.in_channels, joint_attention_dim=c.joint_attention_dim,
@@ -332,7 +341,7 @@ def _maxdiffusion(args, parallelism, make_optimizer):
       "remat_policy": "FULL" if args.remat else "NONE",
       **{k: tuple(v) if isinstance(v, list) else v for k, v in _overrides(args).items()},
   }
-  reference = AdapterConfig("maxdiffusion", name, tuple(overrides.items()))
+  reference = _adapter_config(args, "maxdiffusion")
   kwargs = overrides | {k: jnp.dtype(overrides[k]) for k in ("dtype", "weights_dtype")}
   mesh, fsdp = parallelism.meshes[0], parallelism.fsdp_parallel > 1
   samples = args.microbatches * args.microbatch_size
@@ -407,10 +416,14 @@ def _llama(args, parallelism, make_optimizer):
   model = llama.Model(cfg, num_stages=parallelism.num_stages, layers=parallelism.stage_layers,
                       dtype=_dtype(args), remat=args.remat, constrain=parallelism.constrain)
   tokens, split_batch = _token_batches(args)
+  step_batch = args.microbatches * args.microbatch_size
   if parallelism.pipeline_parallel == 1:
     # One microbatch of any size: a validation batch need not have the step's.
     def split_batch(batch):
       return batch[None, :, :-1], batch[None, :, 1:]
+  elif args.eval_batch_size not in (0, step_batch):
+    raise ValueError(f"a pipeline validates batches of one step's {step_batch} sequences, "
+                     f"not --eval_batch_size={args.eval_batch_size}")
 
   layout = make_layout(args, parallelism, model, make_optimizer(model.decays), tokens, tokens,
                        split_batch)
@@ -457,8 +470,7 @@ def _ideogram(args, parallelism, make_optimizer, adapter: bool = False):
     _options(args, "dtype")
     fields = {k: tuple(v) if isinstance(v, list) else v for k, v in _overrides(args).items()}
     cfg = ig.Ideogram4Config(**fields)
-    model = ig.AdapterModel(
-        AdapterConfig("maxdiffusion", "ideogram4", tuple(fields.items())), cfg, **kwargs)
+    model = ig.AdapterModel(_adapter_config(args, "maxdiffusion"), cfg, **kwargs)
   else:
     ig = ideogram
     _options(args, "dtype", "timestep_mean", "timestep_std")

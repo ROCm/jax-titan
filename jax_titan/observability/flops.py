@@ -135,7 +135,9 @@ def communication(d: Dims, seq_len: int, stage_layers, *, microbatches: int,
   pipeline = pipeline_parallel > 1
   ranks = data_parallel * fsdp_parallel
   reductions = microbatches if pipeline and reduce_grads == "microbatch" else 1
-  local_tokens = microbatch_size // ranks * seq_len
+  # Without a pipeline the step's sequences run as one batch.
+  batches = microbatches if pipeline else 1
+  local_tokens = microbatches * microbatch_size // batches // ranks * seq_len
   out = []
   for i, (n, p) in enumerate(zip(stage_layers, stage_params(d, stage_layers))):
     # A ring all-reduce, or with FSDP an all-gather of the weights and a reduce-scatter
@@ -143,9 +145,9 @@ def communication(d: Dims, seq_len: int, stage_layers, *, microbatches: int,
     grads = 2 * (ranks - 1) / ranks * (p / tp * PARAM_BYTES) * reductions
     # Two all-reduces per layer forward (attention and MLP outputs), two backward, and
     # two more for the rematerialized forward.
-    tp_bytes = (n * microbatches * (6 if remat else 4) * 2 * (tp - 1) / tp
+    tp_bytes = (n * batches * (6 if remat else 4) * 2 * (tp - 1) / tp
                 * local_tokens * d.emb * ACT_BYTES) if tp > 1 else 0.0
-    boundary = microbatches * local_tokens * d.emb * ACT_BYTES
+    boundary = batches * local_tokens * d.emb * ACT_BYTES
     sent = boundary * ((i < num_stages - 1) + (i > 0)) if pipeline else 0.0
     out.append({"stage": i, "gradient_bytes": grads, "tensor_parallel_bytes": tp_bytes,
                 "pipeline_bytes": sent, "data_parallel": data_parallel,

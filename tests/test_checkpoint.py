@@ -87,6 +87,8 @@ def test_a_run_resumes_with_the_configuration_it_was_written_with(tmp_path):
   for name in ("other", "old"):
     (tmp_path / name).mkdir()
     shutil.copytree(tmp_path / "full" / "3", tmp_path / name / "3")
+  # Without its arrays, a checkpoint fails in Orbax as soon as anything is restored from it.
+  shutil.rmtree(tmp_path / "other" / "3" / "state")
   refused = _run(tmp_path / "other", tmp_path / "other.jsonl", *DP,
                  "--model_overrides=" + json.dumps({"norm_eps": 1e-6}))
   assert refused.returncode != 0 and "another configuration" in refused.stderr
@@ -163,6 +165,12 @@ def test_converts_a_checkpoint_of_one_tree_per_stage_in_place(tmp_path):
   stages = meta.pop("stages")
   record.write_text(json.dumps(meta | {"structure": "mpmd:2"}))
   _refused_unconverted(tmp_path / "old", tmp_path / "refused.jsonl", *flags)
+  # A checkpoint does not hold frozen parameters, and a seed gives others than it did.
+  record.write_text(json.dumps(meta | {"structure": "mpmd:2", "frozen_from": "seed 0"}))
+  refused = _convert(tmp_path / "old")
+  assert refused.returncode != 0
+  assert "took its frozen parameters from seed 0" in refused.stderr
+  record.write_text(json.dumps(meta | {"structure": "mpmd:2"}))
 
   converted = _convert(tmp_path / "old")
   assert converted.returncode == 0, converted.stdout[-2000:] + converted.stderr[-4000:]
@@ -197,6 +205,10 @@ def test_converts_a_checkpoint_of_one_tree_for_the_whole_model_into_a_new_one(tm
   refused = _convert(tmp_path / "old")
   assert refused.returncode != 0
   assert "holds one tree for the whole model: give --out" in refused.stderr
+  # A directory that exists is refused: the checkpoints in it would be removed.
+  refused = _convert(tmp_path / "old", "--out", tmp_path / "full")
+  assert refused.returncode != 0 and "exists: give a new directory" in refused.stderr
+  assert (tmp_path / "full" / "3" / "state").exists()
   converted = _convert(tmp_path / "old", "--out", tmp_path / "new")
   assert converted.returncode == 0, converted.stdout[-2000:] + converted.stderr[-4000:]
   assert f"step 3: the whole model as one stage, written to {tmp_path / 'new'}" in converted.stdout

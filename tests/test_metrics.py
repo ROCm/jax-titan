@@ -129,6 +129,11 @@ def test_flops_model_matches_the_trainer_and_balances_stages():
   assert per_microbatch["gradient_bytes"] == pytest.approx(8 * stage["gradient_bytes"])
   whole = flops.report("llama3.1-8b", pipeline_parallel=1, data_parallel=8)["stages"][0]
   assert whole["pipeline_bytes"] == 0 and whole["data_parallel"] == 8
+  # Without a pipeline the step's sequences are one batch, however they are cut.
+  tp = [flops.report("llama3.1-8b", pipeline_parallel=1, tensor_parallel=2, microbatches=m,
+                     microbatch_size=32 // m)["stages"][0]["tensor_parallel_bytes"]
+        for m in (8, 16)]
+  assert tp[0] == tp[1] > 0
 
 
 def test_bench_speedups():

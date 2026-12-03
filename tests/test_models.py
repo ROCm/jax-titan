@@ -4,7 +4,10 @@ configurations and builders, and the contract the trainer reads a model by."""
 import ast
 import dataclasses
 import importlib
+import os
 import pathlib
+import subprocess
+import sys
 
 import jax
 import optax
@@ -20,6 +23,8 @@ from jax_titan.models import ideogram
 from jax_titan.models import llama
 from jax_titan.trainer import builders
 from jax_titan.trainer import train
+
+REPO = pathlib.Path(__file__).resolve().parents[1]
 
 
 def test_every_name_has_a_configuration_and_every_configuration_a_name():
@@ -86,6 +91,36 @@ def test_models_meet_the_contract():
   ]
   for model in made:
     assert isinstance(model, contract.Model), type(model)
+
+
+def test_an_adapter_records_the_overrides_alone_by_name():
+  def recorded(*flags):
+    return builders._adapter_config(  # pylint: disable=protected-access
+        train.parse_args(["--model=maxtext:llama3.1-8b", *flags]), "maxtext")
+
+  first = recorded('--model_overrides={"vocab_size": 256, "base_emb_dim": 64}', "--seq_len=32")
+  second = recorded('--model_overrides={"base_emb_dim": 64, "vocab_size": 256}', "--seq_len=64",
+                    "--no-remat")
+  assert first == second == config.AdapterConfig(
+      "maxtext", "llama3.1-8b", (("base_emb_dim", 64), ("vocab_size", 256)))
+
+
+@pytest.mark.parametrize("package,flags", [("command_a", []),
+                                           ("ideogram", ["--out=/nonexistent/x.png"])])
+def test_generation_takes_its_platform_in_a_fresh_process(package, flags):
+  """A model's package imports JAX before its `generate` reads `--platform`."""
+  script = (
+      "import jax\n"
+      f"from jax_titan.models.{package} import generate\n"
+      "try:\n"
+      f"  generate.main(['--platform=cpu', '--checkpoint=/nonexistent', '--prompt=x', *{flags!r}])\n"
+      "except Exception:\n"
+      "  pass\n"
+      "print(jax.config.jax_platforms)\n")
+  env = {k: v for k, v in os.environ.items() if k != "JAX_PLATFORMS"}
+  result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                          check=False, cwd=REPO, env=env)
+  assert result.stdout.split() == ["cpu"], result.stdout[-500:] + result.stderr[-2000:]
 
 
 def test_no_model_imports_another():

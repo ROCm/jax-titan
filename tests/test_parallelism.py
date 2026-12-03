@@ -20,7 +20,6 @@ from jax_titan import parallel
 from jax_titan.models import command_a
 from jax_titan.models import ideogram
 from jax_titan.models import llama
-from jax_titan.observability import records
 from jax_titan.trainer import builders, train
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
@@ -139,6 +138,8 @@ def _build(*flags):
      NotImplementedError, "flux-dev has not run with TP"),
     (["--model=flux-dev", f"--model_overrides={json.dumps(FLUX)}", "--pipeline_parallel=2"],
      NotImplementedError, "flux-dev has no stages: no --pipeline_parallel and no --num_stages"),
+    (["--model=flux-dev", f"--model_overrides={json.dumps(FLUX)}", "--stage_layers=2,2"],
+     NotImplementedError, "flux-dev has no stages: no --stage_layers"),
     (["--model=ideogram4", f"--model_overrides={json.dumps(IDEOGRAM)}", "--pipeline_parallel=2"],
      NotImplementedError,
      "ideogram4 has not run with FSDP inside a pipeline: write --data_parallel=4"),
@@ -149,8 +150,8 @@ def _build(*flags):
      "--reduce_grads=microbatch"),
     (["--model=llama3-test", f"--model_overrides={json.dumps(LLAMA)}", "--tensor_parallel=4"],
      ValueError, "--tensor_parallel=4 does not divide the 2 kv_heads of llama3-test"),
-], ids=["flux-tp", "flux-pipeline", "ideogram-fsdp-pipeline", "command-a-reduce-per-step",
-        "llama-kv-heads"])
+], ids=["flux-tp", "flux-pipeline", "flux-stage-layers", "ideogram-fsdp-pipeline",
+        "command-a-reduce-per-step", "llama-kv-heads"])
 def test_a_builder_refuses_what_its_model_has_not_run_with(flags, error, message):
   with pytest.raises(error, match=re.escape(message)):
     _build(*flags)
@@ -270,6 +271,6 @@ def test_show_placement_prints_the_device_meshes_and_every_parameter_and_stops(t
   assert wq.startswith("[2, 256, 256]") and wq.endswith(str(P(None, "data", "tensor")))
   assert rows["stage 0 on mesh0:"]["embed"].endswith(str(P("data")))
   assert rows["stage 1 on mesh1:"]["lm_head"].endswith(str(P("data", "tensor")))
-  # It stops before the training state is made.
+  # It stops before the training state is made, and is no attempt of a run: no record.
   assert "initialized params" not in result.stdout and "step    0" not in result.stdout
-  assert not records.steps(records.read(log))
+  assert not log.exists()

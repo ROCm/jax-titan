@@ -13,7 +13,9 @@ per stage, and its record names the number of parameters of each stage
   pipeline. It becomes the one stage of a model without stages, in a new
   checkpoint under `--out`. This reads the whole state into host memory.
 
-Every step of the directory is converted. Runs on the CPU.
+Every step of the directory is converted. A checkpoint of a run that drew its
+frozen parameters from a seed is refused: it does not hold them, and a seed
+gives other weights now. Runs on the CPU.
 """
 
 import argparse
@@ -25,15 +27,6 @@ import sys
 
 def _is_step(path: pathlib.Path) -> bool:
   return path.is_dir() and path.name.isdigit() and (path / "meta" / "metadata").exists()
-
-
-def _sizes(stages) -> list[int]:
-  """The number of parameters of each stage, from arrays or from Orbax's
-  metadata of them."""
-  import jax  # pylint: disable=g-import-not-at-top
-  import numpy as np  # pylint: disable=g-import-not-at-top
-
-  return [sum(int(np.prod(leaf.shape)) for leaf in jax.tree.leaves(stage)) for stage in stages]
 
 
 def _record(old: dict, stages: list[int]) -> dict:
@@ -51,6 +44,8 @@ def convert(directory: str, out: str = "") -> list[str]:
   from jax_titan.trainer import checkpoint  # pylint: disable=g-import-not-at-top
 
   source = pathlib.Path(directory).absolute()
+  if out and os.path.exists(out):
+    raise FileExistsError(f"--out={out} exists: give a new directory")
   steps = sorted((p for p in source.iterdir() if _is_step(p)), key=lambda p: int(p.name))
   if not steps:
     raise ValueError(f"{source} holds no checkpoint")
@@ -63,11 +58,15 @@ def convert(directory: str, out: str = "") -> list[str]:
     if "stages" in old:
       done.append(f"step {step}: already records its stages")
       continue
+    if str(old.get("frozen_from", "")).startswith("seed "):
+      raise ValueError(
+          f"step {step} of {source} took its frozen parameters from {old['frozen_from']}, and "
+          "a seed gives other weights now: this run cannot be resumed")
     tree = reader.metadata(step_dir / "state").item_metadata.tree
     params = tree[0]
     if not isinstance(params, dict):
       # One tree per stage already: the arrays stay.
-      record = _record(old, _sizes(params))
+      record = _record(old, checkpoint.stage_sizes(params))
       tmp = record_path.with_suffix(".tmp")
       tmp.write_text(json.dumps(record))
       os.replace(tmp, record_path)
@@ -84,7 +83,8 @@ def convert(directory: str, out: str = "") -> list[str]:
     params, opt_state = reader.restore(step_dir / "state", target)
     if writer is None:
       writer = checkpoint.Checkpointer(out, save_every=1, keep=len(steps))
-    writer.save(step, ((params,), (opt_state,)), _record(old, _sizes([params])), force=True)
+    writer.save(step, ((params,), (opt_state,)),
+                _record(old, checkpoint.stage_sizes([params])), force=True)
     done.append(f"step {step}: the whole model as one stage, written to {out}")
   reader.close()
   if writer is not None:

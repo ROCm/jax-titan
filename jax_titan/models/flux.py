@@ -16,7 +16,6 @@ rotary embedding: the two give the same attention.
 
 from collections.abc import Callable
 import dataclasses
-import functools
 import math
 
 import jax
