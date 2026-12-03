@@ -10,6 +10,7 @@ import sys
 import numpy as np
 import pytest
 
+from jax_titan.models import contract
 from jax_titan.models.config import AdapterConfig
 from jax_titan.observability import records
 
@@ -28,6 +29,16 @@ SMALL_WAN = {
 pytestmark = pytest.mark.skipif(
     importlib.util.find_spec("maxdiffusion") is None, reason="needs MaxDiffusion"
 )
+
+
+def test_meets_the_contract():
+  import jax  # pylint: disable=g-import-not-at-top
+  from jax_titan.models.adapters import maxdiffusion as md  # pylint: disable=g-import-not-at-top
+
+  mesh = jax.sharding.Mesh(np.asarray(jax.devices()[:1]).reshape(1, 1), ("data", "tensor"))
+  model = md.whole_flux(
+      AdapterConfig("maxdiffusion", "flux-schnell"), md.transformer("flux-schnell"), mesh)
+  assert isinstance(model, contract.Model)
 
 
 def test_flux_kernels_decay():

@@ -11,6 +11,7 @@ import sys
 import numpy as np
 import pytest
 
+from jax_titan.models import contract
 from jax_titan.models.config import AdapterConfig
 from jax_titan.observability import records
 
@@ -26,6 +27,16 @@ SMALL = {
     "attention_head_dim": 16, "num_attention_heads": 2, "joint_attention_dim": 32,
     "pooled_projection_dim": 32, "guidance_embeds": True, "axes_dims_rope": (4, 6, 6),
 }
+
+
+@pytest.mark.gpu
+def test_meets_the_contract():
+  import jax.numpy as jnp  # pylint: disable=g-import-not-at-top
+  from jax_titan.models.adapters import diffusers as hfd  # pylint: disable=g-import-not-at-top
+
+  model = hfd.denoiser(AdapterConfig("diffusers", "FluxTransformer2DModel"),
+                       hfd.config("FluxTransformer2DModel", **SMALL), seed=0, dtype=jnp.float32)
+  assert isinstance(model, contract.Model)
 
 
 @pytest.mark.gpu

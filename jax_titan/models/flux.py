@@ -223,7 +223,7 @@ def _single_block(cfg: FluxConfig, h, p: dict, cond, cos, sin):
 
 
 class Model:
-  """FLUX.1 as one stage, for the trainer's `--parallel=dp` and `fsdp` layouts.
+  """FLUX.1 as one stage, under data parallelism or FSDP.
 
   Parameters are fp32; the model computes in `dtype`. `constrain`, when
   given, is applied to the conditioning and to the hidden states after the

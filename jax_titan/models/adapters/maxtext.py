@@ -210,7 +210,7 @@ def _beyond_the_step(cfg) -> dict:
 
 
 class AdapterModel:
-  """A MaxText model as one stage, for `--parallel=dp` and `fsdp`.
+  """A MaxText model as one stage, under data parallelism or FSDP.
 
   MaxText's `Transformer` is called whole, so nothing here depends on the
   model family. The parameters are its `nnx.Param` leaves under MaxText's

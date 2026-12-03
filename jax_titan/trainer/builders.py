@@ -63,8 +63,10 @@ def _overrides(args) -> dict:
 
 def _options(args, *taken):
   """Refuses the run options of other models: the flags `--dtype`, `--freeze`,
-  `--image_tiles`, `--timestep_mean` and `--timestep_std` but for those `taken`."""
-  for flag in ("dtype", "freeze", "image_tiles", "timestep_mean", "timestep_std"):
+  `--image_tiles`, `--timestep_mean`, `--timestep_std`, `--eval_samples`,
+  `--eval_batch_size` and `--synthetic_warmup` but for those `taken`."""
+  for flag in ("dtype", "freeze", "image_tiles", "timestep_mean", "timestep_std", "eval_samples",
+               "eval_batch_size", "synthetic_warmup"):
     if flag not in taken and getattr(args, flag) not in ("", 0, None):
       raise NotImplementedError(f"{args.model} takes no --{flag}")
 
@@ -394,7 +396,7 @@ def _llama(args, parallelism, make_optimizer):
   from jax_titan.models import llama  # pylint: disable=g-import-not-at-top
   from jax_titan.observability import flops as flops_lib  # pylint: disable=g-import-not-at-top
 
-  _options(args, "dtype")
+  _options(args, "dtype", "eval_samples", "eval_batch_size", "synthetic_warmup")
   _no_init_from(args)
   parallelism = _takes(args.model, parallelism, "stages", "pipeline_fsdp", "tensor_parallel",
                        "reduce_per_step")
