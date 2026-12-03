@@ -200,7 +200,7 @@ The comparison prints:
 
 | Speed | GPUs | Runs | Tokens/s per GPU | Spread over runs | Ratio to reference | Peak HBM per GPU (GiB) |
 |---|---|---|---|---|---|---|
-| `jax-titan` (reference) | 8 | 3 | 3,289 | 0.5% | 1.000 | 23.0 to 56.1 |
+| `jax-titan` (reference) | 8 | 3 | 3,289 | 0.5% | 1.000 | 22.9 |
 | `maxdiffusion` | 8 | 3 | 3,341 | 0.4% | 1.016 | 23.7 |
 | `diffusers` | 8 | 3 | 3,137 | 0.5% | 0.954 | 38.4 |
 
@@ -241,5 +241,5 @@ the same weights covers those.
   GPUs far more closely than the Llama runs above.
 - **The three run at about the same speed**: MaxDiffusion's at 1.016 times
   JAX-Titan's tokens/s per GPU and diffusers' at 0.954. JAX-Titan's model
-  peaks at 56.1 GiB on its first GPU, where its random weights are drawn
-  before they are sharded, and at 23.0 GiB on the others.
+  peaks at 22.9 GiB on every GPU, a number of 2026-12-03 from the same
+  command: its random weights are drawn on the GPUs that hold them.
