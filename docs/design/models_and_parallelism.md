@@ -1,9 +1,8 @@
 # RFC: models and parallelism
 
-How a model is defined, how it gets into the trainer, and how a run is made parallel. Sections 1
-and 2 are what the code implements. Sections 3 to 5 are a proposal, which the code does not
-implement yet: data parallelism (DP), fully sharded data parallelism (FSDP), tensor parallelism
-(TP) and pipeline parallelism (PP) on one node.
+How a model is defined, how it gets into the trainer, and how a run is made parallel: data
+parallelism (DP), fully sharded data parallelism (FSDP), tensor parallelism (TP) and pipeline
+parallelism (PP) on one node. The code implements every section.
 
 ## Contents
 
@@ -22,7 +21,7 @@ implement yet: data parallelism (DP), fully sharded data parallelism (FSDP), ten
   - [2.4 transformers](#24-transformers)
   - [2.5 diffusers](#25-diffusers)
   - [2.6 A model's way into the trainer](#26-a-models-way-into-the-trainer)
-- [3. SPMD: DP, FSDP and TP (proposed)](#3-spmd-dp-fsdp-and-tp-proposed)
+- [3. SPMD: DP, FSDP and TP](#3-spmd-dp-fsdp-and-tp)
   - [3.1 The flags](#31-the-flags)
   - [3.2 From the flags to the program](#32-from-the-flags-to-the-program)
     - [3.2.1 The `Parallelism`](#321-the-parallelism)
@@ -30,7 +29,7 @@ implement yet: data parallelism (DP), fully sharded data parallelism (FSDP), ten
     - [3.2.3 The tensor placement](#323-the-tensor-placement)
     - [3.2.4 The program](#324-the-program)
   - [3.3 A model's part: logical axes](#33-a-models-part-logical-axes)
-- [4. MPMD: PP (proposed)](#4-mpmd-pp-proposed)
+- [4. MPMD: PP](#4-mpmd-pp)
   - [4.1 The flags](#41-the-flags)
   - [4.2 From the flags to the program](#42-from-the-flags-to-the-program)
     - [4.2.1 The `Parallelism`](#421-the-parallelism)
@@ -38,7 +37,7 @@ implement yet: data parallelism (DP), fully sharded data parallelism (FSDP), ten
     - [4.2.3 The tensor placement](#423-the-tensor-placement)
     - [4.2.4 The program](#424-the-program)
   - [4.3 A model's part: stages](#43-a-models-part-stages)
-- [5. Models and parallelism together (proposed)](#5-models-and-parallelism-together-proposed)
+- [5. Models and parallelism together](#5-models-and-parallelism-together)
   - [5.1 The `Parallelism`](#51-the-parallelism)
   - [5.2 The builder](#52-the-builder)
   - [5.3 The layout](#53-the-layout)
@@ -52,16 +51,15 @@ implement yet: data parallelism (DP), fully sharded data parallelism (FSDP), ten
 
 A run names a model and the parallelism it asks for. The model says what can be made parallel, and
 the `Parallelism` what the run asks for. The trainer puts the two together in a `Layout`: the
-training state as it is placed on the devices, and the function that runs one training step. The
-dashed box is the proposal of sections 3 to 5.
+training state as it is placed on the devices, and the function that runs one training step.
 
 <p align="center">
-  <img src="../images/models_and_parallelism.png" width="760" alt="Overview of the design. The JAX-Titan trainer takes a model's name and the flags of parallelism. The model, a JAX-Titan model or an adapter model behind one contract of parameters, stage functions and logical axes, says what can be made parallel. The Parallelism, which is proposed, says what the run asks for: DP, FSDP, TP and PP as degrees, stages and meshes. The two meet in the placed state and the training step, the Layout of the code. The step is one program of JAX JIT or Shardy MPMD, which XLA, IFRT and ROCm run.">
+  <img src="../images/models_and_parallelism.png" width="760" alt="Overview of the design. The JAX-Titan trainer takes a model's name and the flags of parallelism. The model, a JAX-Titan model or an adapter model behind one contract of parameters, stage functions and logical axes, says what can be made parallel. The Parallelism says what the run asks for: DP, FSDP, TP and PP as degrees, stages and meshes. The two meet in the placed state and the training step, the Layout of the code. The step is one program of JAX JIT or Shardy MPMD, which XLA, IFRT and ROCm run.">
 </p>
 
 Section 1 has the model and its contract (1.3). Sections 3 and 4 have the way from the flags to
 the program, and section 5 puts a model and a `Parallelism` together. Section 6 has what the
-proposal leaves out and what is open, and section 7 the pull request.
+design leaves out and what is open, and section 7 the pull request.
 
 ## 1. Models
 
@@ -97,23 +95,24 @@ Left out on purpose:
 Every builder has the same signature:
 
 ```python
-def _llama(args, devices, make_optimizer) -> tuple[Layout, Workload]: ...
+def _llama(args, parallelism, make_optimizer) -> tuple[Layout, Workload]: ...
 ```
 
 | | | What it is |
 |---|---|---|
 | in | `args` | every flag of the run |
-| in | `devices` | the devices of the run, `jax.devices()` |
+| in | `parallelism` | the `Parallelism` of the run (5.1): its degrees, its stages and its device meshes |
 | in | `make_optimizer` | the trainer's function: `make_optimizer(decays)` gives the optimizer |
 | out | `Layout` | how the training state is placed and stepped: `init`, `abstract_state`, `step`, `input_spec`, `target_spec`, `put_batch`, `structure`, `placement`, `eval_step`, `export`, `frozen` |
 | out | `Workload` | what one step processes: `num_params`, `tokens_per_step`, `flops_per_step`, `hardware_flops_per_step`, `vocab_size`, `next_batch`, `data` |
 
-`Layout` and `Workload` are the dataclasses of `trainer/layout.py`, as today but for one new field,
-the model's `config` on `Layout` (1.4).
+`Layout` and `Workload` are the dataclasses of `trainer/layout.py`. `Layout` has three fields more
+than today: the model's `config` (1.4), the run's `parallelism` (5.3), and `abstract_frozen`, the
+shapes of the frozen parameters.
 
-The model object is not returned. A builder makes the model and gives it to a layout function of
-the trainer, `spmd_layout` or `mpmd_layout`, which reads it through the contract (1.3) and closes
-it into the `Layout`. The trainer's loop holds a `Layout` and a `Workload`, and no model.
+The model object is not returned. A builder makes the model and gives it to `make_layout` (5.3),
+which reads it through the contract (1.3) and closes it into the `Layout`. The trainer's loop holds
+a `Layout` and a `Workload`, and no model.
 
 The table that finds a builder and the trainer's one entry are in the same file. The entry keeps
 today's signature:
@@ -132,8 +131,9 @@ BUILDERS = {                            # module of the model (1.5) -> its build
 }
 
 def build(args, devices, make_optimizer) -> tuple[Layout, Workload]:
-  ...                                   # the checks that name no model, as today
-  return BUILDERS[models.module_of(args.model)](args, devices, make_optimizer)
+  parallelism = parallel.resolve(devices, ...)    # the Parallelism of the run (5.2)
+  ...                                   # the batch divides along the data axis
+  return BUILDERS[models.module_of(args.model)](args, parallelism, make_optimizer)
 ```
 
 Adding a model is its module, one builder, and its names in the table of names (1.5).
@@ -214,8 +214,7 @@ SOURCES = {                             # --model=<source>:<name> -> the adapter
 }
 ```
 
-- **The trainer** has one builder per module of this table (`BUILDERS`, 1.2). Planning and the
-  other tools look a name up in the same table.
+- **The trainer** has one builder per module of this table (`BUILDERS`, 1.2).
 - **A test** holds the table and the modules' `CONFIGS` together in both directions: a
   configuration that is not in the table fails, and so does a name without a configuration.
 - **The help of `--model`** is made from the table.
@@ -236,7 +235,7 @@ jax_titan/
   trainer/
     train.py                 the loop
     builders.py              BUILDERS, build, the builders of JAX-Titan models and of adapters
-    layout.py                Layout, Workload, spmd_layout, mpmd_layout: moved from adapters.py as they are
+    layout.py                Layout, Workload, make_layout: the layout functions (5.3)
 ```
 
 - A model becomes a package once it has more than its definition: published weights, generation.
@@ -245,7 +244,7 @@ jax_titan/
 
 ## 2. Models: examples
 
-Each example is today's code with the changes of section 1; `...` stands for what is left out.
+Each example is the code, shortened: `...` stands for what is left out.
 
 ### 2.1 A JAX-Titan model: Llama
 
@@ -266,7 +265,7 @@ CONFIGS = {
     "llama3-test": LlamaConfig(vocab_size=128256, emb_dim=256, num_layers=4, ...),
 }
 
-def init_stage_params(cfg, key, stage, num_stages) -> dict: ...   # fp32 parameters of one stage
+def init_stage_params(cfg, key, stage, num_stages, layers=None) -> dict: ...  # fp32 parameters of one stage
 def logical_axes(path, leaf): ...
 def decays(path, leaf) -> bool:
   return path[-1].key not in ("attn_norm", "mlp_norm", "final_norm")
@@ -278,35 +277,27 @@ class Model:
   logical_axes = staticmethod(logical_axes)
   decays = staticmethod(decays)
 
-  def __init__(self, config, *, dtype=jnp.bfloat16, remat=True, constrain=None):
-    self.config, self.dtype, self._remat, self._constrain = config, dtype, remat, constrain
-
-  def init(self, seed=0):
-    return (jax.jit(lambda key: init_stage_params(self.config, key, 0, 1))(jax.random.key(seed)),)
-
-  def abstract(self, seed=0):
-    return (jax.eval_shape(lambda: init_stage_params(self.config, jax.random.key(seed), 0, 1)),)
-
-  def stage_fns(self):
-    return [functools.partial(stage_forward, cfg=self.config, stage=0, num_stages=1, remat=self._remat,
-                              constrain=self._constrain, compute_dtype=self.dtype)]
+  def __init__(self, config, *, num_stages=1, layers=None, dtype=jnp.bfloat16, remat=True,
+               constrain=None): ...
+  def init(self, seed=0): ...                     # init_stage_params for every stage
+  def abstract(self, seed=0): ...                 # the shapes of init(seed)
+  def stage_fns(self): ...                        # stage_forward for every stage
 ```
 
-`init_stage_params` and `stage_forward` keep their stage arguments: Llama runs as one stage until
-its pipeline returns.
+`init_stage_params` and `stage_forward` take a stage, and the class takes the number of stages
+(4.3).
 
 ```python
 # jax_titan/trainer/builders.py
-def _llama(args, devices, make_optimizer):
-  _one_stage(args, ops=True)                      # Llama has no pipeline yet
+def _llama(args, parallelism, make_optimizer):
+  ...                                             # what Llama takes of the Parallelism (5.2)
   cfg = config.resolve(llama, args.model, overrides=_overrides(args))
   _needs_own_tokens(args, cfg.vocab_size)
-  mesh = _data_mesh(devices)
-  model = llama.Model(cfg, dtype=_dtype(args), remat=args.remat,
-                      constrain=_keep_batch_sharded(mesh))
-  tokens, _ = _token_batches(args)                # the spec of a step's token windows
-  layout = spmd_layout(args, mesh, model, make_optimizer(model.decays), tokens, tokens,
-                       lambda batch: (batch[None, :, :-1], batch[None, :, 1:]))
+  model = llama.Model(cfg, num_stages=parallelism.num_stages, layers=parallelism.stage_layers,
+                      dtype=_dtype(args), remat=args.remat, constrain=parallelism.constrain)
+  tokens, split_batch = ...                       # the specification and the split of a step's token windows
+  layout = make_layout(args, parallelism, model, make_optimizer(model.decays), tokens, tokens,
+                       split_batch)
   work = Workload(num_params=cfg.num_params(), tokens_per_step=..., flops_per_step=...,
                   vocab_size=cfg.vocab_size, hardware_flops_per_step=...)
   return layout, work
@@ -335,17 +326,18 @@ class AdapterModel:                               # today's WholeModel
 
 ```python
 # jax_titan/trainer/builders.py
-def _maxtext(args, devices, make_optimizer):
+def _maxtext(args, parallelism, make_optimizer):
   name = args.model.partition(":")[2]
-  _one_stage(args, ops=True)
+  parallelism = _takes(args.model, parallelism)   # DP and FSDP alone (5.2)
   overrides = {"remat_policy": "full", **_overrides(args), "max_target_length": args.seq_len}
   cfg = mt.config(name, **overrides)              # MaxText's own configuration
   _needs_own_tokens(args, cfg.vocab_size)
-  mesh = mt.mesh(cfg, devices)                    # MaxText's own mesh
+  mesh = mt.mesh(cfg, parallelism.devices)        # MaxText's own mesh
   model = mt.AdapterModel(AdapterConfig("maxtext", name, tuple(overrides.items())), cfg, mesh,
-                          attention=_routed_attention(), fsdp=args.parallel == "fsdp")
+                          attention=_routed_attention(), fsdp=parallelism.fsdp_parallel > 1)
   tokens, split_batch = _token_batches(args)
-  layout = spmd_layout(args, mesh, model, make_optimizer(model.decays), tokens, tokens, split_batch)
+  layout = make_layout(args, parallelism, model, make_optimizer(model.decays), tokens, tokens,
+                       split_batch, mesh=mesh)
   work = Workload(num_params=_num_params(model.abstract(args.seed)), tokens_per_step=...,
                   flops_per_step=..., vocab_size=cfg.vocab_size)
   return layout, work
@@ -374,18 +366,19 @@ def whole_wan(config, mesh, *, fsdp=False, **kwargs) -> AdapterModel: ...
 
 ```python
 # jax_titan/trainer/builders.py
-def _maxdiffusion(args, devices, make_optimizer):
+def _maxdiffusion(args, parallelism, make_optimizer):
   name = args.model.partition(":")[2]
-  _one_stage(args, ops=name not in md.WAN)
-  kwargs = {"dtype": jnp.bfloat16, "weights_dtype": jnp.float32,
-            "remat_policy": "FULL" if args.remat else "NONE", **_overrides(args)}
-  mesh, fsdp = _data_mesh(devices), args.parallel == "fsdp"
+  parallelism = _takes(args.model, parallelism)   # DP and FSDP alone (5.2)
+  overrides = {"dtype": "bfloat16", "weights_dtype": "float32",
+               "remat_policy": "FULL" if args.remat else "NONE", **_overrides(args)}
+  kwargs = overrides | {k: jnp.dtype(overrides[k]) for k in ("dtype", "weights_dtype")}
+  mesh, fsdp = parallelism.meshes[0], parallelism.fsdp_parallel > 1
   flux = md.transformer(name, **kwargs)           # Wan 2.1 goes through whole_wan in the same way
-  model = md.whole_flux(AdapterConfig("maxdiffusion", name, tuple(kwargs.items())), flux, mesh,
+  model = md.whole_flux(AdapterConfig("maxdiffusion", name, tuple(overrides.items())), flux, mesh,
                         fsdp=fsdp, attention=_routed_attention())
   batches, text_tokens = _flux_batches(args, in_channels=flux.in_channels, ...)
   inputs, targets = _batch_specs(batches)
-  layout = spmd_layout(args, mesh, model, make_optimizer(model.decays), inputs, targets,
+  layout = make_layout(args, parallelism, model, make_optimizer(model.decays), inputs, targets,
                        lambda batch: batch)
   work = Workload(num_params=_num_params(model.abstract(args.seed)), tokens_per_step=...,
                   flops_per_step=..., next_batch=batches.next_batch)
@@ -421,9 +414,9 @@ def _loss(forward, tokens, targets):
 
 ```python
 # jax_titan/trainer/builders.py
-def _transformers(args, devices, make_optimizer):
+def _transformers(args, parallelism, make_optimizer):
   name, overrides = args.model.partition(":")[2], _overrides(args)
-  _one_stage(args)
+  parallelism = _takes(args.model, parallelism)   # DP and FSDP alone (5.2)
   cfg = hf.config(name, **overrides)              # refused unless its model type is verified
   vocab_size = hf.vocab_size(cfg)
   _needs_own_tokens(args, vocab_size)
@@ -431,8 +424,8 @@ def _transformers(args, devices, make_optimizer):
                        seed=args.seed, dtype=_dtype(args), remat=args.remat,
                        init_from=args.init_from)
   tokens, split_batch = _token_batches(args)
-  layout = spmd_layout(args, _data_mesh(devices), model, make_optimizer(model.decays),
-                       tokens, tokens, split_batch)
+  layout = make_layout(args, parallelism, model, make_optimizer(model.decays), tokens, tokens,
+                       split_batch)
   work = Workload(num_params=_num_params(model.abstract(args.seed)), tokens_per_step=...,
                   flops_per_step=None, vocab_size=vocab_size)
   return layout, work
@@ -457,17 +450,17 @@ def denoiser(config, cfg, *, seed, dtype, remat=True) -> torch_bridge.AdapterMod
 
 ```python
 # jax_titan/trainer/builders.py
-def _diffusers(args, devices, make_optimizer):
+def _diffusers(args, parallelism, make_optimizer):
   name, overrides = args.model.partition(":")[2], _overrides(args)
-  _one_stage(args)
+  parallelism = _takes(args.model, parallelism)   # DP and FSDP alone (5.2)
   cfg = hfd.config(name, **overrides)             # refused unless its class is verified
   model = hfd.denoiser(AdapterConfig("diffusers", name, tuple(overrides.items())), cfg,
                        seed=args.seed, dtype=_dtype(args), remat=args.remat)
   c = model.module.config
   batches, _ = _flux_batches(args, in_channels=c.in_channels, ...)
   inputs, targets = _batch_specs(batches)
-  layout = spmd_layout(args, _data_mesh(devices), model, make_optimizer(model.decays),
-                       inputs, targets, lambda batch: batch)
+  layout = make_layout(args, parallelism, model, make_optimizer(model.decays), inputs, targets,
+                       lambda batch: batch)
   work = Workload(num_params=_num_params(model.abstract(args.seed)), tokens_per_step=...,
                   flops_per_step=None, next_batch=batches.next_batch)
   return layout, work
@@ -480,10 +473,10 @@ For `--model=llama3.1-8b`:
 
 ```
 --model=llama3.1-8b
-  -> MODELS["llama3.1-8b"] = "llama"       the table of names (1.5)
-  -> BUILDERS["llama"] = _llama            the table of builders (1.2)
-  -> _llama(args, devices, make_optimizer) makes llama.Model(cfg, ...) (2.1)
-  -> spmd_layout(args, mesh, model, ...)   closes the model into the Layout it returns
+  -> MODELS["llama3.1-8b"] = "llama"                the table of names (1.5)
+  -> BUILDERS["llama"] = _llama                     the table of builders (1.2)
+  -> _llama(args, parallelism, make_optimizer)      makes llama.Model(cfg, ...) (2.1)
+  -> make_layout(args, parallelism, model, ...)     closes the model into the Layout it returns
 ```
 
 ```python
@@ -492,18 +485,19 @@ layout, work = builders.build(args, devices, make_optimizer)
 
 # jax_titan/trainer/builders.py
 def build(args, devices, make_optimizer):
-  ...                                                      # the checks that name no model
+  parallelism = parallel.resolve(devices, ...)             # the Parallelism of the run (5.2)
   module = models.module_of(args.model)                    # "llama3.1-8b" -> "llama"
-  return BUILDERS[module](args, devices, make_optimizer)   # _llama(...)
+  return BUILDERS[module](args, parallelism, make_optimizer)   # _llama(...)
 
-def _llama(args, devices, make_optimizer):
+def _llama(args, parallelism, make_optimizer):
   ...
   model = llama.Model(cfg, ...)                            # the model object
-  layout = spmd_layout(args, mesh, model, ...)             # given to the trainer here
+  layout = make_layout(args, parallelism, model, ...)      # given to the trainer here
   return layout, work
 
-# jax_titan/trainer/layout.py
-def spmd_layout(args, mesh, model, optimizer, inputs, targets, split_batch) -> Layout:
+# jax_titan/trainer/layout.py: make_layout calls spmd_layout, or mpmd_layout for a pipeline (5.3)
+def spmd_layout(args, parallelism, model, optimizer, inputs, targets, split_batch,
+                mesh=None) -> Layout:
   ...                                                      # reads model.abstract, model.init, model.stage_fns()
   return Layout(init, abstract_state, step, ...)           # functions that hold the model
 ```
@@ -512,7 +506,7 @@ An adapter goes the same way through the other table: `--model=maxtext:llama3.1-
 `SOURCES["maxtext"] = "adapters.maxtext"`, then `BUILDERS["adapters.maxtext"] = _maxtext`, which
 makes `mt.AdapterModel(...)` (2.2).
 
-## 3. SPMD: DP, FSDP and TP (proposed)
+## 3. SPMD: DP, FSDP and TP
 
 Without a pipeline a run is one `jax.jit` program on one device mesh, in which every device runs
 the same program on its own slices: the SPMD form. A user writes a few flags. JAX-Titan derives the
@@ -687,21 +681,21 @@ What a model gives. The contract (1.3) keeps its members.
 
 Which model takes what is in 5.4.
 
-Proposed, all in `jax_titan.parallel` and with no change to a model:
+In `jax_titan.parallel`, with no change to a model:
 
-- **A degree of TP that does not divide a dimension named for it is refused.** Today the rule
-  passes over the dimension without a word.
-- **The rule is written as the table above,** where today it is two blocks of code, so that a
-  further strategy is a further row.
+- **A degree of TP that does not divide a dimension named for it is refused,** and not passed
+  over.
+- **The rule is written as the table above,** `parallel.RULE`, so that a further strategy is a
+  further row.
 - **The contract's documentation names the five logical axes** the rule reads.
-- **A run reports the parameters that FSDP left unsharded,** and their size. Today a parameter
-  that its model gives no names for, or that the degree divides on no dimension, stays a copy on
-  each device without a word.
+- **A run reports the parameters that FSDP left unsharded,** and their size: a parameter that
+  its model gives no names for, or that the degree divides on no dimension, stays a copy on each
+  device.
 
 Logical axes come from Flax. MaxText uses them with a table of rules that a user edits, where
 JAX-Titan has one fixed rule (6.1).
 
-## 4. MPMD: PP (proposed)
+## 4. MPMD: PP
 
 PP cuts the layers of the model into stages and runs each stage on a device mesh
 of its own: the MPMD form. It is no further axis. Every device mesh carries the whole
@@ -800,8 +794,9 @@ the targets on the last.
 
 A checkpoint is tied to the stages and to the layers of each, and to nothing else of the
 `Parallelism`: a run resumes with other degrees, and with or without a pipeline over the same
-stages. Today a checkpoint also tells a pipeline from none, and a tool converts a checkpoint of
-`main` (7).
+stages. Its record holds the number of parameters of each stage, which a run checks before it
+restores anything. A checkpoint of `main` also tells a pipeline from none, and a tool converts it
+(7).
 
 #### 4.2.4 The program
 
@@ -846,7 +841,7 @@ and is the reference a pipeline is tested against.
 | a pipeline | its layers cut into stages, with a parameter tree and a function for each | its class takes the number of stages and the layers of each; `init`, `abstract`, `stage_fns` |
 | `--reduce_grads=step` | stage functions that take and return one array and run on one device's slice of a microbatch, and no frozen parameter | its stage functions |
 
-Llama as the example. Its functions take a stage today (2.1), and its class gets the count:
+Llama as the example. Its functions take a stage (2.1), and its class the count:
 
 ```python
 # jax_titan/models/llama.py
@@ -869,7 +864,7 @@ class Model:
                               num_stages=self.num_stages, ...)
             for i in range(self.num_stages)]
 
-  def merge(self, stage_params): ...              # for --save_params, the parameters of one stage
+  def merge(self, stage_params): ...              # for --save_params: joined on the host, as one stage
 
 def init_stage_params(cfg, key, stage, num_stages, layers=None) -> dict:
   ...                                             # layer l of the whole model: fold_in(key, l)
@@ -881,12 +876,11 @@ def init_stage_params(cfg, key, stage, num_stages, layers=None) -> dict:
   weights for another cut. The weights of a seed are not those of `main`, with one stage too.
 - `init` is plain JAX, so that the layout can run it for a stage on that stage's device mesh
   (5.3).
-- Ideogram 4 and Command A+ have these members today. Their `init` draws the whole model on one
-  device and splits it, and changes in the same way.
+- Ideogram 4 and Command A+ have these members, and draw their layers the same way.
 
 Which model takes a pipeline is in 5.4.
 
-## 5. Models and parallelism together (proposed)
+## 5. Models and parallelism together
 
 Sections 1 and 2 have the model, and sections 3 and 4 the `Parallelism`. The trainer puts the two
 together, and each of the three owns one thing:
@@ -937,7 +931,13 @@ class Parallelism:
   mpmd_options: tuple           # Shardy MPMD's options, as pairs
   meshes: tuple                 # the device meshes, jax.sharding.Mesh, one per pipeline_parallel
 
+  @property
+  def data_axis_size(self) -> int: ...      # data_parallel * fsdp_parallel, which a batch divides
+  @property
+  def reduces_per_step(self) -> bool: ...   # a pipeline whose stages reduce once per step
+
   def constrain(self, x): ...   # keeps an activation in the batch's tensor placement (3.3)
+  def describe(self) -> str: ...            # one line for a run's log
 
 def resolve(devices, *, pipeline_parallel=1, data_parallel=1, fsdp_parallel=None,
             tensor_parallel=1, num_stages=None, stage_layers=None, schedule="ZERO_BUBBLE_H1",
@@ -949,9 +949,9 @@ def resolve(devices, *, pipeline_parallel=1, data_parallel=1, fsdp_parallel=None
 
 ### 5.2 The builder
 
-`build` resolves the `Parallelism` once and gives it to the builder in place of the devices. A
-builder reads it, and no flag of parallelism. It says what its model takes, makes the model for
-the `Parallelism`, and gives both to the layout.
+`build` resolves the `Parallelism` once and gives it to the builder. A builder reads it, and no
+flag of parallelism. It says what its model takes, makes the model for the `Parallelism`, and
+gives both to the layout.
 
 ```python
 # jax_titan/trainer/builders.py
@@ -970,7 +970,7 @@ def _llama(args, parallelism, make_optimizer):
                        "reduce_per_step")
   cfg = config.resolve(llama, args.model, overrides=_overrides(args))
   _divides(args.model, parallelism.tensor_parallel, query_heads=cfg.num_query_heads,
-           kv_heads=cfg.num_kv_heads, mlp=cfg.mlp_dim, vocab=cfg.vocab_size)
+           kv_heads=cfg.num_kv_heads, mlp_columns=cfg.mlp_dim, vocabulary_tokens=cfg.vocab_size)
   _needs_own_tokens(args, cfg.vocab_size)
   model = llama.Model(cfg, num_stages=parallelism.num_stages, layers=parallelism.stage_layers,
                       dtype=_dtype(args), remat=args.remat, constrain=parallelism.constrain)
@@ -995,8 +995,9 @@ The builders of the other models, by what differs:
 def _ideogram(args, parallelism, make_optimizer, adapter=False):    # _command_a alike
   parallelism = _takes(args.model, parallelism, "stages")           # a pipeline, with DP inside
   ...
+  constrain = parallelism.constrain if parallelism.fsdp_parallel > 1 else None
   model = ideogram.Model(cfg, num_stages=parallelism.num_stages, blocks=parallelism.stage_layers,
-                         dtype=_dtype(args), remat=args.remat, constrain=parallelism.constrain)
+                         dtype=_dtype(args), remat=args.remat, constrain=constrain)
 
 def _flux(args, parallelism, make_optimizer):
   parallelism = _takes(args.model, parallelism)                     # DP and FSDP alone
@@ -1013,6 +1014,8 @@ def _maxtext(args, parallelism, make_optimizer):
 ```
 
 - **The builder of a model without stages names nothing,** as FLUX.1's and MaxText's.
+- **Ideogram 4, Command A+ and FLUX.1 take the constraint under FSDP alone,** where it is needed,
+  and Llama always, as each did before: their steps under DP stay the programs they were.
 - **An adapter model can bring a device mesh,** as MaxText's does, under MaxText's own axis names.
   Its builder builds it over `parallelism.devices` and gives it to the model and to `make_layout`.
   No other builder makes a device mesh.
@@ -1040,12 +1043,17 @@ A layout function reads the model through the contract (1.3), and everything els
 | `init`, or `load` or `place` with `--init_from` | | the parameters, on those tensor placements |
 | `stage_fns` | the schedule, the time of the reduction, `per_device` | the step: one `jax.jit` program (3.2.4) or one Shardy MPMD program (4.2.4) |
 
-- **Both layout functions call the rule for every stage,** whatever the degrees. Today
-  `spmd_layout` calls it under FSDP alone, and `mpmd_layout` replicates every stage's parameters.
+- **Both layout functions call the rule for every stage,** whatever the degrees.
 - **The layout initializes a stage on its device mesh.** It compiles a JAX-Titan model's `init`
   with that stage's tensor placements as the outputs. A stage draws its own layers alone (4.3),
-  so its initializer computes no parameter of another stage. Today the layouts place what `init`
-  returns, which the model made on one device. An adapter model is initialized as today.
+  so its initializer computes no parameter of another stage, and no device holds more than its
+  share: on 8 GPUs, for Llama 3.1 8B, Ideogram 4 and FLUX.1 with and without a pipeline, the peak
+  of every GPU after `init` is what the state holds on it. An adapter model is initialized by its
+  library, and its parameters are then placed.
+- **A value can differ in its last bit between two tensor placements:** an initializer compiled
+  for another placement gives a few such values. `init` in plain JAX gives one set of weights for
+  every cut, bit for bit.
+- **The layout carries its `Parallelism`,** `Layout.parallelism`, which a run prints and records.
 
 ### 5.4 The strategies each model takes
 
@@ -1053,17 +1061,17 @@ A model takes what it has been run with, which is what its builder names (5.2).
 
 | Model | DP or FSDP, no pipeline | TP | PP | FSDP inside a pipeline | `--reduce_grads=step` |
 |---|---|---|---|---|---|
-| Llama, on the trainer of `main` | yes | yes | yes | yes | yes |
+| Llama | yes | yes | yes | yes | yes |
 | Ideogram 4 | yes | no; it names `heads` and `mlp` | yes | no | no: several tensors cross its stage boundary |
 | Command A+ | yes | no; it names the four | yes, with its embedding frozen | no | no: frozen parameters |
 | FLUX.1 | yes | no: it names `layers` alone | no: one stage | | |
 | an adapter model | yes | no | no | | |
-| `maxdiffusion:ideogram4` | yes | no | yes: the one adapter model with stages keeps the pipeline it has today | no | no |
+| `maxdiffusion:ideogram4` | yes | no | yes: the one adapter model with stages keeps its pipeline | no | no |
 
 - **FSDP inside a pipeline is new for every model but Llama.** With FSDP the default, a pipeline
   of Ideogram 4, of Command A+ or of `maxdiffusion:ideogram4` asks for it, and is refused until
-  the model has run with it. `--data_parallel` with the devices of one device mesh gives the
-  pipeline these models run today, with DP inside.
+  the model has run with it. `--data_parallel` with the devices of one device mesh gives these
+  models their pipeline, with DP inside.
 
 Five commands on 8 GPUs, after `python -m jax_titan.trainer.train`:
 
@@ -1098,17 +1106,16 @@ Left out of the first version:
   learning to use, and a table of what each model takes, which a tool can read without a builder,
   come after this pull request (7).
 
-Three limits of the evidence:
+Two limits of the evidence:
 
 - **No compiled step was read** for which collectives XLA issues, or for when it frees a gathered
   weight.
-- **No initializer was measured** for what a device holds at its peak (5.3).
 - **The measurements** cited are those of [../pipelines.md](../pipelines.md), taken with the
-  trainer of `main`.
+  trainer of `main`, whose steps this trainer compiles unchanged (7).
 
 ### 6.2 Open choices
 
-Each is held one way in the proposal, and a reviewer may want it the other way:
+Each is held one way in the design, and a reviewer may want it the other way:
 
 - **The default of `--reduce_grads` goes by the model:** once per step for a model that takes it,
   in every microbatch for the others (4.2.4).
@@ -1140,6 +1147,12 @@ each other, and `main` never has one of them without the other. What changes for
   change (3.1, 4.1), and the documentation has the table from today's commands to the new ones.
   The pull request is accepted when a command of today and its translation compile the same
   step: the lowered programs are compared, and a difference is explained before the merge.
+
+The last two were checked with Llama 3.1 8B on 8 GPUs. Eleven commands of `main` and their
+translations compile the same step, every module of it the same text once names and source
+locations are removed, and run at the same speed and peak memory. From one checkpoint of `main`,
+`main` and this trainer, which reads it converted, have the same loss to the last bit on the first
+step and to five digits ten steps later, with a pipeline and without one.
 
 **Issue #58.** The issue asks for one way to prepare a model for the trainer, and keeps the
 execution layout outside it. Sections 1 and 2 answer its model side with what the code already
