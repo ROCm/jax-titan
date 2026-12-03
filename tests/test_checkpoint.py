@@ -162,7 +162,7 @@ def test_converts_a_checkpoint_of_one_tree_per_stage_in_place(tmp_path):
   shutil.copytree(tmp_path / "full" / "3", tmp_path / "old" / "3")
   record = tmp_path / "old" / "3" / "meta" / "metadata"
   meta = json.loads(record.read_text())
-  stages = meta.pop("stages")
+  stages, _ = meta.pop("stages"), meta.pop("config")
   record.write_text(json.dumps(meta | {"structure": "mpmd:2"}))
   _refused_unconverted(tmp_path / "old", tmp_path / "refused.jsonl", *flags)
   # A checkpoint does not hold frozen parameters, and a seed gives others than it did.
@@ -198,7 +198,8 @@ def test_converts_a_checkpoint_of_one_tree_for_the_whole_model_into_a_new_one(tm
   written.close()
   old = checkpoint.Checkpointer(str(tmp_path / "old"))
   old.save(3, (params, opt_state),
-           {k: v for k, v in meta.items() if k != "stages"} | {"structure": "spmd"}, force=True)
+           {k: v for k, v in meta.items() if k not in ("stages", "config")}
+           | {"structure": "spmd"}, force=True)
   old.close()
   _refused_unconverted(tmp_path / "old", tmp_path / "refused.jsonl", *flags)
 

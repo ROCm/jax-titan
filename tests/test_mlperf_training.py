@@ -241,6 +241,9 @@ def test_layouts_agree_under_mlperf_adamw(tmp_path):
   dp = _losses(tmp_path, "--data_parallel=8")
   assert len(dp) == 8 and dp[-1] < dp[0]
   np.testing.assert_allclose(_losses(tmp_path, "--fsdp_parallel=8"), dp, rtol=1e-5)
+  np.testing.assert_allclose(
+      _losses(tmp_path, "--pipeline_parallel=2", "--data_parallel=4", "--schedule=ONE_FWD_ONE_BWD"),
+      dp, rtol=1e-3)
 
 
 def _megatron_data(tmp_path):
@@ -293,7 +296,8 @@ def test_validation_loss_is_the_mean_over_tokens(tmp_path):
 
 
 @pytest.mark.parametrize("layout", [["--data_parallel=8"],
-                                    ["--data_parallel=1", "--fsdp_parallel=8"]])
+                                    ["--data_parallel=1", "--fsdp_parallel=8"],
+                                    ["--pipeline_parallel=2", "--data_parallel=4"]])
 def test_synthetic_warmup_trains_from_the_initial_state(tmp_path, layout):
   """Warm-up steps and a validation pass on synthetic tokens leave no trace: the run
   then trains and validates as one without them, and its clock starts after them."""
