@@ -95,9 +95,8 @@ their records are in the repository.
 ## Performance
 
 With FSDP on 8 MI350X the recipe's command runs at 3,289 tokens/s per GPU,
-the median of three runs that differ by 0.5%, and its GPUs peak at 23.0 GiB,
-the first at 56.1. In fp32 the peaks are 25.5 GiB, 56.1 on the first, and
-186.8 GiB under data parallelism on one GPU.
+the median of three runs that differ by 0.5%, and every GPU peaks at 22.9 GiB.
+In fp32 the peak is 25.4 GiB, and 186.8 GiB under data parallelism on one GPU.
 [adapters/comparison.md](../adapters/comparison.md#flux1-dev)
 has the speed of the two adapters' FLUX.1 beside it. Other GPU counts and
 `flux-schnell` were not measured.
@@ -110,7 +109,5 @@ has the speed of the two adapters' FLUX.1 beside it. Other GPU counts and
   images yet.
 - No pipeline: the model trains with FSDP or data parallelism in one
   program, on one node, without tensor parallelism.
-- The random weights are drawn on the first GPU and then sharded, as
-  Ideogram 4's and Command A+'s are, which is that GPU's 56.1 GiB under FSDP.
 - Not checked: FLUX.1-schnell's prediction and training at full size, and
   providers of `jax_titan.ops` other than `native`.
