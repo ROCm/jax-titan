@@ -235,6 +235,19 @@ def test_command_a_draws_the_same_weights_for_every_cut(num_stages, layers):
   _assert_equal(model.merge(stages), whole)
 
 
+def test_a_run_names_the_parameters_that_fsdp_left_unsharded():
+  # 260 is no multiple of the 8 devices, so the norms, of that one size, stay whole.
+  result = subprocess.run(
+      [sys.executable, "-m", "jax_titan.trainer.train", "--platform=cpu", "--model=llama3-test",
+       "--model_overrides=" + json.dumps(LLAMA | {"emb_dim": 260}), "--data=synthetic",
+       "--seq_len=32", "--microbatches=2", "--microbatch_size=8", "--show_placement"],
+      capture_output=True, text=True, check=False, cwd=REPO, env=dict(os.environ))
+  assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-4000:]
+  (line,) = [l for l in result.stdout.splitlines() if l.startswith("FSDP left")]
+  assert line.startswith("FSDP left 3 parameters unsharded")
+  assert line.endswith("final_norm, layers/attn_norm, layers/mlp_norm")
+
+
 def test_show_placement_prints_the_device_meshes_and_every_parameter_and_stops(tmp_path):
   log = tmp_path / "train.jsonl"
   result = subprocess.run(

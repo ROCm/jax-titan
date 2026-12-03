@@ -60,21 +60,22 @@ def test_llama_parity(flags):
 
 def _four_steps(flags):
   """Four SGD steps of the trainer's layout for `flags`, on random token windows: the layout,
-  its stages' parameters on the host before the steps, the parameters after them and the
-  losses."""
+  its stages' parameters on the host before the steps, the parameters after them, the
+  losses and the gradient norms."""
   args = train.parse_args(flags)
   layout, work = builders.build(args, jax.devices(), lambda decays=None: optax.sgd(0.1))
-  (params, opt_states), losses = layout.init(), []
+  (params, opt_states), losses, norms = layout.init(), [], []
   frozen = (layout.frozen(),) if layout.frozen else ()
   initial = jax.device_get(params)
   for step in range(4):
     batch = np.random.default_rng(step).integers(
         0, work.vocab_size, (args.microbatches * args.microbatch_size, args.seq_len + 1),
         dtype=np.int32)
-    params, opt_states, loss, _ = layout.step(
+    params, opt_states, loss, norm = layout.step(
         params, opt_states, *frozen, *layout.put_batch(batch))
     losses.append(float(loss))
-  return layout, initial, params, losses
+    norms.append(float(norm))
+  return layout, initial, params, losses, norms
 
 
 def _assert_close(a, b, **kwargs):
@@ -96,12 +97,13 @@ def test_command_a_frozen_parity():
       "--reduce_grads=microbatch"]
 
   def run(*layout_flags):
-    layout, _, params, losses = _four_steps([*flags, *layout_flags])
-    return losses, layout.export(params)
+    layout, _, params, losses, norms = _four_steps([*flags, *layout_flags])
+    return losses, norms, layout.export(params)
 
-  (losses, params), (reference, expected) = (
+  (losses, norms, params), (reference, expected_norms, expected) = (
       run("--pipeline_parallel=2", "--data_parallel=4"), run("--data_parallel=8"))
   np.testing.assert_allclose(losses, reference, rtol=1e-5)
+  np.testing.assert_allclose(norms, expected_norms, rtol=1e-5)
   assert sorted(params["layers"]) == sorted(expected["layers"]) and "w_gate" not in params["layers"]
   _assert_close(params, expected, rtol=1e-5, atol=1e-7)
 
@@ -112,6 +114,7 @@ LLAMA = ["--model=llama3-test", '--model_overrides={"vocab_size": 1024}', "--dty
 
 @pytest.mark.parametrize("flags,num_stages", [
     (["--pipeline_parallel=2"], 2),
+    (["--pipeline_parallel=2", "--reduce_grads=microbatch"], 2),
     (["--pipeline_parallel=2", "--data_parallel=4", "--reduce_grads=microbatch"], 2),
     (["--pipeline_parallel=2", "--tensor_parallel=2"], 2),
     (["--pipeline_parallel=2", "--num_stages=4", "--schedule=CIRCULAR", "--data_parallel=4",
@@ -119,13 +122,15 @@ LLAMA = ["--model=llama3-test", '--model_overrides={"vocab_size": 1024}', "--dty
 ], ids=lambda f: " ".join(f) if isinstance(f, list) else None)
 def test_llama_pipeline_matches_its_stages_without_a_pipeline(flags, num_stages):
   """The trainer's Llama pipeline against the same stages in one `jax.jit` program."""
-  layout, initial, params, losses = _four_steps([*LLAMA, *flags])
-  reference, expected_initial, expected, expected_losses = _four_steps(
+  layout, initial, params, losses, norms = _four_steps([*LLAMA, *flags])
+  reference, expected_initial, expected, expected_losses, expected_norms = _four_steps(
       [*LLAMA, f"--num_stages={num_stages}"])
   assert layout.parallelism.pipeline_parallel == 2 and reference.parallelism.pipeline_parallel == 1
   assert layout.parallelism.num_stages == reference.parallelism.num_stages == num_stages
   # Every stage is initialized on its own device mesh, from the same seed.
   jax.tree.map(np.testing.assert_array_equal, initial, expected_initial)
   np.testing.assert_allclose(losses, expected_losses, rtol=1e-5)
+  # Every step is clipped, so the parameters alone would not show a factor on the gradients.
+  np.testing.assert_allclose(norms, expected_norms, rtol=1e-5)
   _assert_close(jax.device_get(params), jax.device_get(expected), rtol=1e-5, atol=1e-7)
   _assert_close(layout.export(params), reference.export(expected), rtol=1e-5, atol=1e-7)

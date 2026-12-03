@@ -52,6 +52,19 @@ def test_meets_the_contract():
   assert isinstance(model, contract.Model)
 
 
+@pytest.mark.parametrize("flag,message", [("--tensor_parallel=2", "has not run with TP"),
+                                          ("--pipeline_parallel=2", "has no stages")])
+def test_refuses_tensor_parallelism_and_a_pipeline(flag, message):
+  import jax  # pylint: disable=g-import-not-at-top
+  import optax  # pylint: disable=g-import-not-at-top
+  from jax_titan.trainer import builders  # pylint: disable=g-import-not-at-top
+  from jax_titan.trainer import train  # pylint: disable=g-import-not-at-top
+
+  args = train.parse_args(["--model=maxtext:llama3.1-8b", flag])
+  with pytest.raises(NotImplementedError, match="maxtext:llama3.1-8b " + message):
+    builders.build(args, jax.devices(), lambda decays=None: optax.sgd(0.0))
+
+
 @pytest.mark.parametrize("name", ["llama3.1-8b", "qwen3-8b", "deepseek3-tiny"])
 def test_only_norms_do_not_decay(name):
   import jax  # pylint: disable=g-import-not-at-top

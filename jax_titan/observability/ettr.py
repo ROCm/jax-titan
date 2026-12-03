@@ -7,8 +7,8 @@ RUN is a trainer `--run_dir` or log file; restarts append attempts to the same
 log. Following Meta FAIR's definition (arXiv 2410.21680), ETTR is productive
 time over available wall time, where productive time is the committed steps
 times the steady step time. The rest splits into restart overhead `u0` (each
-attempt's startup), checkpoint cost `w_cp`, lost work (steps after an
-attempt's last save, redone by the next attempt), validation passes and
+attempt's startup), checkpoint cost `w_cp`, lost work (an attempt's steps
+past the checkpoint that the next attempt restores), validation passes and
 queue time (`--queue_s`, zero on a dedicated allocation). Effective training
 throughput is the steady tokens/s times ETTR: committed tokens over wall time.
 
@@ -52,7 +52,13 @@ def measure(path, *, skip: int = 5, wcp_steps: int = 2, queue_s: float = 0.0) ->
     end = next(iter(rec.events(attempt, "end")), None)
     finished = end is not None and end.get("status") == "completed"
     last_attempt = i == len(attempts) - 1
-    keep_until = steps[-1]["step"] + 1 if steps and (finished or last_attempt) else max(saves, default=0)
+    if steps and (finished or last_attempt):
+      keep_until = steps[-1]["step"] + 1
+    else:
+      # What the next attempt restored: a save still being written when the run ended is lost.
+      restored = [] if last_attempt else [
+          e["restored_step"] for e in rec.events(attempts[i + 1], "state") if "restored_step" in e]
+      keep_until = restored[0] if restored else max(saves, default=0)
     for r in steps:
       if r["step"] < keep_until:
         committed[r["step"]] = r

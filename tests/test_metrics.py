@@ -239,13 +239,13 @@ def test_energy_between():
 
 def test_restart_rehearsal(tmp_path):
   run = tmp_path / "run"
-  # A small state and long steps: the checkpoint of step 3 is written before step 5 ends.
   common = [sys.executable, "-m", "jax_titan.trainer.train", "--platform=cpu",
-            "--model=llama3-test", '--model_overrides={"vocab_size": 4096}', "--data_parallel=8",
-            "--data=synthetic", "--seq_len=1024", "--microbatches=4", "--microbatch_size=4",
-            "--steps=8", "--warmup_steps=1", "--checkpoint_every=3",
+            "--model=llama3-test", "--data=synthetic", "--seq_len=32", "--microbatches=4",
+            "--microbatch_size=4", "--steps=8", "--warmup_steps=1", "--checkpoint_every=3",
             f"--checkpoint_dir={tmp_path / 'ckpt'}", f"--run_dir={run}", "--power_sample_s=0"]
-  first = subprocess.run([*common, "--fail_at_step=5"], capture_output=True, text=True,
+  # The run ends right after it issues the save of step 6. A save waits for the one before
+  # it, so step 3 is on disk by then, and step 6 is still being written.
+  first = subprocess.run([*common, "--fail_at_step=6"], capture_output=True, text=True,
                          check=False, cwd=REPO, env=dict(os.environ))
   assert first.returncode == 75, first.stdout[-2000:] + first.stderr[-2000:]
   second = subprocess.run(common, capture_output=True, text=True, check=False, cwd=REPO,
@@ -253,7 +253,7 @@ def test_restart_rehearsal(tmp_path):
   assert second.returncode == 0, second.stdout[-2000:] + second.stderr[-2000:]
   assert "restored step 3" in second.stdout
   m = ettr.measure(run, skip=1)
-  assert (m["attempts"], m["committed_steps"], m["lost_steps"]) == (2, 8, 2)
+  assert (m["attempts"], m["committed_steps"], m["lost_steps"]) == (2, 8, 3)
   assert m["u0_stages_s"][1]["restore"] > 0
 
 
@@ -285,6 +285,26 @@ def test_trainer_run_dir(tmp_path):
   assert records.parallelism(start, layout) == layout["parallelism"] == records.parallelism(start)
   assert layout["parallelism"]["data_parallel"] == 8
   assert results["config"]["data_parallel"] == 8
+
+
+def test_trainer_run_dir_of_a_pipeline(tmp_path):
+  run = tmp_path / "run"
+  result = subprocess.run(
+      [sys.executable, "-m", "jax_titan.trainer.train", "--platform=cpu", "--model=llama3-test",
+       "--pipeline_parallel=2", "--data_parallel=4", "--data=synthetic", "--seq_len=32",
+       "--microbatches=4", "--microbatch_size=4", "--steps=1", "--warmup_steps=1",
+       f"--run_dir={run}", "--power_sample_s=0"],
+      capture_output=True, text=True, check=False, cwd=REPO,
+  )
+  assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-4000:]
+  log = records.read(run / "train.jsonl")
+  # Each stage's forward runs once per microbatch; a backward fragment shared by
+  # several microbatches runs once for each of them.
+  programs = records.events(log, "compile")[0]["programs"]
+  assert all(name.endswith(".train_step") for name in programs)
+  assert max(programs.values()) > 1 and sum(programs.values()) > len(programs)
+  env = json.loads((run / "env.json").read_text())
+  assert {d["mesh"] for d in env["rank_map"]} == {"mesh0", "mesh1"}
 
 
 def test_parallelism_of_records_before_and_after_the_flags_changed():
