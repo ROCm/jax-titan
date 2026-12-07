@@ -101,6 +101,30 @@ The direct-to-LDS reconstruction is retained as an experimental candidate but
 is still only about `0.77x` hipBLASLt on random inputs. It is not used by the
 production B2 dispatch.
 
+### Intra-wave v9 reconstruction
+
+A separate JAX-Titan-owned four-wave candidate reconstructs v9 directly for
+physical `KM,KN`: explicit tile IDs, double-buffered direct-to-LDS half tiles,
+AGPR-pinned accumulators, and `mfma-schedule`. Splitting each K-step's copies
+into two commit groups reduces the original native-layout v9's eight full
+drains:
+
+- MFMA efficiency rises from 33.66% to 56.57%.
+- Wait stalls fall from 11.70M to 1.48M cycles.
+- Retained metadata: 256 AGPR, 424 VGPR, 58 SGPR, 135,040-byte LDS, zero
+  spills/scratch.
+- Random correctness is exact.
+
+The retained kernel is nevertheless 1.094 ms: approximately parity with the
+production register pipeline, slower than the 1.09 ms inter-wave async
+candidate, and `0.739x` the paired 0.809 ms hipBLASLt run. Remaining ATT
+stalls are MFMA dependency (2.19M), waitcnt (1.48M), LDS reads (1.28M),
+global loads (0.81M) and barriers (0.23M).
+
+Two lower-pressure variants were also exact and spill-free but slower:
+128x256 was 1.348 ms and 256x128 was 1.345 ms. The intra-wave candidate
+therefore remains experimental and is not integrated into B2.
+
 ## Three-repeat FSDP gate
 
 Workload:

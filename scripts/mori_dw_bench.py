@@ -24,8 +24,11 @@ def main() -> int:
           "production",
           "async",
           "async-flat",
+          "intra",
           "compare-async",
           "compare-persistent",
+          "compare-intra-async",
+          "compare-intra-production",
           "gluon",
           "persistent",
           "native",
@@ -44,8 +47,11 @@ def main() -> int:
       "both",
       "async",
       "async-flat",
+      "intra",
       "compare-async",
       "compare-persistent",
+      "compare-intra-async",
+      "compare-intra-production",
   ):
     jax.config.update("jax_enable_compilation_cache", False)
   if args.random:
@@ -79,6 +85,9 @@ def main() -> int:
       "async-flat": functools.partial(
           wgrad.partial_async_flat_local, category=production
       ),
+      "intra": functools.partial(
+          wgrad.partial_intra_flat_local, category=production
+      ),
       "gluon": _mori_gluon._dw_partial,
       "persistent": functools.partial(
           _mori_gluon._dw_partial_persistent, workers=args.workers
@@ -89,13 +98,21 @@ def main() -> int:
     candidates = ("async-flat", "production")
   elif args.backend == "compare-persistent":
     candidates = ("async", "production")
+  elif args.backend == "compare-intra-async":
+    candidates = ("intra", "async-flat")
+  elif args.backend == "compare-intra-production":
+    candidates = ("intra", "production")
   elif args.backend == "both":
     candidates = ("production",)
-  elif args.backend in ("async", "async-flat"):
+  elif args.backend in (
+      "async",
+      "async-flat",
+      "intra",
+  ):
     candidates = (args.backend,)
   else:
     candidates = ()
-  paired_control = args.backend in ("compare-async", "compare-persistent")
+  paired_control = args.backend.startswith("compare-")
   names = (
       candidates if paired_control
       else candidates + ("native",) if candidates
@@ -178,11 +195,11 @@ def main() -> int:
         f"max_abs={report[candidate]['max_abs']:.3e}",
         flush=True,
     )
-  if args.backend in ("compare-async", "compare-persistent"):
-    compared = candidates[0]
+  if paired_control:
+    compared, control = candidates
     print(
-        f"{compared} vs production: speedup "
-        f"{report['production']['p50_ms'] / report[compared]['p50_ms']:.4f}x",
+        f"{compared} vs {control}: speedup "
+        f"{report[control]['p50_ms'] / report[compared]['p50_ms']:.4f}x",
         flush=True,
     )
   if args.json:
