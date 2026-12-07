@@ -82,7 +82,47 @@ Each needs the same three things XLA gives its own GEMMs for free:
   XLA's fusion and scheduling; layout copies around them cost HBM traffic
   that XLA would otherwise fuse away.
 
+## Production Gluon + MORI categories
+
+Production categories are keyed like hipBLASLt problems, not by model-layer
+names:
+
+```text
+architecture, A/B/C dtype, accumulation dtype, batch,
+M, N, K, physical A/B layout, collective, topology, plan fingerprint
+```
+
+The first category is gfx950 BF16 `KM,KN` wgrad at
+`M=4096,N=14336,K_local=8192`, followed by an eight-rank reduce-scatter. Its
+source lives under
+[`ops/kernels/gluon_mori`](../jax_titan/ops/kernels/gluon_mori), rather than
+being imported from the tutorial submodule. An immutable descriptor derives
+the local shapes, tile grid, FSDP bands, arena ABI and output sharding; an
+immutable plan owns only tunable launch policy. Gluon receives both as
+compile-time constants, so there is no device-side category branch.
+
+Every additional category must provide:
+
+- Exact support and native-fallback reasons.
+- Randomized local and distributed correctness over reused communication
+  epochs.
+- A stable category/plan fingerprint and plan-safe compilation.
+- Optimized-HLO assertions for its custom calls and removed collective.
+- Paired hipBLASLt and hipBLASLt+RCCL references on the same stack.
+- ATT evidence, zero unintended spill/scratch, three training repeats and
+  power/energy results.
+
+Gate and up dW can eventually share one compiled specialization, but calls
+that share the CCO arena require explicit ordering. Down dW swaps M/N and is
+a separately tuned specialization.
+
 ## Results
 
 On 8 MI300X, the GEMMs of Llama 3.1 8B under FSDP at 8,192 tokens per GPU:
 to be filled in from `compare_gemm_backends.sh`.
+
+On 8 MI355X, the first production Gluon+MORI category is documented in
+[the 2026-12-07 result](results/2026-12-07/production_wgrad_paragon.md). It
+is structurally reusable but remains opt-in because its measured speed is
+`0.584x` hipBLASLt for the isolated GEMM, `0.875x` native for the complete
+dW operator and `0.972x` native training.

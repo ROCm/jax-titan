@@ -36,10 +36,33 @@ def main() -> int:
       (index, row)
       for index, row in enumerate(code)
       if row[0].startswith("s_cbranch_")
-      and "matmul_kernel.py:" in row[3]
+      and (
+          "matmul_kernel.py:" in row[3]
+          or "a16w16_km_kn.py:" in row[3]
+      )
       and row[6] > 0
       and int(row[0].split()[1]) > 32767
   ]
+  if not branches:
+    candidates = [
+        (index, row)
+        for index, row in enumerate(code)
+        if row[0].startswith("s_cbranch_")
+        and row[6] > 0
+        and int(row[0].split()[1]) > 32767
+    ]
+    for index, row in candidates:
+      first = next(
+          (
+              position
+              for position, candidate in enumerate(code[:index + 1])
+              if candidate[6] == row[6]
+              and "v_mfma_f32" in candidate[0]
+          ),
+          None,
+      )
+      if first is not None:
+        branches.append((index, row))
   if not branches:
     print(json.dumps({"skipped": "captured CU did not execute the GEMM role"}))
     return 0
@@ -48,7 +71,12 @@ def main() -> int:
   loop_index = next(
       index
       for index, row in enumerate(code[:branch_index + 1])
-      if row[6] == loop_hits and "matmul_kernel.py" in row[3]
+      if row[6] == loop_hits
+      and (
+          "matmul_kernel.py" in row[3]
+          or "a16w16_km_kn.py" in row[3]
+          or "v_mfma_f32" in row[0]
+      )
   )
   epilogue_index = next(
       index

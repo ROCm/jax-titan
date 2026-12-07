@@ -1,0 +1,112 @@
+# Production BF16 KM,KN wgrad paragon
+
+Hardware: one node with 8x MI355X. Base branch:
+`jian/gluon-mori-fsdp`. The exact category is the Llama 3.1 8B gate weight
+gradient:
+
+```text
+physical A [K,M] = [65536,4096], sharded to [8192,4096]
+physical B [K,N] = [65536,14336], sharded to [8192,14336]
+logical GEMM      = A.T @ B, M=4096, N=14336, K_local=8192
+dtype             = BF16 inputs/output, FP32 accumulation
+collective        = eight-rank reduce-scatter over M
+local output      = [512,14336]
+```
+
+## Production boundary
+
+The production implementation is owned by JAX-Titan under
+`jax_titan/ops/kernels/gluon_mori`. It does not import kernels from
+`gfx950-gluon-tutorials`:
+
+- `a16w16_km_kn.py`: explicit-tile eight-wave gfx950 microkernel.
+- `cco.py`: MORI packet, bitcode and acquired-signal helpers.
+- `wgrad.py`: immutable problem/plan descriptors, B2 compute+SDMA, wait,
+  reducer and custom partitioning.
+
+The B2 plan launches 248 persistent compute CTAs and eight SDMA movers. A
+one-block kernel waits for all seven remote signals, then a separate 256-block
+kernel reduces the local and remote BF16 partials in FP32. Gate dW uses this
+path; up and down dW remain native.
+
+Optimized training HLO has three side-effecting Triton calls for the selected
+dW and 25 reduce-scatters versus native's 26.
+
+## Correctness
+
+- One-GPU randomized GEMM relative L2 is below `5e-4`.
+- Two rank-distinct eight-GPU payloads pass reused epochs with distributed
+  relative L2 below `5e-3` and max absolute error at most `4.883e-4`.
+- A full two-step FSDP smoke has finite, tracking loss and gradient norm.
+- The production import path is independent of tutorial modules.
+
+## Isolated performance and ATT
+
+Cache-isolated paired one-GPU timing:
+
+- hipBLASLt: 0.643 ms.
+- Production Gluon: 1.101 ms.
+- Speedup: `0.584x`; the `1.01x` GEMM gate fails.
+
+Paired eight-GPU dW plus reduce-scatter:
+
+- Native hipBLASLt+RCCL: 1.357 ms.
+- Production B2 Gluon+MORI: 1.551 ms.
+- Speedup: `0.875x`; the `1.01x` operator gate fails.
+
+The production compute kernel uses 244 VGPR, 33 SGPR, 64 KiB LDS, zero
+scratch and zero spills. ATT reports 28.31% hot-loop MFMA efficiency.
+MFMA dependency, barriers, LDS reads/writes and waitcnt dominate stalls.
+
+Paired counters explain why the lower-traffic Gluon kernel still loses:
+
+- MFMA instructions are effectively equal: 1.835M Gluon versus 1.827M
+  hipBLASLt.
+- Gluon issues fewer LDS instructions (1.606M versus 2.427M) but incurs more
+  bank conflicts (4.588M versus 3.322M) and 1.72x as many LDS-wait events
+  (7.768M versus 4.511M).
+- Gluon generates much less cache traffic (58.7M TCP reads and 12.4M DRAM
+  requests versus hipBLASLt's 118.3M and 32.4M). The gap is therefore LDS
+  scheduling/conflict latency, not HBM or L2 traffic.
+
+Negative paired experiments retained the same result within noise:
+
+- Workers: 192, 224, 240 and 248; 248 is best.
+- `GROUP_SIZE_M`: 1, 2, 4, 7, 8, 14 and 16.
+- MFMA scheduler enabled and disabled.
+- VGPR-only versus allocator-selected AGPR policy.
+- amdgcnas enabled.
+
+Preferred-layout pretranspose paths cost 1.35-1.62 ms including their copies.
+Earlier K32/K128, tile, swizzle, ping-pong, direct-register and intra-wave
+native-layout reconstructions also failed to beat the retained kernel. The
+remaining target requires a new native-layout gfx950 memory/MFMA pipeline, not
+another launch-policy adjustment.
+
+## Three-repeat FSDP gate
+
+Workload:
+
+```text
+--model=llama3.1-8b --parallel=fsdp
+--microbatches=8 --microbatch_size=4 --seq_len=2048 --steps=10
+```
+
+Median of three run-level p50s:
+
+- Native: 0.808 s, 0.114 J/token, 26.29 GiB/device.
+- Production B2: 0.831 s, 0.115 J/token, 26.41 GiB/device.
+- Training speedup: `0.972x`.
+
+Loss differs by at most `2e-4` over the repeats. Peak HBM increases by about
+0.5%, but energy/token increases by about 1.1%. The performance and energy
+gates fail, so the provider remains explicit opt-in and is not expanded to up
+or down dW.
+
+Artifacts:
+
+- HLO: `${JAX_TITAN_ROOT}/dumps/production-wgrad-hlo-v2`.
+- Gluon ATT: `${JAX_TITAN_ROOT}/profiles/production-wgrad-att`.
+- hipBLASLt ATT: `${JAX_TITAN_ROOT}/profiles/production-wgrad-hip-att`.
+- Isolated JSON: `${JAX_TITAN_ROOT}/profiles/production-wgrad-*.json`.
+- Runs: `${JAX_TITAN_ROOT}/runs/production-wgrad-{native,b2}-{1,2,3}-20261207`.

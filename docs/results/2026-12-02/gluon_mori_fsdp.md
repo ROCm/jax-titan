@@ -99,3 +99,6 @@ Artifacts:
   `${JAX_TITAN_ROOT}/runs/pathb-final-{native,oracle}-{1,2,3}-20261202`
   and `${JAX_TITAN_ROOT}/runs/pathb-final-eco-{2,3}-20261202`, with
   `pathb-final-eco-eval-20261202` as eco repeat 1.
+
+The JAX-Titan-owned B2 production-category follow-up is recorded in
+[`../2026-12-07/production_wgrad_paragon.md`](../2026-12-07/production_wgrad_paragon.md).
