@@ -244,8 +244,16 @@ def test_mori_production_wgrad_tile():
   intra_actual = jax.jit(
       wgrad.partial_intra_flat_local
   )(x, dy)
+  intra_persistent_actual = jax.jit(
+      wgrad.partial_intra_local
+  )(x, dy)
   expected = jax.jit(lambda a, b: a.T @ b)(x, dy)
-  for candidate in (actual, async_actual, intra_actual):
+  for candidate in (
+      actual,
+      async_actual,
+      intra_actual,
+      intra_persistent_actual,
+  ):
     rel_l2 = (
         jnp.linalg.norm(
             candidate.astype(jnp.float32) - expected.astype(jnp.float32)

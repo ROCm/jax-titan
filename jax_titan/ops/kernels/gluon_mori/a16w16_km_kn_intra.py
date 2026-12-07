@@ -47,6 +47,26 @@ NUM_XCDS = 8
 
 
 @gluon.jit
+def _wait_vmem(depth: gl.constexpr):
+  if depth == 6:
+    gl.inline_asm("s_waitcnt vmcnt(24);", is_pure=False)
+  elif depth == 5:
+    gl.inline_asm("s_waitcnt vmcnt(20);", is_pure=False)
+  elif depth == 4:
+    gl.inline_asm("s_waitcnt vmcnt(16);", is_pure=False)
+  elif depth == 3:
+    gl.inline_asm("s_waitcnt vmcnt(12);", is_pure=False)
+  elif depth == 2:
+    gl.inline_asm("s_waitcnt vmcnt(8);", is_pure=False)
+  elif depth == 1:
+    gl.inline_asm("s_waitcnt vmcnt(4);", is_pure=False)
+  else:
+    gl.inline_asm("s_waitcnt vmcnt(0);", is_pure=False)
+  # One-CTA gl.barrier lowers through the bare debug-barrier semantic.
+  gl.barrier()
+
+
+@gluon.jit
 def tile(
     a_ptr,
     b_ptr,
@@ -186,6 +206,10 @@ def tile(
   a_bottom_offsets = a_top_offsets + block_m // 2
   b_left_offsets = offs_bk[:, None] * n + offs_bn[None, :]
   b_right_offsets = b_left_offsets + block_n // 2
+  a_top_next = a_top_offsets + block_k * m
+  a_bottom_next = a_bottom_offsets + block_k * m
+  b_left_next = b_left_offsets + block_k * n
+  b_right_next = b_right_offsets + block_k * n
 
   acc_tl = gl.zeros(
       (block_m // 2, block_n // 2), gl.float32, mfma_layout
@@ -204,73 +228,116 @@ def tile(
   async_copy.buffer_load_to_shared(
       smem_b_left.index(0), b_base, b_left_offsets
   )
+  async_copy.commit_group()
   async_copy.buffer_load_to_shared(
       smem_a_top.index(0), a_base, a_top_offsets
   )
+  async_copy.commit_group()
   async_copy.buffer_load_to_shared(
       smem_a_bottom.index(0), a_base, a_bottom_offsets
   )
+  async_copy.commit_group()
   async_copy.buffer_load_to_shared(
       smem_b_right.index(0), b_base, b_right_offsets
   )
   async_copy.commit_group()
-  a_base += block_k * m
-  b_base += block_k * n
-  async_copy.wait_group(0)
+  async_copy.buffer_load_to_shared(
+      smem_b_left.index(1), b_base, b_left_next
+  )
+  async_copy.commit_group()
+  async_copy.buffer_load_to_shared(
+      smem_a_top.index(1), a_base, a_top_next
+  )
+  async_copy.commit_group()
+  async_copy.buffer_load_to_shared(
+      smem_a_bottom.index(1), a_base, a_bottom_next
+  )
+  async_copy.commit_group()
+  async_copy.buffer_load_to_shared(
+      smem_b_right.index(1), b_base, b_right_next
+  )
+  async_copy.commit_group()
+  a_base += block_k * m * 2
+  b_base += block_k * n * 2
+  _wait_vmem(6)
+  b_left = async_copy.load_shared_relaxed(smem_b_left.index(0), dot_b)
+  a_top = async_copy.load_shared_relaxed(smem_a_top.index(0), dot_a)
   gl.assume(iterations > 3)
 
   for _ in range(0, iterations - 2, 2):
-    async_copy.buffer_load_to_shared(
-        smem_b_left.index(1), b_base, b_left_offsets
-    )
-    async_copy.buffer_load_to_shared(
-        smem_a_top.index(1), a_base, a_top_offsets
-    )
-    async_copy.commit_group()
-    a_top = async_copy.load_shared_relaxed(smem_a_top.index(0), dot_a)
-    b_left = async_copy.load_shared_relaxed(smem_b_left.index(0), dot_b)
     acc_tl = mfma(a_top, b_left, acc_tl, cd_regclass="a")
-    async_copy.buffer_load_to_shared(
-        smem_a_bottom.index(1), a_base, a_bottom_offsets
+    _wait_vmem(5)
+    a_bottom = async_copy.load_shared_relaxed(
+        smem_a_bottom.index(0), dot_a
     )
-    async_copy.buffer_load_to_shared(
-        smem_b_right.index(1), b_base, b_right_offsets
-    )
-    async_copy.commit_group()
-    a_bottom = async_copy.load_shared_relaxed(smem_a_bottom.index(0), dot_a)
-    acc_bl = mfma(a_bottom, b_left, acc_bl, cd_regclass="a")
-    b_right = async_copy.load_shared_relaxed(smem_b_right.index(0), dot_b)
-    acc_tr = mfma(a_top, b_right, acc_tr, cd_regclass="a")
-    acc_br = mfma(a_bottom, b_right, acc_br, cd_regclass="a")
-    async_copy.wait_group(0)
-
-    a_base += block_k * m
-    b_base += block_k * n
     async_copy.buffer_load_to_shared(
         smem_b_left.index(0), b_base, b_left_offsets
+    )
+    async_copy.commit_group()
+
+    acc_bl = mfma(a_bottom, b_left, acc_bl, cd_regclass="a")
+    _wait_vmem(5)
+    b_right = async_copy.load_shared_relaxed(
+        smem_b_right.index(0), dot_b
     )
     async_copy.buffer_load_to_shared(
         smem_a_top.index(0), a_base, a_top_offsets
     )
     async_copy.commit_group()
-    a_top = async_copy.load_shared_relaxed(smem_a_top.index(1), dot_a)
+
+    acc_tr = mfma(a_top, b_right, acc_tr, cd_regclass="a")
+    _wait_vmem(5)
     b_left = async_copy.load_shared_relaxed(smem_b_left.index(1), dot_b)
-    acc_tl = mfma(a_top, b_left, acc_tl, cd_regclass="a")
     async_copy.buffer_load_to_shared(
         smem_a_bottom.index(0), a_base, a_bottom_offsets
     )
+    async_copy.commit_group()
+
+    acc_br = mfma(a_bottom, b_right, acc_br, cd_regclass="a")
+    _wait_vmem(5)
+    a_top = async_copy.load_shared_relaxed(smem_a_top.index(1), dot_a)
     async_copy.buffer_load_to_shared(
         smem_b_right.index(0), b_base, b_right_offsets
     )
     async_copy.commit_group()
-    a_bottom = async_copy.load_shared_relaxed(smem_a_bottom.index(1), dot_a)
+
+    acc_tl = mfma(a_top, b_left, acc_tl, cd_regclass="a")
+    _wait_vmem(5)
+    a_bottom = async_copy.load_shared_relaxed(
+        smem_a_bottom.index(1), dot_a
+    )
+    async_copy.buffer_load_to_shared(
+        smem_b_left.index(1), b_base, b_left_next
+    )
+    async_copy.commit_group()
+
     acc_bl = mfma(a_bottom, b_left, acc_bl, cd_regclass="a")
-    b_right = async_copy.load_shared_relaxed(smem_b_right.index(1), dot_b)
+    _wait_vmem(5)
+    b_right = async_copy.load_shared_relaxed(
+        smem_b_right.index(1), dot_b
+    )
+    async_copy.buffer_load_to_shared(
+        smem_a_top.index(1), a_base, a_top_next
+    )
+    async_copy.commit_group()
+
     acc_tr = mfma(a_top, b_right, acc_tr, cd_regclass="a")
+    _wait_vmem(5)
+    b_left = async_copy.load_shared_relaxed(smem_b_left.index(0), dot_b)
+    async_copy.buffer_load_to_shared(
+        smem_a_bottom.index(1), a_base, a_bottom_next
+    )
+    async_copy.commit_group()
+
     acc_br = mfma(a_bottom, b_right, acc_br, cd_regclass="a")
-    async_copy.wait_group(0)
-    a_base += block_k * m
-    b_base += block_k * n
+    _wait_vmem(5)
+    a_top = async_copy.load_shared_relaxed(smem_a_top.index(0), dot_a)
+    async_copy.buffer_load_to_shared(
+        smem_b_right.index(1), b_base, b_right_next
+    )
+    async_copy.commit_group()
+    a_base += block_k * m * 2
+    b_base += block_k * n * 2
 
   store_layout: gl.constexpr = gl.BlockedLayout(
       [1, 8], [4, 16], [4, 1], [1, 0]
@@ -286,35 +353,39 @@ def tile(
   bottom = base + (block_m // 2) * n
   right = block_n // 2
 
-  async_copy.buffer_load_to_shared(
-      smem_b_left.index(1), b_base, b_left_offsets
-  )
-  async_copy.buffer_load_to_shared(
-      smem_a_top.index(1), a_base, a_top_offsets
-  )
-  async_copy.commit_group()
-  a_top = async_copy.load_shared_relaxed(smem_a_top.index(0), dot_a)
-  b_left = async_copy.load_shared_relaxed(smem_b_left.index(0), dot_b)
   acc_tl = mfma(a_top, b_left, acc_tl, cd_regclass="a")
-  async_copy.buffer_load_to_shared(
-      smem_a_bottom.index(1), a_base, a_bottom_offsets
+  _wait_vmem(5)
+  local_index = (iterations - 2) % 2
+  a_bottom = async_copy.load_shared_relaxed(
+      smem_a_bottom.index(local_index), dot_a
   )
-  async_copy.buffer_load_to_shared(
-      smem_b_right.index(1), b_base, b_right_offsets
-  )
-  async_copy.commit_group()
-  a_bottom = async_copy.load_shared_relaxed(smem_a_bottom.index(0), dot_a)
   acc_bl = mfma(a_bottom, b_left, acc_bl, cd_regclass="a")
-  b_right = async_copy.load_shared_relaxed(smem_b_right.index(0), dot_b)
+  _wait_vmem(4)
+  b_right = async_copy.load_shared_relaxed(
+      smem_b_right.index(local_index), dot_b
+  )
   acc_tr = mfma(a_top, b_right, acc_tr, cd_regclass="a")
+  _wait_vmem(3)
+  global_index = 1 - local_index
+  b_left = async_copy.load_shared_relaxed(
+      smem_b_left.index(global_index), dot_b
+  )
   acc_br = mfma(a_bottom, b_right, acc_br, cd_regclass="a")
-  async_copy.wait_group(0)
-  a_top = async_copy.load_shared_relaxed(smem_a_top.index(1), dot_a)
-  b_left = async_copy.load_shared_relaxed(smem_b_left.index(1), dot_b)
+  _wait_vmem(2)
+  a_top = async_copy.load_shared_relaxed(
+      smem_a_top.index(global_index), dot_a
+  )
+
   acc_tl = mfma(a_top, b_left, acc_tl, cd_regclass="a")
-  a_bottom = async_copy.load_shared_relaxed(smem_a_bottom.index(1), dot_a)
+  _wait_vmem(1)
+  a_bottom = async_copy.load_shared_relaxed(
+      smem_a_bottom.index(global_index), dot_a
+  )
   acc_bl = mfma(a_bottom, b_left, acc_bl, cd_regclass="a")
-  b_right = async_copy.load_shared_relaxed(smem_b_right.index(1), dot_b)
+  _wait_vmem(0)
+  b_right = async_copy.load_shared_relaxed(
+      smem_b_right.index(global_index), dot_b
+  )
   c_tl = gl.convert_layout(
       acc_tl.to(c_ptr.dtype.element_ty), layout=store_layout
   )

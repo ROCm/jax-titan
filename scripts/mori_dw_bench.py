@@ -25,6 +25,7 @@ def main() -> int:
           "async",
           "async-flat",
           "intra",
+          "intra-persistent",
           "compare-async",
           "compare-persistent",
           "compare-intra-async",
@@ -48,6 +49,7 @@ def main() -> int:
       "async",
       "async-flat",
       "intra",
+      "intra-persistent",
       "compare-async",
       "compare-persistent",
       "compare-intra-async",
@@ -88,6 +90,9 @@ def main() -> int:
       "intra": functools.partial(
           wgrad.partial_intra_flat_local, category=production
       ),
+      "intra-persistent": functools.partial(
+          wgrad.partial_intra_local, category=production
+      ),
       "gluon": _mori_gluon._dw_partial,
       "persistent": functools.partial(
           _mori_gluon._dw_partial_persistent, workers=args.workers
@@ -108,6 +113,7 @@ def main() -> int:
       "async",
       "async-flat",
       "intra",
+      "intra-persistent",
   ):
     candidates = (args.backend,)
   else:

@@ -105,21 +105,30 @@ production B2 dispatch.
 
 A separate JAX-Titan-owned four-wave candidate reconstructs v9 directly for
 physical `KM,KN`: explicit tile IDs, double-buffered direct-to-LDS half tiles,
-AGPR-pinned accumulators, and `mfma-schedule`. Splitting each K-step's copies
-into two commit groups reduces the original native-layout v9's eight full
-drains:
+AGPR-pinned accumulators, and `mfma-schedule`. The compiler collapses authored
+`wait_group(6/5/...)` depths to zero, so the experimental kernel emits the
+equivalent direct-LDS waits explicitly (`vmcnt(24/20/.../0)`) and uses relaxed
+LDS reads. This preserves v9's eight-commit prologue, six-group rolling window,
+four uniform regions, and `5..0` epilogue drain.
 
-- MFMA efficiency rises from 33.66% to 56.57%.
-- Wait stalls fall from 11.70M to 1.48M cycles.
-- Retained metadata: 256 AGPR, 424 VGPR, 58 SGPR, 135,040-byte LDS, zero
+- MFMA efficiency rises from 33.66% to 79.67%.
+- Wait stalls fall from 11.70M to 0.10M cycles.
+- Flat metadata: 256 AGPR, 444 VGPR, 60 SGPR, 135,040-byte LDS, zero
   spills/scratch.
+- A no-LICM 248-worker wrapper is also spill-free at 488 VGPR.
 - Random correctness is exact.
 
-The retained kernel is nevertheless 1.094 ms: approximately parity with the
-production register pipeline, slower than the 1.09 ms inter-wave async
-candidate, and `0.739x` the paired 0.809 ms hipBLASLt run. Remaining ATT
-stalls are MFMA dependency (2.19M), waitcnt (1.48M), LDS reads (1.28M),
-global loads (0.81M) and barriers (0.23M).
+The retained kernel is 0.84-0.85 ms on random inputs, at parity with paired
+hipBLASLt rather than the required `1.01x`. GM8-14, amdgcnas, and 192-248
+workers do not produce a repeatable lead. Remaining hot-loop stalls are MFMA
+dependency (2.33M) and transposed LDS reads (2.17M); waits and barriers are no
+longer primary.
+
+Manual local prefetch lowers LDS stalls but raises VGPRs to 480 and regresses
+iteration efficiency. Two lower-pressure variants are also exact and
+spill-free but slower: 128x256 is 1.348 ms and 256x128 is 1.345 ms. The
+intra-wave candidate therefore remains experimental and is not integrated
+into B2.
 
 Two lower-pressure variants were also exact and spill-free but slower:
 128x256 was 1.348 ms and 256x128 was 1.345 ms. The intra-wave candidate
