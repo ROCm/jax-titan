@@ -55,8 +55,10 @@ Paired eight-GPU dW plus reduce-scatter:
 - Speedup: `0.875x`; the `1.01x` operator gate fails.
 
 The production compute kernel uses 244 VGPR, 33 SGPR, 64 KiB LDS, zero
-scratch and zero spills. ATT reports 28.31% hot-loop MFMA efficiency.
-MFMA dependency, barriers, LDS reads/writes and waitcnt dominate stalls.
+scratch and zero spills. ATT reports 28.31% per-wave hot-loop MFMA
+efficiency, or about 56.62% per SIMD because two inter-wave waves share each
+matrix pipe. MFMA dependency, barriers, LDS reads/writes and waitcnt dominate
+stalls.
 
 Paired counters explain why the lower-traffic Gluon kernel still loses:
 
@@ -86,9 +88,11 @@ Negative paired experiments retained the same result within noise:
   1.085 ms (`1.012x` versus the register pipeline); random-input p50 is
   1.098 versus 1.104 ms, so most of the larger constant-input gain is
   cache-sensitive.
-- Async ATT reaches 30.14% MFMA efficiency. Staggering reduces global-load
-  stalls from 4.50M to 1.17M, but MFMA dependency (7.18M), LDS reads (3.90M),
-  two buffer-reuse barriers (3.86M), and waitcnt (2.66M) remain.
+- Async ATT reaches 30.14% per wave, about 60.29% per SIMD. Staggering reduces
+  global-load stalls from 4.50M to 1.17M, but MFMA dependency (7.18M), LDS
+  reads (3.90M), two buffer-reuse barriers (3.86M), and waitcnt (2.66M)
+  remain. Enabling `mfma-schedule` on this inter-wave kernel is neutral:
+  paired random-input p50 is 1.0932 ms scheduled versus 1.0926 ms without it.
 
 Preferred-layout pretranspose paths cost 1.35-1.62 ms including their copies.
 Earlier K32/K128, tile, swizzle, ping-pong, direct-register and intra-wave
