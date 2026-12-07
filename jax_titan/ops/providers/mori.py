@@ -38,6 +38,7 @@ class Plan:
 
 
 PLANS = {
+    "b2": Plan("b2", 248, 0, 1024, False, implementation="b2"),
     "aggressive": Plan("aggressive", 248, 0, 8192, True),
     "balanced": Plan("balanced", 224, 24, 2048, True),
     "eco": Plan("eco", 192, 56, 4096, True),
@@ -79,10 +80,7 @@ def resolve_plan(name: str = "auto") -> Plan:
           f"unknown MORI plan {name!r}; choose auto or {', '.join(PLANS)}"
       )
     return PLANS[name]
-  ratio = _power_cap_ratio()
-  if ratio is None or ratio >= 0.80:
-    return PLANS["eco"]
-  return PLANS["fixed"]
+  return PLANS["b2"]
 
 
 class _Hip:
@@ -241,8 +239,13 @@ def current_plan() -> Plan:
   return plan
 
 
-def runtime_arena_bytes() -> int:
-  """Symmetric bytes per rank required by the production Path B plan."""
+def runtime_arena_bytes(plan: Plan | None = None) -> int:
+  """Symmetric bytes per rank required by the selected dW implementation."""
+  plan = plan or resolve_plan()
+  if plan.implementation == "b2":
+    from jax_titan.ops.kernels.gluon_mori import wgrad  # pylint: disable=g-import-not-at-top
+
+    return wgrad.GATE_UP_B2.problem.arena_bytes
   from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
 
   return _mori_gluon._PATHB_ARENA_BYTES
@@ -316,12 +319,19 @@ def _swiglu_bwd(residuals, dy):
   d_up = d_hidden * activated
   _, silu_vjp = jax.vjp(jax.nn.silu, gate)
   d_gate = silu_vjp(d_hidden * up)[0]
-  from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
 
   plan = current_plan()
   if plan.implementation == "oracle":
+    from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
+
     d_w_gate = _mori_gluon.dw_reduce_scatter(x2, d_gate, packet)
+  elif plan.implementation == "b2":
+    from jax_titan.ops.kernels.gluon_mori import wgrad  # pylint: disable=g-import-not-at-top
+
+    d_w_gate = wgrad.reduce_scatter(x2, d_gate, packet)
   else:
+    from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
+
     d_w_gate = _mori_gluon.dw_reduce_scatter_one_launch(
         x2,
         d_gate,
@@ -385,10 +395,20 @@ def gluon():
   """The shape-gated Gluon dW plus MORI SDMA reduce-scatter provider."""
   if jax.devices()[0].platform != "gpu":
     raise RuntimeError("mori_gluon requires the ROCm backend")
+  from jax_triton import triton_lib  # pylint: disable=g-import-not-at-top
+
+  arch = triton_lib.triton_kernel_call_lib.get_arch_details(0).split(":")[0]
+  if arch != "gfx950":
+    raise RuntimeError(f"mori_gluon requires gfx950, got {arch}")
+  core_count = getattr(jax.devices()[0], "core_count", None)
+  if core_count not in (None, 256):
+    raise RuntimeError(
+        f"mori_gluon requires 256 CUs per device, got {core_count}"
+    )
   return {
       "swiglu": Impl(
           swiglu,
-          "one-launch persistent Gluon gate dW + MORI CCO SDMA reduce-scatter",
+          "production Gluon KM,KN gate dW + MORI CCO SDMA reduce-scatter",
           _swiglu_supports,
       )
   }

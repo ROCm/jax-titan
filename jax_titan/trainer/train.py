@@ -61,7 +61,7 @@ def parse_args(argv=None):
   parser.add_argument(
       "--mori_plan",
       default="auto",
-      choices=("auto", "aggressive", "balanced", "eco", "fixed", "oracle"),
+      choices=("auto", "b2", "aggressive", "balanced", "eco", "fixed", "oracle"),
       help="Persistent compute/communication plan for mori_gluon. auto chooses "
       "once from the local GPU power cap before tracing; oracle retains the "
       "four-call correctness path for A/B validation.",
@@ -477,7 +477,7 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
     from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
 
     mori_plan = mori.resolve_plan(args.mori_plan)
-    if mori_plan.implementation == "one_launch":
+    if mori_plan.implementation in ("b2", "one_launch"):
       # custom_partitioning's static plan is not represented in JAX's
       # persistent-cache key, so another plan can otherwise reuse its binary.
       jax.config.update("jax_enable_compilation_cache", False)
@@ -488,6 +488,12 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
       )
     if mori_plan.implementation == "oracle":
       print("mori_gluon plan: oracle (four calls)", flush=True)
+    elif mori_plan.implementation == "b2":
+      print(
+          "mori_gluon plan: b2 (248 compute, 8 in-kernel SDMA movers, "
+          "separate wait/reduce)",
+          flush=True,
+      )
     else:
       print(
           "mori_gluon plan: "
@@ -497,7 +503,7 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
           flush=True,
       )
     mori_runtime = mori.Runtime.create(
-        devices, mesh, arena_bytes=mori.runtime_arena_bytes()
+        devices, mesh, arena_bytes=mori.runtime_arena_bytes(mori_plan)
     )
 
   layers = _stage_layers(args)

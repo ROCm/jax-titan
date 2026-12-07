@@ -46,15 +46,80 @@ def test_mori_plan_selection(monkeypatch):
   with pytest.raises(ValueError, match="unknown MORI plan"):
     mori.resolve_plan("missing")
   for ratio, expected in (
-      (1.0, "eco"),
-      (0.9, "eco"),
-      (0.7, "fixed"),
-      (None, "eco"),
+      (1.0, "b2"),
+      (0.9, "b2"),
+      (0.7, "b2"),
+      (None, "b2"),
   ):
     monkeypatch.setattr(
         mori, "_power_cap_ratio", lambda ratio=ratio: ratio
     )
     assert mori.resolve_plan() == mori.PLANS[expected]
+
+
+def test_mori_production_wgrad_category():
+  from jax_titan.ops.kernels.gluon_mori import wgrad  # pylint: disable=g-import-not-at-top
+  from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
+
+  problem = wgrad.GATE_UP_B2.problem
+  assert problem.local_k == 8192
+  assert problem.grid_mn == 896
+  assert problem.rows_per_rank == 512
+  assert problem.m_tiles_per_band == 2
+  assert problem.tiles_per_band == 112
+  assert problem.band_elements == 7_340_032
+  assert problem.band_bytes == 14_680_064
+  assert problem.required_arena_bytes < problem.arena_bytes
+  assert wgrad.GATE_UP_B2.plan.workers == 248
+  assert "gk65536:m4096:n14336" in wgrad.GATE_UP_B2.fingerprint
+  assert mori.runtime_arena_bytes(mori.PLANS["b2"]) == 128 * 1024 * 1024
+  assert mori.runtime_arena_bytes(mori.PLANS["fixed"]) == 256 * 1024 * 1024
+
+
+def test_mori_production_path_does_not_load_tutorial_modules():
+  from jax_titan.ops.kernels.gluon_mori import wgrad  # pylint: disable=g-import-not-at-top
+
+  assert wgrad.GATE_UP_B2.problem.name == "llama31_8b_gate_up"
+  assert "_kernel_sources" not in wgrad.__dict__
+  assert (
+      "jax_titan/ops/kernels/gluon_mori"
+      in str(wgrad.a16w16_km_kn.__file__)
+  )
+
+
+def test_mori_production_swiglu_vjp_routes_only_gate(monkeypatch):
+  from jax_titan.ops.kernels.gluon_mori import wgrad  # pylint: disable=g-import-not-at-top
+  from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
+
+  calls = []
+
+  def gate_wgrad(x, dy, packet):
+    calls.append((x.shape, dy.shape, packet.shape))
+    return x.T @ dy
+
+  monkeypatch.setattr(wgrad, "reduce_scatter", gate_wgrad)
+  x = jnp.arange(24, dtype=jnp.bfloat16).reshape(3, 8) * 0.01
+  weights = (
+      jnp.arange(128, dtype=jnp.bfloat16).reshape(8, 16) * 0.001,
+      jnp.arange(128, dtype=jnp.bfloat16).reshape(8, 16) * -0.001,
+      jnp.arange(128, dtype=jnp.bfloat16).reshape(16, 8) * 0.001,
+  )
+  packet = jnp.zeros((8, 8), jnp.uint32)
+  dy = jnp.full(x.shape, 0.25, jnp.bfloat16)
+  with mori.bind_resources(packet, mori.PLANS["b2"]):
+    actual_y, actual_vjp = jax.vjp(mori.swiglu, x, *weights)
+    actual_grads = actual_vjp(dy)
+  expected_y, expected_vjp = jax.vjp(ops.native.swiglu, x, *weights)
+  expected_grads = expected_vjp(dy)
+  np.testing.assert_allclose(actual_y, expected_y)
+  jax.tree.map(
+      lambda actual, expected: np.testing.assert_allclose(
+          actual, expected, rtol=2e-2, atol=2e-2
+      ),
+      actual_grads,
+      expected_grads,
+  )
+  assert calls == [((3, 8), (3, 16), (8, 8))]
 
 
 @pytest.mark.gpu(8)
@@ -163,15 +228,15 @@ def test_mori_gluon_cco_sdma_scope(
 
 
 @pytest.mark.gpu
-def test_mori_gluon_persistent_dw():
+def test_mori_production_wgrad_tile():
   pytest.importorskip("mori.ir.gluon.cco")
-  from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
+  from jax_titan.ops.kernels.gluon_mori import wgrad  # pylint: disable=g-import-not-at-top
 
   key_x, key_dy = jax.random.split(jax.random.key(7))
   x = jax.random.normal(key_x, (8192, 4096), jnp.bfloat16) * 0.02
   dy = jax.random.normal(key_dy, (8192, 14336), jnp.bfloat16) * 0.02
   actual = jax.jit(
-      lambda a, b: _mori_gluon._dw_partial_persistent(a, b, 248)
+      wgrad.partial_local
   )(x, dy)
   expected = jax.jit(lambda a, b: a.T @ b)(x, dy)
   rel_l2 = (
@@ -184,7 +249,7 @@ def test_mori_gluon_persistent_dw():
 
 
 @pytest.mark.gpu(8)
-def test_mori_gluon_exact_dw_and_reused_epochs():
+def test_mori_research_oracle_dw_and_reused_epochs():
   pytest.importorskip("mori.cco")
   os.environ.setdefault("MORI_ENABLE_SDMA", "1")
   from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
@@ -226,10 +291,10 @@ def test_mori_gluon_exact_dw_and_reused_epochs():
 
 
 @pytest.mark.gpu(8)
-def test_mori_gluon_pathb_dw_and_reused_epochs():
+def test_mori_production_wgrad_and_reused_epochs():
   pytest.importorskip("mori.cco")
   os.environ.setdefault("MORI_ENABLE_SDMA", "1")
-  from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
+  from jax_titan.ops.kernels.gluon_mori import wgrad  # pylint: disable=g-import-not-at-top
   from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
 
   devices = jax.devices()[:8]
@@ -240,39 +305,97 @@ def test_mori_gluon_pathb_dw_and_reused_epochs():
   sharding = jax.sharding.NamedSharding(
       mesh, jax.sharding.PartitionSpec(parallel.DATA_AXIS, None)
   )
-  runtime = mori.Runtime.create(devices, mesh)
+  runtime = mori.Runtime.create(
+      devices, mesh, arena_bytes=wgrad.GATE_UP_B2.problem.arena_bytes
+  )
   try:
     x = jax.jit(
-        lambda: jnp.full((65536, 4096), 0.001, jnp.bfloat16),
+        lambda: (
+            1.0
+            + (
+                jnp.arange(65536, dtype=jnp.float32)[:, None] % 17
+            )
+            * 0.01
+            + (
+                jnp.arange(4096, dtype=jnp.float32)[None, :] % 13
+            )
+            * 0.005
+        ).astype(jnp.bfloat16)
+        * jnp.asarray(0.001, jnp.bfloat16),
         out_shardings=sharding,
     )()
     dy = jax.jit(
-        lambda: jnp.full((65536, 14336), 0.001, jnp.bfloat16),
+        lambda: (
+            1.0
+            + (
+                jnp.arange(65536, dtype=jnp.float32)[:, None] % 19
+            )
+            * 0.01
+            + (
+                jnp.arange(14336, dtype=jnp.float32)[None, :] % 11
+            )
+            * 0.005
+        ).astype(jnp.bfloat16)
+        * jnp.asarray(0.001, jnp.bfloat16),
         out_shardings=sharding,
     )()
     fused = jax.jit(
-        _mori_gluon.dw_reduce_scatter_pathb,
+        wgrad.reduce_scatter,
         out_shardings=sharding,
+    ).lower(x, dy, runtime.packet).compile()
+    hlo = fused.as_text()
+    assert hlo.count('custom_call_target="triton_kernel_call_ffi"') == 3
+    assert "reduce-scatter" not in hlo
+    reference = jax.jit(
+        jax.shard_map(
+            lambda local_x, local_dy: jax.lax.psum_scatter(
+                local_x.T @ local_dy,
+                parallel.DATA_AXIS,
+                scatter_dimension=0,
+                tiled=True,
+            ),
+            mesh=mesh,
+            in_specs=(
+                jax.sharding.PartitionSpec(parallel.DATA_AXIS, None),
+                jax.sharding.PartitionSpec(parallel.DATA_AXIS, None),
+            ),
+            out_specs=jax.sharding.PartitionSpec(
+                parallel.DATA_AXIS, None
+            ),
+            axis_names={parallel.DATA_AXIS},
+        )
     )
-    expected = jax.jit(lambda a, b: a.T @ b, out_shardings=sharding)(
-        x, dy
-    )
-    for _ in range(2):
-      actual = fused(x, dy, runtime.packet)
-      error = jax.jit(
-          lambda a, b: jnp.max(
-              jnp.abs(a.astype(jnp.float32) - b.astype(jnp.float32))
+    for scale in (1.0, 0.5):
+      scaled = jax.jit(
+          lambda value: value * jnp.asarray(scale, value.dtype),
+          out_shardings=sharding,
+      )(x)
+      expected = reference(scaled, dy)
+      actual = fused(scaled, dy, runtime.packet)
+      rel_l2, max_abs = jax.jit(
+          lambda got, want: (
+              jnp.linalg.norm(
+                  got.astype(jnp.float32) - want.astype(jnp.float32)
+              )
+              / jnp.linalg.norm(want.astype(jnp.float32)),
+              jnp.max(
+                  jnp.abs(
+                      got.astype(jnp.float32) - want.astype(jnp.float32)
+                  )
+              ),
           )
       )(actual, expected)
-      assert float(error) <= 5e-4
+      assert float(rel_l2) < 5e-3
+      assert float(max_abs) <= 4.883e-4
   finally:
     runtime.close()
 
 
 @pytest.mark.gpu(8)
-def test_mori_gluon_one_launch_dw_and_reused_epochs():
+def test_mori_research_one_launch_dw_and_reused_epochs():
   pytest.importorskip("mori.cco")
   os.environ.setdefault("MORI_ENABLE_SDMA", "1")
+  jax.config.update("jax_enable_compilation_cache", False)
   from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
   from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
 
@@ -285,7 +408,9 @@ def test_mori_gluon_one_launch_dw_and_reused_epochs():
       mesh, jax.sharding.PartitionSpec(parallel.DATA_AXIS, None)
   )
   runtime = mori.Runtime.create(
-      devices, mesh, arena_bytes=mori.runtime_arena_bytes()
+      devices,
+      mesh,
+      arena_bytes=mori.runtime_arena_bytes(mori.PLANS["fixed"]),
   )
   try:
     x = jax.jit(
