@@ -76,6 +76,13 @@ Negative paired experiments retained the same result within noise:
 - MFMA scheduler enabled and disabled.
 - VGPR-only versus allocator-selected AGPR policy.
 - amdgcnas enabled.
+- An eight-wave gfx950 direct-to-LDS reconstruction with distributed,
+  blocked, swizzled, padded and explicit shared-linear layouts. Triton's
+  direct-copy legalization rejected the row-major KN copy because no tested
+  source/shared encoding gave each warp the required contiguous eight-BF16
+  destination. The existing four-wave native-layout async path compiles, but
+  its eight full `vmcnt(0) lgkmcnt(0)` drains dominate ATT and it takes about
+  1.35 ms.
 
 Preferred-layout pretranspose paths cost 1.35-1.62 ms including their copies.
 Earlier K32/K128, tile, swizzle, ping-pong, direct-register and intra-wave

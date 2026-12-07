@@ -19,7 +19,13 @@ def main() -> int:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument(
       "--backend",
-      choices=("both", "production", "gluon", "persistent", "native"),
+      choices=(
+          "both",
+          "production",
+          "gluon",
+          "persistent",
+          "native",
+      ),
       default="production",
   )
   parser.add_argument("--workers", type=int, default=248)
