@@ -22,6 +22,10 @@ def main() -> int:
       choices=(
           "both",
           "production",
+          "async",
+          "async-flat",
+          "compare-async",
+          "compare-persistent",
           "gluon",
           "persistent",
           "native",
@@ -33,12 +37,28 @@ def main() -> int:
   parser.add_argument("--mfma_schedule", action="store_true")
   parser.add_argument("--allow_agpr", action="store_true")
   parser.add_argument("--iters", type=int, default=20)
+  parser.add_argument("--random", action="store_true")
   parser.add_argument("--json", default="")
   args = parser.parse_args()
-  if args.backend == "both":
+  if args.backend in (
+      "both",
+      "async",
+      "async-flat",
+      "compare-async",
+      "compare-persistent",
+  ):
     jax.config.update("jax_enable_compilation_cache", False)
-  x = jnp.full((8192, 4096), 0.001, jnp.bfloat16)
-  dy = jnp.full((8192, 14336), 0.001, jnp.bfloat16)
+  if args.random:
+    key_x, key_dy = jax.random.split(jax.random.key(0))
+    x = jax.random.uniform(
+        key_x, (8192, 4096), jnp.bfloat16, minval=-0.25, maxval=0.25
+    )
+    dy = jax.random.uniform(
+        key_dy, (8192, 14336), jnp.bfloat16, minval=-0.25, maxval=0.25
+    )
+  else:
+    x = jnp.full((8192, 4096), 0.001, jnp.bfloat16)
+    dy = jnp.full((8192, 14336), 0.001, jnp.bfloat16)
   production = wgrad.Category(
       problem=wgrad.GATE_UP,
       plan=wgrad.Plan(
@@ -53,55 +73,116 @@ def main() -> int:
       "production": functools.partial(
           wgrad.partial_local, category=production
       ),
+      "async": functools.partial(
+          wgrad.partial_async_local, category=production
+      ),
+      "async-flat": functools.partial(
+          wgrad.partial_async_flat_local, category=production
+      ),
       "gluon": _mori_gluon._dw_partial,
       "persistent": functools.partial(
           _mori_gluon._dw_partial_persistent, workers=args.workers
       ),
       "native": lambda a, b: a.T @ b,
   }
-  names = ("production", "native") if args.backend == "both" else (args.backend,)
-  compiled = {name: jax.jit(functions[name]) for name in names}
+  if args.backend == "compare-async":
+    candidates = ("async-flat", "production")
+  elif args.backend == "compare-persistent":
+    candidates = ("async", "production")
+  elif args.backend == "both":
+    candidates = ("production",)
+  elif args.backend in ("async", "async-flat"):
+    candidates = (args.backend,)
+  else:
+    candidates = ()
+  paired_control = args.backend in ("compare-async", "compare-persistent")
+  names = (
+      candidates if paired_control
+      else candidates + ("native",) if candidates
+      else (args.backend,)
+  )
+  compile_names = names + (("native",) if paired_control else ())
+  compiled = {name: jax.jit(functions[name]) for name in compile_names}
   outputs = {
       name: jax.block_until_ready(fn(x, dy))
       for name, fn in compiled.items()
   }
   times = {name: [] for name in names}
+  position_times = {
+      name: {"first": [], "second": []} for name in names
+  }
   for iteration in range(args.iters):
     order = names if iteration % 2 == 0 else tuple(reversed(names))
-    for name in order:
+    for position, name in enumerate(order):
       start = time.perf_counter()
       jax.block_until_ready(compiled[name](x, dy))
-      times[name].append(time.perf_counter() - start)
+      elapsed = time.perf_counter() - start
+      times[name].append(elapsed)
+      position_name = "first" if position == 0 else "second"
+      position_times[name][position_name].append(elapsed)
   report = {
       name: {
           "p50_ms": float(np.median(times[name]) * 1e3),
           "p95_ms": float(np.quantile(times[name], 0.95) * 1e3),
+          "first_p50_ms": (
+              float(np.median(position_times[name]["first"]) * 1e3)
+              if position_times[name]["first"]
+              else None
+          ),
+          "second_p50_ms": (
+              float(np.median(position_times[name]["second"]) * 1e3)
+              if position_times[name]["second"]
+              else None
+          ),
       }
       for name in names
   }
-  if args.backend == "both":
+  if candidates:
     reference = outputs["native"].astype(jnp.float32)
-    actual = outputs["production"].astype(jnp.float32)
-    report["production"]["rel_l2"] = float(
-        jnp.linalg.norm(actual - reference) / jnp.linalg.norm(reference)
-    )
-    report["production"]["max_abs"] = float(
-        jnp.max(jnp.abs(actual - reference))
-    )
-    report["speedup"] = (
-        report["native"]["p50_ms"] / report["production"]["p50_ms"]
-    )
+    for candidate in candidates:
+      actual = outputs[candidate].astype(jnp.float32)
+      report[candidate]["rel_l2"] = float(
+          jnp.linalg.norm(actual - reference) / jnp.linalg.norm(reference)
+      )
+      report[candidate]["max_abs"] = float(
+          jnp.max(jnp.abs(actual - reference))
+      )
+      if "native" in report:
+        report[candidate]["speedup_vs_native"] = (
+            report["native"]["p50_ms"] / report[candidate]["p50_ms"]
+        )
+    if len(candidates) == 1 and "native" in report:
+      report["speedup"] = report[candidates[0]]["speedup_vs_native"]
   for name in names:
+    positions = []
+    if report[name]["first_p50_ms"] is not None:
+      positions.append(f"first {report[name]['first_p50_ms']:.4f} ms")
+    if report[name]["second_p50_ms"] is not None:
+      positions.append(f"second {report[name]['second_p50_ms']:.4f} ms")
+    position_report = f", {', '.join(positions)}" if positions else ""
     print(
         f"{name}: median {report[name]['p50_ms']:.4f} ms, "
-        f"p95 {report[name]['p95_ms']:.4f} ms",
+        f"p95 {report[name]['p95_ms']:.4f} ms"
+        f"{position_report}",
         flush=True,
     )
-  if args.backend == "both":
+  for candidate in candidates:
+    speedup = (
+        f"speedup {report[candidate]['speedup_vs_native']:.4f}x, "
+        if "speedup_vs_native" in report[candidate]
+        else ""
+    )
     print(
-        f"speedup {report['speedup']:.4f}x, "
-        f"rel_l2={report['production']['rel_l2']:.3e}, "
-        f"max_abs={report['production']['max_abs']:.3e}",
+        f"{candidate}: {speedup}"
+        f"rel_l2={report[candidate]['rel_l2']:.3e}, "
+        f"max_abs={report[candidate]['max_abs']:.3e}",
+        flush=True,
+    )
+  if args.backend in ("compare-async", "compare-persistent"):
+    compared = candidates[0]
+    print(
+        f"{compared} vs production: speedup "
+        f"{report['production']['p50_ms'] / report[compared]['p50_ms']:.4f}x",
         flush=True,
     )
   if args.json:

@@ -76,19 +76,26 @@ Negative paired experiments retained the same result within noise:
 - MFMA scheduler enabled and disabled.
 - VGPR-only versus allocator-selected AGPR policy.
 - amdgcnas enabled.
-- An eight-wave gfx950 direct-to-LDS reconstruction with distributed,
-  blocked, swizzled, padded and explicit shared-linear layouts. Triton's
-  direct-copy legalization rejected the row-major KN copy because no tested
-  source/shared encoding gave each warp the required contiguous eight-BF16
-  destination. The existing four-wave native-layout async path compiles, but
-  its eight full `vmcnt(0) lgkmcnt(0)` drains dominate ATT and it takes about
-  1.35 ms.
+- Initial eight-wave direct-to-LDS layouts failed legalization. The working
+  reconstruction assigns K1/K2 to lanes, K4 to registers and K8/K16/K32 to
+  warps, so every warp writes contiguous 16-byte LDS transactions. Relaxed
+  shared reads and staggered two-copy commit groups compile exactly.
+- The flat async kernel is 234 VGPR with no spill. Disabling LICM on its
+  248-worker persistent loop reduces 256 to 252 VGPR and removes nine spills
+  and 40 bytes of scratch. Constant-input paired p50 improves from 1.097 to
+  1.085 ms (`1.012x` versus the register pipeline); random-input p50 is
+  1.098 versus 1.104 ms, so most of the larger constant-input gain is
+  cache-sensitive.
+- Async ATT reaches 30.14% MFMA efficiency. Staggering reduces global-load
+  stalls from 4.50M to 1.17M, but MFMA dependency (7.18M), LDS reads (3.90M),
+  two buffer-reuse barriers (3.86M), and waitcnt (2.66M) remain.
 
 Preferred-layout pretranspose paths cost 1.35-1.62 ms including their copies.
 Earlier K32/K128, tile, swizzle, ping-pong, direct-register and intra-wave
 native-layout reconstructions also failed to beat the retained kernel. The
-remaining target requires a new native-layout gfx950 memory/MFMA pipeline, not
-another launch-policy adjustment.
+The direct-to-LDS reconstruction is retained as an experimental candidate but
+is still only about `0.77x` hipBLASLt on random inputs. It is not used by the
+production B2 dispatch.
 
 ## Three-repeat FSDP gate
 

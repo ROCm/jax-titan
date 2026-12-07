@@ -39,6 +39,7 @@ def main() -> int:
       and (
           "matmul_kernel.py:" in row[3]
           or "a16w16_km_kn.py:" in row[3]
+          or "a16w16_km_kn_async.py:" in row[3]
       )
       and row[6] > 0
       and int(row[0].split()[1]) > 32767
@@ -75,6 +76,7 @@ def main() -> int:
       and (
           "matmul_kernel.py" in row[3]
           or "a16w16_km_kn.py" in row[3]
+          or "a16w16_km_kn_async.py" in row[3]
           or "v_mfma_f32" in row[0]
       )
   )

@@ -238,14 +238,18 @@ def test_mori_production_wgrad_tile():
   actual = jax.jit(
       wgrad.partial_local
   )(x, dy)
+  async_actual = jax.jit(
+      wgrad.partial_async_local
+  )(x, dy)
   expected = jax.jit(lambda a, b: a.T @ b)(x, dy)
-  rel_l2 = (
-      jnp.linalg.norm(
-          actual.astype(jnp.float32) - expected.astype(jnp.float32)
+  for candidate in (actual, async_actual):
+    rel_l2 = (
+        jnp.linalg.norm(
+            candidate.astype(jnp.float32) - expected.astype(jnp.float32)
+        )
+        / jnp.linalg.norm(expected.astype(jnp.float32))
       )
-      / jnp.linalg.norm(expected.astype(jnp.float32))
-  )
-  assert float(rel_l2) < 5e-4
+    assert float(rel_l2) < 5e-4
 
 
 @pytest.mark.gpu(8)
