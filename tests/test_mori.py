@@ -91,6 +91,20 @@ def test_mori_production_path_does_not_load_tutorial_modules():
   )
 
 
+def test_mori_tile_stream_contract():
+  from jax_titan.ops.kernels.gluon_mori.experimental import b2_intra_v9  # pylint: disable=g-import-not-at-top
+
+  assert b2_intra_v9.STREAM_GROUP_BYTES >= 512 * 1024
+  assert (
+      b2_intra_v9.STREAM_MOVERS
+      + b2_intra_v9.STREAM_RESIDENT_REDUCERS
+      + b2_intra_v9.STREAM_BUILDERS
+      == 256
+  )
+  assert b2_intra_v9.STREAM_REDUCERS == b2_intra_v9.N_TILES
+  assert b2_intra_v9.STREAM_GRID == 304
+
+
 def test_mori_production_swiglu_vjp_routes_only_gate(monkeypatch):
   from jax_titan.ops.kernels.gluon_mori import wgrad  # pylint: disable=g-import-not-at-top
   from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top

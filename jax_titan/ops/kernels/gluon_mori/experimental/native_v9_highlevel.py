@@ -66,8 +66,13 @@ def tile(
     num_xcds: gl.constexpr,
     group_size_m: gl.constexpr,
     tile_id,
+    tile_major: gl.constexpr = False,
+    publish: gl.constexpr = False,
+    publish_offset: gl.constexpr = 0,
+    publish_groups_per_row: gl.constexpr = 0,
+    publish_tiles_per_group: gl.constexpr = 0,
 ):
-  """Computes one tile of physical ``A[K,M].T @ B[K,N]``."""
+  """Computes one row- or tile-major ``A[K,M].T @ B[K,N]`` tile."""
   pid_m, pid_n = get_pids(
       m,
       n,
@@ -333,9 +338,18 @@ def tile(
   offs_cn = gl.arange(
       0, block_n // 2, gl.SliceLayout(0, store_layout)
   )
-  offsets = n * offs_cm[:, None] + offs_cn[None, :]
-  base = c_ptr + pid_m * block_m * n + pid_n * block_n
-  bottom = base + (block_m // 2) * n
+  if tile_major:
+    num_pid_n: gl.constexpr = gl.cdiv(n, block_n)
+    offsets = block_n * offs_cm[:, None] + offs_cn[None, :]
+    base = (
+        c_ptr
+        + (pid_m * num_pid_n + pid_n) * block_m * block_n
+    )
+    bottom = base + (block_m // 2) * block_n
+  else:
+    offsets = n * offs_cm[:, None] + offs_cn[None, :]
+    base = c_ptr + pid_m * block_m * n + pid_n * block_n
+    bottom = base + (block_m // 2) * n
   right = block_n // 2
 
   acc_tl = mfma(a_top, b_left, acc_tl, cd_regclass="a")
@@ -389,4 +403,29 @@ def tile(
       acc_br.to(c_ptr.dtype.element_ty), layout=store_layout
   )
   buffer_store(ptr=bottom + right, offsets=offsets, stored_value=c_br)
+  if publish:
+    gl.barrier()
+    publish_m, publish_n = get_pids(
+        m,
+        n,
+        block_m,
+        block_n,
+        grid_mn,
+        num_xcds,
+        group_size_m,
+        tile_id,
+    )
+    publication_group = (
+        publish_m * publish_groups_per_row
+        + publish_n // publish_tiles_per_group
+    )
+    publish_ptr = (
+        c_ptr.to(gl.uint64, bitcast=True) + publish_offset
+    ).to(gl.pointer_type(gl.uint32), bitcast=True)
+    gl.atomic_add(
+        publish_ptr + publication_group,
+        1,
+        sem="release",
+        scope="sys",
+    )
   return pid_m

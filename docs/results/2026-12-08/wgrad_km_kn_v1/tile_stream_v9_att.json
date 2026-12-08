@@ -1,0 +1,30 @@
+{
+  "profile": "/home/jianli12/.jax_titan/profiles/b2-tile-stream-v9-att",
+  "mfma_efficiency_percent_by_agent": [
+    73.2616,
+    73.3449,
+    73.2928,
+    73.2758,
+    73.3524,
+    73.2131,
+    73.3074,
+    73.2666
+  ],
+  "mfma_efficiency_percent_median": 73.2843,
+  "mfma_instructions_per_iteration": 256,
+  "iterations": 63,
+  "resources": {
+    "agpr": 384,
+    "vgpr": 128,
+    "sgpr": 96,
+    "scratch_bytes_per_thread": 12
+  },
+  "transport": {
+    "layout": "tile-major",
+    "tiles_per_group": 4,
+    "group_bytes": 524288,
+    "resident_movers": 8,
+    "resident_reducers": 8,
+    "builders": 240
+  }
+}

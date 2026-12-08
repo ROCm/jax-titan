@@ -47,6 +47,54 @@ ONE_FINGERPRINT = (
     f"mv{ONE_MOVERS}:r{ONE_REDUCERS}:gm{ONE_GROUP_SIZE_M}:"
     f"chunks{CHUNKS_PER_BAND}:rr{ONE_REDUCE_ROWS}"
 )
+STREAM_BUILDERS = 240
+STREAM_MOVERS = 8
+STREAM_RESIDENT_REDUCERS = 8
+STREAM_REDUCERS = N_TILES
+STREAM_REDUCE_ROWS = 32
+STREAM_TILES_PER_GROUP = 4
+STREAM_GROUPS_PER_ROW = N_TILES // STREAM_TILES_PER_GROUP
+STREAM_M_TILES_PER_BAND = PROBLEM.rows_per_rank // PROBLEM.block_m
+STREAM_GROUPS_PER_BAND = (
+    STREAM_M_TILES_PER_BAND * STREAM_GROUPS_PER_ROW
+)
+STREAM_TILE_ELEMENTS = PROBLEM.block_m * PROBLEM.block_n
+STREAM_GROUP_ELEMENTS = STREAM_TILES_PER_GROUP * STREAM_TILE_ELEMENTS
+STREAM_GROUP_BYTES = STREAM_GROUP_ELEMENTS * 2
+STREAM_GROUP_COUNT = (
+    (PROBLEM.m // PROBLEM.block_m) * STREAM_GROUPS_PER_ROW
+)
+STREAM_GROUP_DONE_OFFSET = PROBLEM.staging_bytes * 2 + 256
+STREAM_MOVER_EPOCH_OFFSET = (
+    (
+        STREAM_GROUP_DONE_OFFSET
+        + STREAM_GROUP_COUNT * 4
+        + 255
+    )
+    // 256
+) * 256
+STREAM_REDUCER_EPOCH_OFFSET = STREAM_MOVER_EPOCH_OFFSET + 256
+STREAM_QUEUED_REDUCERS = (
+    STREAM_REDUCERS - STREAM_RESIDENT_REDUCERS
+)
+STREAM_GRID = (
+    STREAM_MOVERS
+    + STREAM_RESIDENT_REDUCERS
+    + STREAM_BUILDERS
+    + STREAM_QUEUED_REDUCERS
+)
+assert N_TILES % STREAM_TILES_PER_GROUP == 0
+assert STREAM_GROUP_BYTES == 512 * 1024
+assert (
+    STREAM_REDUCER_EPOCH_OFFSET + STREAM_REDUCERS * 4
+    <= ONE_ARENA_BYTES
+)
+STREAM_FINGERPRINT = (
+    f"{PROBLEM.fingerprint}:tile-stream-v9:b{STREAM_BUILDERS}:"
+    f"mv{STREAM_MOVERS}:rr{STREAM_RESIDENT_REDUCERS}:"
+    f"qr{STREAM_QUEUED_REDUCERS}:g{STREAM_GROUP_BYTES}:"
+    f"rows{STREAM_REDUCE_ROWS}"
+)
 
 
 @triton.jit
@@ -503,6 +551,286 @@ def _one_launch_kernel(
           row_start += reduce_rows
 
 
+@gluon.jit
+def _tile_stream_reduce_role(
+    packet,
+    output_ptr,
+    reducer,
+    n: gl.constexpr,
+    block_m: gl.constexpr,
+    block_n: gl.constexpr,
+    world: gl.constexpr,
+    n_tiles: gl.constexpr,
+    m_tiles_per_band: gl.constexpr,
+    tiles_per_group: gl.constexpr,
+    groups_per_row: gl.constexpr,
+    groups_per_band: gl.constexpr,
+    tile_elements: gl.constexpr,
+    band_elements: gl.constexpr,
+    band_bytes: gl.constexpr,
+    staging_offset: gl.constexpr,
+    group_done_offset: gl.constexpr,
+    reducer_epoch_offset: gl.constexpr,
+    reduce_rows: gl.constexpr,
+):
+  dev_comm = cco.gluon_packet_u64(packet, 0)
+  window = cco.gluon_packet_u64(packet, 2)
+  local_ptr = cco.gluon_packet_u64(packet, 4)
+  rank = gluon_cco.DevComm.rank(dev_comm)
+  staging = (local_ptr + staging_offset).to(
+      gl.pointer_type(gl.bfloat16), bitcast=True
+  )
+  group_done = (local_ptr + group_done_offset).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+  reducer_epochs = (local_ptr + reducer_epoch_offset).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+  epoch = (
+      gl.atomic_add(
+          reducer_epochs + reducer,
+          1,
+          sem="acq_rel",
+          scope="sys",
+      )
+      + 1
+  )
+  layout: gl.constexpr = gl.BlockedLayout(
+      [1, 8], [4, 16], [4, 1], [1, 0]
+  )
+  rows = gl.arange(0, reduce_rows, gl.SliceLayout(1, layout))
+  cols = gl.arange(0, block_n, gl.SliceLayout(0, layout))
+  remote_base = gluon_cco.Window.lsa_ptr(window, rank, 0)
+  n_group = reducer // tiles_per_group
+  for row_tile in range(0, m_tiles_per_band):
+    group = row_tile * groups_per_row + n_group
+    pid_m = rank * m_tiles_per_band + row_tile
+    global_group = pid_m * groups_per_row + n_group
+    while gl.atomic_add(
+        group_done + global_group,
+        0,
+        sem="acquire",
+        scope="sys",
+    ) < epoch * tiles_per_group:
+      pass
+    expected = (epoch - 1) * groups_per_band + group + 1
+    tile_base = (
+        row_tile * n_tiles + reducer
+    ) * tile_elements
+    row_start = reducer - reducer
+    tile_offsets = (
+        (row_start + rows[:, None]) * block_n
+        + cols[None, :]
+    )
+    own = staging + rank * band_elements + tile_base
+    acc = gl.load(own + tile_offsets).to(gl.float32)
+    for source in range(0, world):
+      if source != rank:
+        _wait_signal(dev_comm, source, expected)
+        source_ptr = (
+            remote_base + source * band_bytes
+        ).to(gl.pointer_type(gl.bfloat16), bitcast=True)
+        acc += gl.load(
+            source_ptr + tile_base + tile_offsets
+        ).to(gl.float32)
+    output_offsets = (
+        (row_tile * block_m + row_start + rows[:, None]) * n
+        + reducer * block_n
+        + cols[None, :]
+    )
+    gl.store(output_ptr + output_offsets, acc.to(gl.bfloat16))
+    row_start += reduce_rows
+    while row_start < block_m:
+      tile_offsets = (
+          (row_start + rows[:, None]) * block_n
+          + cols[None, :]
+      )
+      own = staging + rank * band_elements + tile_base
+      acc = gl.load(own + tile_offsets).to(gl.float32)
+      for source in range(0, world):
+        if source != rank:
+          source_ptr = (
+              remote_base + source * band_bytes
+          ).to(gl.pointer_type(gl.bfloat16), bitcast=True)
+          acc += gl.load(
+              source_ptr + tile_base + tile_offsets
+          ).to(gl.float32)
+      output_offsets = (
+          (row_tile * block_m + row_start + rows[:, None]) * n
+          + reducer * block_n
+          + cols[None, :]
+      )
+      gl.store(output_ptr + output_offsets, acc.to(gl.bfloat16))
+      row_start += reduce_rows
+
+
+@gluon.jit
+def _tile_stream_kernel(
+    a_ptr,
+    b_ptr,
+    packet,
+    output_ptr,
+    m: gl.constexpr,
+    n: gl.constexpr,
+    k: gl.constexpr,
+    block_m: gl.constexpr,
+    block_n: gl.constexpr,
+    block_k: gl.constexpr,
+    num_xcds: gl.constexpr,
+    grid_mn: gl.constexpr,
+    group_size_m: gl.constexpr,
+    world: gl.constexpr,
+    builders: gl.constexpr,
+    movers: gl.constexpr,
+    resident_reducers: gl.constexpr,
+    reducers: gl.constexpr,
+    reduce_rows: gl.constexpr,
+    n_tiles: gl.constexpr,
+    m_tiles_per_band: gl.constexpr,
+    tiles_per_group: gl.constexpr,
+    groups_per_row: gl.constexpr,
+    groups_per_band: gl.constexpr,
+    group_elements: gl.constexpr,
+    group_bytes: gl.constexpr,
+    tile_elements: gl.constexpr,
+    band_elements: gl.constexpr,
+    band_bytes: gl.constexpr,
+    staging_offset: gl.constexpr,
+    group_done_offset: gl.constexpr,
+    mover_epoch_offset: gl.constexpr,
+    reducer_epoch_offset: gl.constexpr,
+):
+  program = gl.program_id(0)
+  if program < movers:
+    dev_comm = cco.gluon_packet_u64(packet, 0)
+    window = cco.gluon_packet_u64(packet, 2)
+    local_ptr = cco.gluon_packet_u64(packet, 4)
+    rank = gluon_cco.DevComm.rank(dev_comm)
+    staging = (local_ptr + staging_offset).to(
+        gl.pointer_type(gl.bfloat16), bitcast=True
+    )
+    group_done = (local_ptr + group_done_offset).to(
+        gl.pointer_type(gl.uint32), bitcast=True
+    )
+    mover_epochs = (local_ptr + mover_epoch_offset).to(
+        gl.pointer_type(gl.uint32), bitcast=True
+    )
+    band = program
+    epoch = (
+        gl.atomic_add(
+            mover_epochs + band, 1, sem="acq_rel", scope="sys"
+        )
+        + 1
+    )
+    for group in range(0, groups_per_band):
+      global_group = band * groups_per_band + group
+      while gl.atomic_add(
+          group_done + global_group,
+          0,
+          sem="acquire",
+          scope="sys",
+      ) < epoch * tiles_per_group:
+        pass
+      if band != rank:
+        destination = gluon_cco.Window.lsa_ptr(
+            window,
+            band,
+            rank * band_bytes + group * group_bytes,
+        )
+        source = (
+            staging
+            + band * band_elements
+            + group * group_elements
+        ).to(gl.uint64, bitcast=True)
+        nbytes = source - source + group_bytes
+        gluon_cco.Sdma.put_ptr(
+            dev_comm,
+            band,
+            destination,
+            source,
+            nbytes,
+            0,
+            coop=gluon_cco.CoopScope.BLOCK,
+            remote_signal=True,
+        )
+    if band != rank:
+      gluon_cco.Sdma.quiet_queue(dev_comm, band, 0)
+  elif program < movers + resident_reducers:
+    _tile_stream_reduce_role(
+        packet,
+        output_ptr,
+        program - movers,
+        n,
+        block_m,
+        block_n,
+        world,
+        n_tiles,
+        m_tiles_per_band,
+        tiles_per_group,
+        groups_per_row,
+        groups_per_band,
+        tile_elements,
+        band_elements,
+        band_bytes,
+        staging_offset,
+        group_done_offset,
+        reducer_epoch_offset,
+        reduce_rows,
+    )
+  elif program < movers + resident_reducers + builders:
+    local_ptr = cco.gluon_packet_u64(packet, 4)
+    staging = (local_ptr + staging_offset).to(
+        gl.pointer_type(gl.bfloat16), bitcast=True
+    )
+    tile_id = program - movers - resident_reducers
+    while tl.condition(tile_id < grid_mn, disable_licm=True):
+      native_v9_highlevel.tile(
+          a_ptr,
+          b_ptr,
+          staging,
+          m,
+          n,
+          k,
+          block_m,
+          block_n,
+          block_k,
+          grid_mn,
+          num_xcds,
+          group_size_m,
+          tile_id,
+          True,
+          True,
+          group_done_offset - staging_offset,
+          groups_per_row,
+          tiles_per_group,
+      )
+      tile_id += builders
+  else:
+    reducer = program - movers - builders
+    if reducer < reducers:
+      _tile_stream_reduce_role(
+          packet,
+          output_ptr,
+          reducer,
+          n,
+          block_m,
+          block_n,
+          world,
+          n_tiles,
+          m_tiles_per_band,
+          tiles_per_group,
+          groups_per_row,
+          groups_per_band,
+          tile_elements,
+          band_elements,
+          band_bytes,
+          staging_offset,
+          group_done_offset,
+          reducer_epoch_offset,
+          reduce_rows,
+      )
+
+
 def _local_reduce_scatter(a, b, packet):
   partial = jt.triton_call(
       a,
@@ -706,6 +1034,50 @@ def _local_reduce_scatter_one_launch(a, b, packet):
   )
 
 
+def _local_reduce_scatter_tile_stream(a, b, packet):
+  return jt.triton_call(
+      a,
+      b,
+      packet,
+      kernel=_tile_stream_kernel,
+      m=PROBLEM.m,
+      n=PROBLEM.n,
+      k=PROBLEM.local_k,
+      block_m=PROBLEM.block_m,
+      block_n=PROBLEM.block_n,
+      block_k=PROBLEM.block_k,
+      num_xcds=native_v9_highlevel.NUM_XCDS,
+      grid_mn=PROBLEM.grid_mn,
+      group_size_m=ONE_GROUP_SIZE_M,
+      world=PROBLEM.world,
+      builders=STREAM_BUILDERS,
+      movers=STREAM_MOVERS,
+      resident_reducers=STREAM_RESIDENT_REDUCERS,
+      reducers=STREAM_REDUCERS,
+      reduce_rows=STREAM_REDUCE_ROWS,
+      n_tiles=N_TILES,
+      m_tiles_per_band=STREAM_M_TILES_PER_BAND,
+      tiles_per_group=STREAM_TILES_PER_GROUP,
+      groups_per_row=STREAM_GROUPS_PER_ROW,
+      groups_per_band=STREAM_GROUPS_PER_BAND,
+      group_elements=STREAM_GROUP_ELEMENTS,
+      group_bytes=STREAM_GROUP_BYTES,
+      tile_elements=STREAM_TILE_ELEMENTS,
+      band_elements=PROBLEM.band_elements,
+      band_bytes=PROBLEM.band_bytes,
+      staging_offset=STAGING_OFFSET,
+      group_done_offset=STREAM_GROUP_DONE_OFFSET,
+      mover_epoch_offset=STREAM_MOVER_EPOCH_OFFSET,
+      reducer_epoch_offset=STREAM_REDUCER_EPOCH_OFFSET,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      grid=(STREAM_GRID,),
+      out_type=jax.ShapeDtypeStruct(PROBLEM.output_shape, a.dtype),
+      num_warps=native_v9_highlevel.NUM_WARPS,
+      backend_options={"schedule_hint": "mfma-schedule"},
+  )
+
+
 @custom_partitioning
 def _candidate(a, b, packet):
   marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
@@ -836,6 +1208,34 @@ _candidate_one_launch.def_partition(
 )
 
 
+@custom_partitioning
+def _candidate_tile_stream(a, b, packet):
+  marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
+  return (a.T @ b + marker).astype(a.dtype)
+
+
+def _partition_tile_stream(mesh, arg_shapes, result_shapes):
+  base_mesh, _, output, shardings = _partition(
+      mesh, arg_shapes, result_shapes
+  )
+  return base_mesh, _local_reduce_scatter_tile_stream, output, shardings
+
+
+_candidate_tile_stream.def_partition(
+    _partition_tile_stream,
+    infer_sharding_from_operands=wgrad._infer_sharding,
+    sharding_rule=(
+        "(device local_rows) input_feature, "
+        "(device local_rows) output_feature, device word -> "
+        "(device local_feature) output_feature"
+    ),
+    reduction_factors=("local_rows",),
+    need_replication_factors=("input_feature", "word"),
+    local_rows=PROBLEM.local_k,
+    local_feature=PROBLEM.rows_per_rank,
+)
+
+
 def reduce_scatter(a, b, packet):
   """Returns the experimental high-level-v9 B2 reduce-scatter."""
   if a.dtype != jnp.bfloat16 or b.dtype != jnp.bfloat16:
@@ -886,3 +1286,16 @@ def reduce_scatter_one_launch(a, b, packet):
   if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
     raise ValueError(f"unsupported CCO packet {packet.shape}")
   return _candidate_one_launch(a, b, packet)
+
+
+def reduce_scatter_tile_stream(a, b, packet):
+  """Returns tile-major compute, SDMA and reduction in one launch."""
+  if a.dtype != jnp.bfloat16 or b.dtype != jnp.bfloat16:
+    raise ValueError("B2 intra-v9 operands must be BF16")
+  if a.shape != (PROBLEM.global_k, PROBLEM.m):
+    raise ValueError(f"unsupported A shape {a.shape}")
+  if b.shape != (PROBLEM.global_k, PROBLEM.n):
+    raise ValueError(f"unsupported B shape {b.shape}")
+  if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
+    raise ValueError(f"unsupported CCO packet {packet.shape}")
+  return _candidate_tile_stream(a, b, packet)

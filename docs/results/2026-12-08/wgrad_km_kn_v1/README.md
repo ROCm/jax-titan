@@ -147,6 +147,40 @@ This establishes the requested one-launch architecture but fails the native
 performance gate. It remains opt-in as `--mori_plan=v9_fused`; `auto` still
 selects production B2.
 
+## Tile-major streamed one-launch experiment
+
+A second one-launch candidate tests finer compute/communication overlap:
+
+```text
+240 v9 builders + 8 movers + 8 resident reducers + 48 queued reducers
+```
+
+The GEMM epilogue writes `256x256` tiles contiguously. Four adjacent tiles form
+one 512 KiB SDMA group, so a mover can submit a group after four builders
+publish instead of waiting for all 56 N tiles in a row. Each reducer waits for
+one source signal and immediately accumulates its first 32 rows before waiting
+for the next source. Publication is part of the v9 epilogue.
+
+The controlled sweeps do not improve latency:
+
+- 512 KiB, 1 MiB and 1.75 MiB groups all measure about 1.50-1.51 ms.
+- 0, 4, 8, 12, 16 and 24 resident reducers converge to the same range.
+- Tile-major addressing reduces scratch from 20 to 12 bytes/thread, but the
+  512-register v9 allocation leaves no spill-free publication state.
+
+Three final 20-iteration process repeats measure:
+
+- Candidate: 1.5042, 1.5098 and 1.5074 ms.
+- Native hipBLASLt+RCCL: 1.3761, 1.3834 and 1.3892 ms.
+- Speedup: `0.9149x`, `0.9163x` and `0.9215x`; median `0.9163x`.
+- Relative L2: `4.013e-3`; max absolute error: `4.883e-4`.
+- HLO custom calls: one.
+
+ATT retains 73.28% median MFMA efficiency. Finer SDMA publication and early
+reduction therefore do not remove the approximately 120 us native gap and are
+slightly slower than the retained one-launch baseline. The experiment remains
+source-only and is not exposed as a trainer plan.
+
 Historical numbers from patched Triton are not accepted as candidate
 evidence.
 

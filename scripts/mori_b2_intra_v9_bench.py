@@ -30,6 +30,7 @@ def main() -> int:
       choices=(
           "intra-v9",
           "one-launch-v9",
+          "tile-stream-v9",
           "oracle-v9",
           "production",
           "compare",
@@ -58,7 +59,7 @@ def main() -> int:
       mesh,
       arena_bytes=(
           b2_intra_v9.ONE_ARENA_BYTES
-          if args.candidate == "one-launch-v9"
+          if args.candidate in ("one-launch-v9", "tile-stream-v9")
           else b2_intra_v9.PROBLEM.arena_bytes
       ),
   )
@@ -86,41 +87,38 @@ def main() -> int:
     )()
     if args.candidate in (
         "one-launch-v9",
+        "tile-stream-v9",
         "oracle-v9",
         "production",
         "compare",
     ):
       if args.compute != "persistent":
         parser.error(
-            "one-launch/oracle/production support only persistent compute"
+            "one-launch/tile-stream/oracle/production support only "
+            "persistent compute"
         )
     intra_function = (
         b2_intra_v9.reduce_scatter_flat
         if args.compute == "flat"
         else b2_intra_v9.reduce_scatter
     )
-    candidate_functions = (
-        {
-            "intra-v9": intra_function,
-            "production": wgrad.reduce_scatter,
-        }
-        if args.candidate == "compare"
-        else {
-            "candidate": (
-                wgrad.reduce_scatter
-                if args.candidate == "production"
-                else (
-                    b2_intra_v9.reduce_scatter_oracle
-                    if args.candidate == "oracle-v9"
-                    else (
-                        b2_intra_v9.reduce_scatter_one_launch
-                        if args.candidate == "one-launch-v9"
-                        else intra_function
-                    )
-                )
-            )
-        }
-    )
+    if args.candidate == "compare":
+      candidate_functions = {
+          "intra-v9": intra_function,
+          "production": wgrad.reduce_scatter,
+      }
+    else:
+      if args.candidate == "production":
+        candidate_function = wgrad.reduce_scatter
+      elif args.candidate == "oracle-v9":
+        candidate_function = b2_intra_v9.reduce_scatter_oracle
+      elif args.candidate == "one-launch-v9":
+        candidate_function = b2_intra_v9.reduce_scatter_one_launch
+      elif args.candidate == "tile-stream-v9":
+        candidate_function = b2_intra_v9.reduce_scatter_tile_stream
+      else:
+        candidate_function = intra_function
+      candidate_functions = {"candidate": candidate_function}
     candidates = {
         name: jax.jit(
             function,
@@ -223,8 +221,13 @@ def main() -> int:
               f"{b2_intra_v9.FINGERPRINT}:oracle4"
               if args.candidate == "oracle-v9"
               else (
-                  b2_intra_v9.ONE_FINGERPRINT
-                  if args.candidate == "one-launch-v9"
+                  (
+                      b2_intra_v9.ONE_FINGERPRINT
+                      if args.candidate == "one-launch-v9"
+                      else b2_intra_v9.STREAM_FINGERPRINT
+                  )
+                  if args.candidate
+                  in ("one-launch-v9", "tile-stream-v9")
                   else b2_intra_v9.FINGERPRINT
               )
           )
