@@ -1,0 +1,441 @@
+"""Experimental B2 MORI path with high-level native v9 compute."""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import jax_triton as jt
+from jax.experimental.custom_partitioning import custom_partitioning
+import triton.language as tl
+from mori.ir.gluon import cco as gluon_cco
+from triton.experimental import gluon
+from triton.experimental.gluon import language as gl
+
+from jax_titan.ops.kernels.gluon_mori import a16w16_km_kn
+from jax_titan.ops.kernels.gluon_mori import cco
+from jax_titan.ops.kernels.gluon_mori import wgrad
+from jax_titan.ops.kernels.gluon_mori.experimental import native_v9_highlevel
+
+
+PROBLEM = wgrad.GATE_UP
+PLAN = wgrad.B2
+FINGERPRINT = (
+    f"{PROBLEM.fingerprint}:b2-intra-v9:w{PLAN.workers}:"
+    f"mv{PLAN.movers}:gm{PLAN.group_size_m}:agpr1"
+)
+
+
+@gluon.jit
+def _persistent_sdma_kernel(
+    a_ptr,
+    b_ptr,
+    packet,
+    output_ptr,
+    m: gl.constexpr,
+    n: gl.constexpr,
+    k: gl.constexpr,
+    block_m: gl.constexpr,
+    block_n: gl.constexpr,
+    block_k: gl.constexpr,
+    num_xcds: gl.constexpr,
+    grid_mn: gl.constexpr,
+    group_size_m: gl.constexpr,
+    workers: gl.constexpr,
+    movers: gl.constexpr,
+    done_offset: gl.constexpr,
+    epoch_offset: gl.constexpr,
+    tiles_per_band: gl.constexpr,
+    m_tiles_per_band: gl.constexpr,
+    band_elements: gl.constexpr,
+    band_bytes: gl.constexpr,
+):
+  program = gl.program_id(0)
+  local_ptr = cco.gluon_packet_u64(packet, 4)
+  done = (local_ptr + done_offset).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+  epochs = (local_ptr + epoch_offset).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+  if program < workers:
+    tile_id = program
+    while tl.condition(tile_id < grid_mn, disable_licm=True):
+      native_v9_highlevel.tile(
+          a_ptr,
+          b_ptr,
+          output_ptr,
+          m,
+          n,
+          k,
+          block_m,
+          block_n,
+          block_k,
+          grid_mn,
+          num_xcds,
+          group_size_m,
+          tile_id,
+      )
+      gl.barrier()
+      pid_m, _ = a16w16_km_kn.get_pids(
+          m,
+          n,
+          block_m,
+          block_n,
+          grid_mn,
+          num_xcds,
+          group_size_m,
+          tile_id,
+      )
+      band = pid_m // m_tiles_per_band
+      gl.atomic_add(done + band, 1, sem="release", scope="sys")
+      tile_id += workers
+  else:
+    band = program - workers
+    if band < movers:
+      epoch = (
+          gl.atomic_add(epochs + band, 1, sem="acq_rel", scope="sys")
+          + 1
+      )
+      expected = epoch * tiles_per_band
+      while gl.atomic_add(
+          done + band, 0, sem="acquire", scope="sys"
+      ) < expected:
+        pass
+      dev_comm = cco.gluon_packet_u64(packet, 0)
+      window = cco.gluon_packet_u64(packet, 2)
+      rank = gluon_cco.DevComm.rank(dev_comm)
+      if band != rank:
+        destination = gluon_cco.Window.lsa_ptr(
+            window, band, rank * band_bytes
+        )
+        source = (output_ptr + band * band_elements).to(
+            gl.uint64, bitcast=True
+        )
+        nbytes = source - source + band_bytes
+        gluon_cco.Sdma.put_ptr(
+            dev_comm,
+            band,
+            destination,
+            source,
+            nbytes,
+            0,
+            coop=gluon_cco.CoopScope.BLOCK,
+            remote_signal=True,
+        )
+        gluon_cco.Sdma.quiet_queue(dev_comm, band, 0)
+
+
+@gluon.jit
+def _flat_sdma_kernel(
+    a_ptr,
+    b_ptr,
+    packet,
+    output_ptr,
+    m: gl.constexpr,
+    n: gl.constexpr,
+    k: gl.constexpr,
+    block_m: gl.constexpr,
+    block_n: gl.constexpr,
+    block_k: gl.constexpr,
+    num_xcds: gl.constexpr,
+    grid_mn: gl.constexpr,
+    group_size_m: gl.constexpr,
+    movers: gl.constexpr,
+    done_offset: gl.constexpr,
+    epoch_offset: gl.constexpr,
+    tiles_per_band: gl.constexpr,
+    m_tiles_per_band: gl.constexpr,
+    band_elements: gl.constexpr,
+    band_bytes: gl.constexpr,
+):
+  program = gl.program_id(0)
+  local_ptr = cco.gluon_packet_u64(packet, 4)
+  done = (local_ptr + done_offset).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+  epochs = (local_ptr + epoch_offset).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+  if program < movers:
+    band = program
+    epoch = (
+        gl.atomic_add(epochs + band, 1, sem="acq_rel", scope="sys")
+        + 1
+    )
+    expected = epoch * tiles_per_band
+    while gl.atomic_add(
+        done + band, 0, sem="acquire", scope="sys"
+    ) < expected:
+      pass
+    dev_comm = cco.gluon_packet_u64(packet, 0)
+    window = cco.gluon_packet_u64(packet, 2)
+    rank = gluon_cco.DevComm.rank(dev_comm)
+    if band != rank:
+      destination = gluon_cco.Window.lsa_ptr(
+          window, band, rank * band_bytes
+      )
+      source = (output_ptr + band * band_elements).to(
+          gl.uint64, bitcast=True
+      )
+      nbytes = source - source + band_bytes
+      gluon_cco.Sdma.put_ptr(
+          dev_comm,
+          band,
+          destination,
+          source,
+          nbytes,
+          0,
+          coop=gluon_cco.CoopScope.BLOCK,
+          remote_signal=True,
+      )
+      gluon_cco.Sdma.quiet_queue(dev_comm, band, 0)
+  else:
+    tile_id = program - movers
+    if tile_id < grid_mn:
+      native_v9_highlevel.tile(
+          a_ptr,
+          b_ptr,
+          output_ptr,
+          m,
+          n,
+          k,
+          block_m,
+          block_n,
+          block_k,
+          grid_mn,
+          num_xcds,
+          group_size_m,
+          tile_id,
+      )
+      gl.barrier()
+      pid_m, _ = a16w16_km_kn.get_pids(
+          m,
+          n,
+          block_m,
+          block_n,
+          grid_mn,
+          num_xcds,
+          group_size_m,
+          tile_id,
+      )
+      band = pid_m // m_tiles_per_band
+      gl.atomic_add(done + band, 1, sem="release", scope="sys")
+
+
+def _local_reduce_scatter(a, b, packet):
+  partial = jt.triton_call(
+      a,
+      b,
+      packet,
+      kernel=_persistent_sdma_kernel,
+      m=PROBLEM.m,
+      n=PROBLEM.n,
+      k=PROBLEM.local_k,
+      block_m=PROBLEM.block_m,
+      block_n=PROBLEM.block_n,
+      block_k=PROBLEM.block_k,
+      num_xcds=native_v9_highlevel.NUM_XCDS,
+      grid_mn=PROBLEM.grid_mn,
+      group_size_m=PLAN.group_size_m,
+      workers=PLAN.workers,
+      movers=PLAN.movers,
+      done_offset=PROBLEM.done_offset,
+      epoch_offset=PROBLEM.epoch_offset,
+      tiles_per_band=PROBLEM.tiles_per_band,
+      m_tiles_per_band=PROBLEM.m_tiles_per_band,
+      band_elements=PROBLEM.band_elements,
+      band_bytes=PROBLEM.band_bytes,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      grid=(PLAN.workers + PLAN.movers,),
+      out_type=jax.ShapeDtypeStruct((PROBLEM.m, PROBLEM.n), a.dtype),
+      num_warps=native_v9_highlevel.NUM_WARPS,
+      backend_options={"schedule_hint": "mfma-schedule"},
+  )
+  ready = jt.triton_call(
+      packet,
+      partial,
+      kernel=wgrad._wait_kernel,
+      world=PROBLEM.world,
+      epoch_offset=PROBLEM.epoch_offset,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      num_warps=1,
+      grid=(1,),
+      out_type=jax.ShapeDtypeStruct((1,), jnp.uint32),
+  )
+  return jt.triton_call(
+      packet,
+      partial,
+      ready,
+      kernel=wgrad._reduce_kernel,
+      world=PROBLEM.world,
+      band_elements=PROBLEM.band_elements,
+      band_bytes=PROBLEM.band_bytes,
+      block=PLAN.reduce_block,
+      num_programs=PLAN.reduce_programs,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      num_warps=4,
+      grid=(PLAN.reduce_programs,),
+      out_type=jax.ShapeDtypeStruct(PROBLEM.output_shape, a.dtype),
+  )
+
+
+def _local_reduce_scatter_flat(a, b, packet):
+  partial = jt.triton_call(
+      a,
+      b,
+      packet,
+      kernel=_flat_sdma_kernel,
+      m=PROBLEM.m,
+      n=PROBLEM.n,
+      k=PROBLEM.local_k,
+      block_m=PROBLEM.block_m,
+      block_n=PROBLEM.block_n,
+      block_k=PROBLEM.block_k,
+      num_xcds=native_v9_highlevel.NUM_XCDS,
+      grid_mn=PROBLEM.grid_mn,
+      group_size_m=PLAN.group_size_m,
+      movers=PLAN.movers,
+      done_offset=PROBLEM.done_offset,
+      epoch_offset=PROBLEM.epoch_offset,
+      tiles_per_band=PROBLEM.tiles_per_band,
+      m_tiles_per_band=PROBLEM.m_tiles_per_band,
+      band_elements=PROBLEM.band_elements,
+      band_bytes=PROBLEM.band_bytes,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      grid=(PLAN.movers + PROBLEM.grid_mn,),
+      out_type=jax.ShapeDtypeStruct((PROBLEM.m, PROBLEM.n), a.dtype),
+      num_warps=native_v9_highlevel.NUM_WARPS,
+      backend_options={"schedule_hint": "mfma-schedule"},
+  )
+  ready = jt.triton_call(
+      packet,
+      partial,
+      kernel=wgrad._wait_kernel,
+      world=PROBLEM.world,
+      epoch_offset=PROBLEM.epoch_offset,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      num_warps=1,
+      grid=(1,),
+      out_type=jax.ShapeDtypeStruct((1,), jnp.uint32),
+  )
+  return jt.triton_call(
+      packet,
+      partial,
+      ready,
+      kernel=wgrad._reduce_kernel,
+      world=PROBLEM.world,
+      band_elements=PROBLEM.band_elements,
+      band_bytes=PROBLEM.band_bytes,
+      block=PLAN.reduce_block,
+      num_programs=PLAN.reduce_programs,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      num_warps=4,
+      grid=(PLAN.reduce_programs,),
+      out_type=jax.ShapeDtypeStruct(PROBLEM.output_shape, a.dtype),
+  )
+
+
+@custom_partitioning
+def _candidate(a, b, packet):
+  marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
+  return (a.T @ b + marker).astype(a.dtype)
+
+
+def _partition(mesh, arg_shapes, result_shapes):
+  del result_shapes
+  a, b, packet = arg_shapes
+  a_spec = tuple(a.sharding.spec) + (None,) * (
+      a.ndim - len(a.sharding.spec)
+  )
+  b_spec = tuple(b.sharding.spec) + (None,) * (
+      b.ndim - len(b.sharding.spec)
+  )
+  if a_spec[0] is None or a_spec[0] != b_spec[0]:
+    raise ValueError(
+        "KM,KN wgrad requires matching row shardings, got "
+        f"{a.sharding} and {b.sharding}"
+    )
+  output = jax.sharding.NamedSharding(
+      mesh, jax.sharding.PartitionSpec(a_spec[0], None)
+  )
+  return (
+      mesh,
+      _local_reduce_scatter,
+      output,
+      (a.sharding, b.sharding, packet.sharding),
+  )
+
+
+_candidate.def_partition(
+    _partition,
+    infer_sharding_from_operands=wgrad._infer_sharding,
+    sharding_rule=(
+        "(device local_rows) input_feature, "
+        "(device local_rows) output_feature, device word -> "
+        "(device local_feature) output_feature"
+    ),
+    reduction_factors=("local_rows",),
+    need_replication_factors=("input_feature", "word"),
+    local_rows=PROBLEM.local_k,
+    local_feature=PROBLEM.rows_per_rank,
+)
+
+
+@custom_partitioning
+def _candidate_flat(a, b, packet):
+  marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
+  return (a.T @ b + marker).astype(a.dtype)
+
+
+def _partition_flat(mesh, arg_shapes, result_shapes):
+  base_mesh, _, output, shardings = _partition(
+      mesh, arg_shapes, result_shapes
+  )
+  return base_mesh, _local_reduce_scatter_flat, output, shardings
+
+
+_candidate_flat.def_partition(
+    _partition_flat,
+    infer_sharding_from_operands=wgrad._infer_sharding,
+    sharding_rule=(
+        "(device local_rows) input_feature, "
+        "(device local_rows) output_feature, device word -> "
+        "(device local_feature) output_feature"
+    ),
+    reduction_factors=("local_rows",),
+    need_replication_factors=("input_feature", "word"),
+    local_rows=PROBLEM.local_k,
+    local_feature=PROBLEM.rows_per_rank,
+)
+
+
+def reduce_scatter(a, b, packet):
+  """Returns the experimental high-level-v9 B2 reduce-scatter."""
+  if a.dtype != jnp.bfloat16 or b.dtype != jnp.bfloat16:
+    raise ValueError("B2 intra-v9 operands must be BF16")
+  if a.shape != (PROBLEM.global_k, PROBLEM.m):
+    raise ValueError(f"unsupported A shape {a.shape}")
+  if b.shape != (PROBLEM.global_k, PROBLEM.n):
+    raise ValueError(f"unsupported B shape {b.shape}")
+  if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
+    raise ValueError(f"unsupported CCO packet {packet.shape}")
+  return _candidate(a, b, packet)
+
+
+def reduce_scatter_flat(a, b, packet):
+  """Returns B2 with resident movers and one CTA per compute tile."""
+  if a.dtype != jnp.bfloat16 or b.dtype != jnp.bfloat16:
+    raise ValueError("B2 intra-v9 operands must be BF16")
+  if a.shape != (PROBLEM.global_k, PROBLEM.m):
+    raise ValueError(f"unsupported A shape {a.shape}")
+  if b.shape != (PROBLEM.global_k, PROBLEM.n):
+    raise ValueError(f"unsupported B shape {b.shape}")
+  if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
+    raise ValueError(f"unsupported CCO packet {packet.shape}")
+  return _candidate_flat(a, b, packet)

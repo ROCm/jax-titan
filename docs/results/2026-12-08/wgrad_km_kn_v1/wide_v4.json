@@ -1,0 +1,22 @@
+{
+ "wide-v4": {
+  "p50_ms": 1.0609612800180912,
+  "p95_ms": 1.1015854310244322,
+  "first_p50_ms": 1.0437623132020235,
+  "second_p50_ms": 1.0809865780174732,
+  "rel_l2": 0.0,
+  "max_abs": 0.0
+ },
+ "native": {
+  "p50_ms": 0.8304801303893328,
+  "p95_ms": 0.8490242762491107,
+  "first_p50_ms": 0.8303190115839243,
+  "second_p50_ms": 0.8306093513965607
+ },
+ "speedup": 0.7827619593951362,
+ "fingerprint": "bf16-km-kn-v1:k8192:m4096:n14336:b256x256x64:xcd8:gm4",
+ "triton": {
+  "revision": "3b0c7f081a3fc8471cae4941d1c579f2348bcbca",
+  "path": "/home/jianli12/.jax_titan/src/triton-pure/python/triton/__init__.py"
+ }
+}

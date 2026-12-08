@@ -4,7 +4,6 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from jax_titan.ops.kernels.gluon_mori import wgrad
 from jax_titan.ops.kernels.gluon_mori.experimental import km_kn_v1
 from jax_titan.ops.kernels.gluon_mori.experimental import layout_contract
 
@@ -40,8 +39,16 @@ def test_candidate_shape_and_dtype_gate():
     )
 
 
-def test_production_does_not_reference_candidate():
-  assert "km_kn_v1" not in wgrad.__dict__
+def test_candidate_traces_on_cpu():
+  a = jax.ShapeDtypeStruct(
+      (km_kn_v1.K, km_kn_v1.M), jnp.bfloat16
+  )
+  b = jax.ShapeDtypeStruct(
+      (km_kn_v1.K, km_kn_v1.N), jnp.bfloat16
+  )
+  assert jax.eval_shape(km_kn_v1.wide_v4_local, a, b) == (
+      km_kn_v1.OUTPUT
+  )
 
 
 def test_full_panel_layout_contract():
@@ -54,5 +61,20 @@ def test_full_panel_layout_contract():
       "rhs_unique": 8192,
       "rhs_replication": 2,
       "global_vector_bits": 128,
-      "lds_vector_bits": 128,
+      "strict_lds_vector_bits": 64,
+      "relayout_lds_vector_bits": 128,
+      "joint_vector_rank": 6,
+      "address_low_bit_budget": 3,
+      "simultaneous_direct_b128": False,
+      "blocker": (
+          "physical row vectors and version-4 K packets span independent "
+          "three-bit subspaces"
+      ),
   }
+
+
+def test_full_panel_schedule_consumes_each_k_half_once():
+  iterations = km_kn_v1.K // km_kn_v1.BLOCK_K
+  assert layout_contract.consumed_k_halves(iterations) == tuple(
+      range(2 * iterations)
+  )

@@ -13,5 +13,10 @@
   "first_p50_ms": 0.8406396955251694,
   "second_p50_ms": 0.8417188655585051
  },
- "speedup": 1.0005531063833795
+ "speedup": 1.0005531063833795,
+ "fingerprint": "bf16-km-kn-v1:k8192:m4096:n14336:b256x256x64:xcd8:gm4",
+ "triton": {
+  "revision": "3b0c7f081a3fc8471cae4941d1c579f2348bcbca",
+  "path": "/home/jianli12/.jax_titan/src/triton-pure/python/triton/__init__.py"
+ }
 }

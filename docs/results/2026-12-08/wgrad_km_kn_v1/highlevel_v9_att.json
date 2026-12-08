@@ -1,0 +1,16 @@
+{
+  "loop_first_index": 589,
+  "loop_last_index": 1174,
+  "epilogue_first_index": 1175,
+  "mfma_count_in_loop": 256,
+  "total_mfma_cycles_in_loop": 4096,
+  "num_iterations": 63.0,
+  "average_loop_duration": 352889.0,
+  "average_prologue_duration": 6250.0,
+  "average_epilogue_duration": 15818.0,
+  "pro_ratio": "1.67%",
+  "loop_ratio": "94.11%",
+  "epi_ratio": "4.22%",
+  "average_iteration_duration": 5601.412698412699,
+  "mfma_efficiency": "73.12%"
+}

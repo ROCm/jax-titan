@@ -17,9 +17,20 @@ def main() -> int:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument(
       "--backend",
-      choices=("v9", "native"),
-      default="v9",
+      choices=(
+          "v9",
+          "highlevel-v9",
+          "highlevel-v9-persistent",
+          "b2-inter-flat",
+          "b2-inter-persistent",
+          "wide-v4",
+          "native",
+          "compare-flat",
+          "compare-persistent",
+      ),
+      default="wide-v4",
   )
+  parser.add_argument("--layout_variant", type=int, default=0)
   parser.add_argument("--iters", type=int, default=100)
   parser.add_argument("--sets", type=int, default=4)
   parser.add_argument("--seed", type=int, default=0)
@@ -28,6 +39,7 @@ def main() -> int:
   if args.iters <= 0 or args.sets <= 0:
     parser.error("--iters and --sets must be positive")
 
+  compiler = km_kn_v1.require_clean_triton()
   jax.config.update("jax_enable_compilation_cache", False)
   keys = jax.random.split(jax.random.key(args.seed), 2 * args.sets)
   operands = tuple(
@@ -51,9 +63,20 @@ def main() -> int:
   )
   functions = {
       "v9": km_kn_v1.native_v9_local,
+      "highlevel-v9": km_kn_v1.highlevel_v9_local,
+      "highlevel-v9-persistent": km_kn_v1.highlevel_v9_persistent_local,
+      "b2-inter-flat": km_kn_v1.b2_inter_wave_flat_local,
+      "b2-inter-persistent": km_kn_v1.b2_inter_wave_persistent_local,
+      "wide-v4": lambda a, b: km_kn_v1.wide_v4_local(
+          a, b, args.layout_variant
+      ),
       "native": lambda a, b: a.T @ b,
   }
-  if args.backend == "native":
+  if args.backend == "compare-flat":
+    names = ("highlevel-v9", "b2-inter-flat")
+  elif args.backend == "compare-persistent":
+    names = ("highlevel-v9-persistent", "b2-inter-persistent")
+  elif args.backend == "native":
     names = ("native",)
   else:
     names = (args.backend, "native")
@@ -134,6 +157,12 @@ def main() -> int:
     report["speedup"] = speedup
     print(f"{compared} vs {control}: {speedup:.4f}x", flush=True)
   print(f"fingerprint: {km_kn_v1.FINGERPRINT}", flush=True)
+  print(f"triton: {compiler}", flush=True)
+  report["fingerprint"] = km_kn_v1.FINGERPRINT
+  report["triton"] = {
+      "revision": km_kn_v1.PURE_TRITON_REV,
+      "path": compiler,
+  }
 
   if args.json:
     pathlib.Path(args.json).write_text(

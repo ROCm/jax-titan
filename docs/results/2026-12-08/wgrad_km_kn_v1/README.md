@@ -28,5 +28,52 @@ four random input sets:
 - Speedup: `1.0006x`.
 - ATT MFMA efficiency: 73.08%, 5,604.93 cycles per 256-MFMA iteration.
 
+The existing source-only version-4 “wide” variant still emits transposed LDS
+reads in its hot loop; its b128 reads belong to epilogue layout conversion.
+It measures 1.0610 ms versus 0.8305 ms hipBLASLt (`0.7828x`) and is not a
+wide-consumer solution.
+
+The executable bit-basis proof in `layout_contract.py` explains the result.
+Native global b128 vectors span output bits X0-X2, while the clean
+version-4 MFMA consumer’s b128 packet spans K0-K2. Those six independent bits
+cannot all occupy the three low LDS-address bits. A strict source layout must
+therefore use a transposed/narrow read; a relayout can produce b128 only by
+adding shared-memory conversion traffic.
+
+## Experimental B2 high-level-v9 gate
+
+The isolated B2 candidate keeps 248 persistent compute CTAs, eight SDMA
+movers, and the existing wait/reducer, but replaces its GEMM tile with the
+four-wave high-level native-v9 kernel.
+
+- Candidate p50: 1.4785 ms.
+- Native hipBLASLt+RCCL p50: 1.3806 ms.
+- Speedup: `0.9338x`; the `1.01x` gate fails.
+- Relative L2: `4.013e-3`; max absolute error: `4.883e-4`.
+- HLO custom calls: three.
+- Persistent kernel: 256 AGPR, 492 total VGPR, 79 SGPR, zero private bytes.
+
+The result is strongly order-sensitive: candidate-first p50 is 1.4847 ms,
+while candidate-second after native is 1.2606 ms. Kernel tracing puts the
+persistent compute+SDMA launch near 1.044 ms, so the flat 0.84 ms GEMM saving
+does not survive the 248-worker persistent schedule on cold operands. A
+mover-first one-CTA-per-tile grid is worse at `0.8621x`.
+
+Isolated GEMM geometry disproves persistent-loop overhead as the cause:
+
+- Flat 896-workgroup high-level v9: 0.8426 ms.
+- Flat 896-workgroup production inter-wave: 1.0949 ms (`1.2994x` v9 lead).
+- Persistent 248-workgroup high-level v9: 0.8403 ms.
+- Persistent 248-workgroup production inter-wave: 1.0930 ms (`1.3008x` lead).
+
+The v9 GEMM keeps its throughput under B2's 248-worker geometry. The lost
+operator gain occurs only when compute and SDMA movers share one kernel, where
+kernel completion includes mover waits and communication.
+
 Historical numbers from patched Triton are not accepted as candidate
 evidence.
+
+Replacing the control's explicit wait assembly with the tutorial's
+high-level `async_copy.wait_group` sequence preserves the generated
+`6,5,...,0` depths and measures 73.12% MFMA efficiency. The wait API is
+therefore not the clean-compiler bottleneck.
