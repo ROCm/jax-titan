@@ -130,6 +130,14 @@ spill-free but slower: 128x256 is 1.348 ms and 256x128 is 1.345 ms. The
 intra-wave candidate therefore remains experimental and is not integrated
 into B2.
 
+A final layout experiment replaced all 128 `ds_read_b64_tr_b16` instructions
+with 128 `ds_read_b128` loads followed by register-layout conversion. It was
+exact and spill-free, but generated 1,792 `v_perm_b32` plus 695 DPP moves and
+regressed to about 2.85 ms. Preferred v9's 98% efficiency therefore cannot be
+recovered by moving the native-layout transpose from LDS into registers; it
+requires producing the preferred MK/NK operand layouts before the GEMM or a
+new hardware/codegen path for wide transposed LDS reads.
+
 Two lower-pressure variants were also exact and spill-free but slower:
 128x256 was 1.348 ms and 256x128 was 1.345 ms. The intra-wave candidate
 therefore remains experimental and is not integrated into B2.
