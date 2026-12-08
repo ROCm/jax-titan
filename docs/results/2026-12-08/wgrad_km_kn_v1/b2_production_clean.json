@@ -1,0 +1,19 @@
+{
+ "candidate": {
+  "p50_ms": 1.5231866855174303,
+  "p95_ms": 1.7573964083567264,
+  "first_p50_ms": 1.63101009093225,
+  "second_p50_ms": 1.4962265267968178
+ },
+ "native": {
+  "p50_ms": 1.3517180923372507,
+  "p95_ms": 1.3979988172650337,
+  "first_p50_ms": 1.3454933650791645,
+  "second_p50_ms": 1.3604678679257631
+ },
+ "speedup": 0.8874277231999758,
+ "rel_l2": 0.004013279918581247,
+ "max_abs": 0.00048828125,
+ "fingerprint": "bf16-km-kn:llama31_8b_gate_up:gk65536:m4096:n14336:w8:b256x256x64:b2:w248:mv8:r256x1024:gm4:mfmas0:noagpr1:candidate=production:compute_grid=persistent",
+ "candidate_custom_calls": 3
+}

@@ -70,6 +70,18 @@ The v9 GEMM keeps its throughput under B2's 248-worker geometry. The lost
 operator gain occurs only when compute and SDMA movers share one kernel, where
 kernel completion includes mover waits and communication.
 
+A direct same-process comparison of the two complete B2 variants measures:
+
+- Intra-v9 B2: 1.4992 ms.
+- Production inter-wave B2: 1.5066 ms.
+- Intra-v9 speedup: `1.0049x`, below the `1.01x` gate.
+
+The slowest-rank kernel trace does show the expected device-side improvement:
+the persistent compute+SDMA span falls from about 1.2664 to 1.0612 ms, wait
+falls from 0.0565 to 0.0402 ms, and reduce remains 0.0664-0.0667 ms. The
+roughly 0.22 ms device-kernel saving is mostly replaced by launch/runtime gaps
+outside the traced kernels in this standalone three-custom-call executable.
+
 Historical numbers from patched Triton are not accepted as candidate
 evidence.
 

@@ -12,6 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from jax_titan import parallel
+from jax_titan.ops.kernels.gluon_mori import wgrad
 from jax_titan.ops.kernels.gluon_mori.experimental import b2_intra_v9
 from jax_titan.ops.kernels.gluon_mori.experimental import km_kn_v1
 from jax_titan.ops.providers import mori
@@ -23,6 +24,11 @@ def main() -> int:
   parser.add_argument("--seed", type=int, default=11)
   parser.add_argument(
       "--compute", choices=("persistent", "flat"), default="persistent"
+  )
+  parser.add_argument(
+      "--candidate",
+      choices=("intra-v9", "production", "compare"),
+      default="intra-v9",
   )
   parser.add_argument("--json", default="")
   args = parser.parse_args()
@@ -68,15 +74,35 @@ def main() -> int:
         ),
         out_shardings=sharding,
     )()
-    candidate_function = (
+    if args.candidate in ("production", "compare"):
+      if args.compute != "persistent":
+        parser.error("production supports only --compute=persistent")
+    intra_function = (
         b2_intra_v9.reduce_scatter_flat
         if args.compute == "flat"
         else b2_intra_v9.reduce_scatter
     )
-    candidate = jax.jit(
-        candidate_function,
-        out_shardings=sharding,
-    ).lower(a, b, runtime.packet).compile()
+    candidate_functions = (
+        {
+            "intra-v9": intra_function,
+            "production": wgrad.reduce_scatter,
+        }
+        if args.candidate == "compare"
+        else {
+            "candidate": (
+                wgrad.reduce_scatter
+                if args.candidate == "production"
+                else intra_function
+            )
+        }
+    )
+    candidates = {
+        name: jax.jit(
+            function,
+            out_shardings=sharding,
+        ).lower(a, b, runtime.packet).compile()
+        for name, function in candidate_functions.items()
+    }
     native = jax.jit(
         jax.shard_map(
             lambda local_a, local_b: jax.lax.psum_scatter(
@@ -97,33 +123,42 @@ def main() -> int:
         ),
         out_shardings=sharding,
     ).lower(a, b).compile()
-    actual = jax.block_until_ready(candidate(a, b, runtime.packet))
     expected = jax.block_until_ready(native(a, b))
-    actual_f32 = actual.astype(jnp.float32)
     expected_f32 = expected.astype(jnp.float32)
-    rel_l2 = float(
-        jnp.linalg.norm(actual_f32 - expected_f32)
-        / jnp.linalg.norm(expected_f32)
-    )
-    max_abs = float(jnp.max(jnp.abs(actual_f32 - expected_f32)))
+    errors = {}
+    for name, candidate in candidates.items():
+      actual = jax.block_until_ready(candidate(a, b, runtime.packet))
+      actual_f32 = actual.astype(jnp.float32)
+      errors[name] = {
+          "rel_l2": float(
+              jnp.linalg.norm(actual_f32 - expected_f32)
+              / jnp.linalg.norm(expected_f32)
+          ),
+          "max_abs": float(
+              jnp.max(jnp.abs(actual_f32 - expected_f32))
+          ),
+      }
 
-    functions = {"candidate": candidate, "native": native}
+    functions = (
+        candidates
+        if args.candidate == "compare"
+        else {"candidate": candidates["candidate"], "native": native}
+    )
     times = {name: [] for name in functions}
     positions = {
         name: {"first": [], "second": []} for name in functions
     }
     for iteration in range(args.iters):
+      base_order = tuple(functions)
       order = (
-          ("candidate", "native")
-          if iteration % 2 == 0
-          else ("native", "candidate")
+          base_order if iteration % 2 == 0 else tuple(reversed(base_order))
       )
       for position, name in enumerate(order):
         start = time.perf_counter()
-        if name == "candidate":
-          jax.block_until_ready(functions[name](a, b, runtime.packet))
-        else:
+        if name == "native":
           jax.block_until_ready(functions[name](a, b))
+        else:
+          jax.block_until_ready(functions[name](a, b, runtime.packet))
         elapsed = time.perf_counter() - start
         times[name].append(elapsed)
         positions[name][
@@ -143,17 +178,35 @@ def main() -> int:
         }
         for name, values in times.items()
     }
-    report["speedup"] = (
-        report["native"]["p50_ms"] / report["candidate"]["p50_ms"]
-    )
-    report["rel_l2"] = rel_l2
-    report["max_abs"] = max_abs
-    report["fingerprint"] = (
-        f"{b2_intra_v9.FINGERPRINT}:compute_grid={args.compute}"
-    )
-    report["candidate_custom_calls"] = candidate.as_text().count(
-        'custom_call_target="triton_kernel_call_ffi"'
-    )
+    if args.candidate == "compare":
+      report["speedup"] = (
+          report["production"]["p50_ms"]
+          / report["intra-v9"]["p50_ms"]
+      )
+      report["fingerprint"] = (
+          f"{b2_intra_v9.FINGERPRINT}:candidate=compare:"
+          f"compute_grid={args.compute}"
+      )
+    else:
+      report["speedup"] = (
+          report["native"]["p50_ms"] / report["candidate"]["p50_ms"]
+      )
+      base_fingerprint = (
+          wgrad.GATE_UP_B2.fingerprint
+          if args.candidate == "production"
+          else b2_intra_v9.FINGERPRINT
+      )
+      report["fingerprint"] = (
+          f"{base_fingerprint}:candidate={args.candidate}:"
+          f"compute_grid={args.compute}"
+      )
+    report["errors"] = errors
+    report["custom_calls"] = {
+        name: candidate.as_text().count(
+            'custom_call_target="triton_kernel_call_ffi"'
+        )
+        for name, candidate in candidates.items()
+    }
     print(json.dumps(report, indent=2), flush=True)
     if args.json:
       pathlib.Path(args.json).write_text(

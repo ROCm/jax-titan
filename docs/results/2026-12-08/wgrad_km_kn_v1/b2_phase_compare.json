@@ -1,0 +1,12 @@
+{
+  "production": {
+    "persistent_sdma_slowest_rank_ms": 1.266447,
+    "wait_slowest_rank_ms": 0.05648,
+    "reduce_slowest_rank_ms": 0.06672
+  },
+  "intra_v9": {
+    "persistent_sdma_slowest_rank_ms": 1.061208,
+    "wait_slowest_rank_ms": 0.040201,
+    "reduce_slowest_rank_ms": 0.066401
+  }
+}
