@@ -18,6 +18,7 @@ from triton.experimental.gluon import language as gl
 from jax_titan.ops.kernels.gluon_mori import a16w16_km_kn
 from jax_titan.ops.kernels.gluon_mori import a16w16_km_kn_async
 from jax_titan.ops.kernels.gluon_mori import a16w16_km_kn_intra
+from jax_titan.ops.kernels.gluon_mori import a16w16_km_kn_intra_readable
 from jax_titan.ops.kernels.gluon_mori import a16w16_km_kn_intra_wide
 from jax_titan.ops.kernels.gluon_mori import cco
 
@@ -198,6 +199,13 @@ def _compile_intra_options() -> dict:
 def _compile_intra_wide_options() -> dict:
   return {
       "num_warps": a16w16_km_kn_intra_wide.NUM_WARPS,
+      "backend_options": {"schedule_hint": "mfma-schedule"},
+  }
+
+
+def _compile_intra_readable_options() -> dict:
+  return {
+      "num_warps": a16w16_km_kn_intra_readable.NUM_WARPS,
       "backend_options": {"schedule_hint": "mfma-schedule"},
   }
 
@@ -701,6 +709,36 @@ def partial_intra_wide_local(
       grid=(problem.grid_mn,),
       out_type=jax.ShapeDtypeStruct((problem.m, problem.n), a.dtype),
       **_compile_intra_wide_options(),
+  )
+
+
+def partial_intra_readable_local(
+    a,
+    b,
+    category: Category = GATE_UP_B2,
+):
+  """Returns one rank's readable split-quadrant partial wgrad."""
+  problem, plan = category.problem, category.plan
+  if a.shape != (problem.local_k, problem.m):
+    raise ValueError(f"{problem.name}: unsupported A shape {a.shape}")
+  if b.shape != (problem.local_k, problem.n):
+    raise ValueError(f"{problem.name}: unsupported B shape {b.shape}")
+  return jt.triton_call(
+      a,
+      b,
+      kernel=a16w16_km_kn_intra_readable.tile,
+      m=problem.m,
+      n=problem.n,
+      k=problem.local_k,
+      block_m=problem.block_m,
+      block_n=problem.block_n,
+      block_k=problem.block_k,
+      num_xcds=a16w16_km_kn_intra_readable.NUM_XCDS,
+      grid_mn=problem.grid_mn,
+      group_size_m=plan.group_size_m,
+      grid=(problem.grid_mn,),
+      out_type=jax.ShapeDtypeStruct((problem.m, problem.n), a.dtype),
+      **_compile_intra_readable_options(),
   )
 
 

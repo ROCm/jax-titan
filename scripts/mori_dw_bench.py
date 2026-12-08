@@ -25,12 +25,14 @@ def main() -> int:
           "async",
           "async-flat",
           "intra",
+          "intra-readable",
           "intra-wide",
           "intra-persistent",
           "compare-async",
           "compare-persistent",
           "compare-intra-async",
           "compare-intra-production",
+          "compare-readable-wide",
           "gluon",
           "persistent",
           "native",
@@ -51,12 +53,14 @@ def main() -> int:
       "async",
       "async-flat",
       "intra",
+      "intra-readable",
       "intra-wide",
       "intra-persistent",
       "compare-async",
       "compare-persistent",
       "compare-intra-async",
       "compare-intra-production",
+      "compare-readable-wide",
   ):
     jax.config.update("jax_enable_compilation_cache", False)
   if args.random:
@@ -93,6 +97,9 @@ def main() -> int:
       "intra": functools.partial(
           wgrad.partial_intra_flat_local, category=production
       ),
+      "intra-readable": functools.partial(
+          wgrad.partial_intra_readable_local, category=production
+      ),
       "intra-wide": functools.partial(
           wgrad.partial_intra_wide_local,
           category=production,
@@ -115,12 +122,15 @@ def main() -> int:
     candidates = ("intra", "async-flat")
   elif args.backend == "compare-intra-production":
     candidates = ("intra", "production")
+  elif args.backend == "compare-readable-wide":
+    candidates = ("intra-readable", "intra-wide")
   elif args.backend == "both":
     candidates = ("production",)
   elif args.backend in (
       "async",
       "async-flat",
       "intra",
+      "intra-readable",
       "intra-wide",
       "intra-persistent",
   ):

@@ -211,6 +211,17 @@ still required before another `1.01x` gate.
 ATT artifact:
 `${JAX_TITAN_ROOT}/profiles/intra-wide-v5-scheduled-final-att2/ui_output_agent_64889_dispatch_3017`.
 
+A split-quadrant rewrite centralizes its layouts in one constexpr factory and
+labels the prologue, loop, drain and epilogue explicitly. Two corrections are
+required for correctness and legalization: include K bit 0 in each register
+read layout, and retain the validated `[512,16]` LDS padding because
+`[128,8]` makes direct-to-LDS vectorization narrower than the shared write.
+The corrected source is exact and easier to follow, but paired timing is
+2.103 ms versus 1.345 ms for the full-panel candidate (`0.639x`). Its full
+assembly has 384 `ds_read_b128`, 1,784 `v_perm_b32`, 512 VGPR and 52 bytes of
+private memory with 24 scratch instructions. It is retained only as a
+readability/reference variant; it is not a performance replacement.
+
 ## Three-repeat FSDP gate
 
 Workload:
