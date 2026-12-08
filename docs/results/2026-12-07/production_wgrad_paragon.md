@@ -222,6 +222,60 @@ assembly has 384 `ds_read_b128`, 1,784 `v_perm_b32`, 512 VGPR and 52 bytes of
 private memory with 24 scratch instructions. It is retained only as a
 readability/reference variant; it is not a performance replacement.
 
+#### Structured full-panel reconstruction
+
+`a16w16_km_kn_intra_full.py` refactors the fast full-panel algorithm around a
+single constexpr layout factory and explicit load, copy, rolling-loop, drain
+and sliced-store helpers. It uses `async_copy.wait_group`; there is no source
+inline assembly. The tile accepts an explicit tile ID so the same device body
+can run on a flat grid or under a persistent wrapper.
+
+The refactor preserves the validated row-major data path:
+
+- 64 `ds_read_b128`, 256 lane-local `v_perm_b32` and 256 BF16 MFMAs in the
+  static kernel.
+- Zero transposed LDS reads, DPP/permlane operations, scratch instructions or
+  private bytes.
+- 256 AGPR, 416 total VGPR, 34 SGPR and 131,136 bytes of LDS.
+- Random BF16 output is exact against `A.T @ B`.
+- Paired p50 is 1.0910 ms structured versus 1.0908 ms for the original
+  full-panel source (`0.9998x`), so readability is performance-neutral.
+
+The row-major conversion exposes `llvm.amdgcn.perm` instructions after each LDS
+read. The stock MFMA scheduler treats those as an opaque burst. The retained
+Triton patch recognizes them as scheduling anchors and apportions MFMAs over
+global loads, LDS reads and permutations. Bounded policies that greedily
+favored every permutation, every second permutation, or every fourth
+permutation merely moved stalls between global loads and MFMA dependencies.
+The balanced proportional policy improves hot-loop MFMA efficiency from
+63.71% to 77.93% and reduces average iteration time from 3,214.71 to 2,627.90
+ATT cycles (`18.3%`).
+
+That instruction-level gain does not close the end-to-end gap. The sliced
+epilogue is 34.23% of final traced wave time. Converting the full accumulator
+in one operation made all warps store together but exceeded the register
+budget under the improved schedule and emitted 24 scratch instructions. A 2x
+source unroll similarly doubled the static body, spilled, and regressed to
+2.107 ms. Persistent worker counts 224, 240 and 248 match the flat grid within
+noise; 192 workers require an extra tile round and regress to 1.352 ms.
+
+Final cache-isolated paired p50s over three 100-iteration repeats are:
+
+- Structured Gluon: 1.0942, 1.0937 and 1.0936 ms; median 1.0937 ms.
+- hipBLASLt: 0.8405, 0.8410 and 0.8411 ms; median 0.8410 ms.
+- Final speedup: `0.7689x`; the required `1.01x` gate still fails.
+
+Telemetry rules out power capping as the cause. Under sustained dispatches,
+Gluon holds about 2.399 GHz at 886-896 W with no power-limit activity.
+hipBLASLt holds 2.387-2.391 GHz at 1,215-1,238 W while reporting 15-21%
+power-limit activity, and is still faster. Gluon has power headroom because
+its matrix and operand pipelines are not saturated; reducing power further is
+not an optimization target yet.
+
+Final ATT artifact:
+`${JAX_TITAN_ROOT}/profiles/intra-full-balanced2-att/ui_output_agent_8172_dispatch_3017`.
+The production B2 dispatch remains unchanged.
+
 ## Three-repeat FSDP gate
 
 Workload:

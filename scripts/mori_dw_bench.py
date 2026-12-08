@@ -25,6 +25,8 @@ def main() -> int:
           "async",
           "async-flat",
           "intra",
+          "intra-full",
+          "intra-full-persistent",
           "intra-readable",
           "intra-wide",
           "intra-persistent",
@@ -33,6 +35,8 @@ def main() -> int:
           "compare-intra-async",
           "compare-intra-production",
           "compare-readable-wide",
+          "compare-full-wide",
+          "compare-full-persistent",
           "gluon",
           "persistent",
           "native",
@@ -53,6 +57,8 @@ def main() -> int:
       "async",
       "async-flat",
       "intra",
+      "intra-full",
+      "intra-full-persistent",
       "intra-readable",
       "intra-wide",
       "intra-persistent",
@@ -61,6 +67,8 @@ def main() -> int:
       "compare-intra-async",
       "compare-intra-production",
       "compare-readable-wide",
+      "compare-full-wide",
+      "compare-full-persistent",
   ):
     jax.config.update("jax_enable_compilation_cache", False)
   if args.random:
@@ -97,6 +105,12 @@ def main() -> int:
       "intra": functools.partial(
           wgrad.partial_intra_flat_local, category=production
       ),
+      "intra-full": functools.partial(
+          wgrad.partial_intra_full_local, category=production
+      ),
+      "intra-full-persistent": functools.partial(
+          wgrad.partial_intra_full_persistent_local, category=production
+      ),
       "intra-readable": functools.partial(
           wgrad.partial_intra_readable_local, category=production
       ),
@@ -124,12 +138,18 @@ def main() -> int:
     candidates = ("intra", "production")
   elif args.backend == "compare-readable-wide":
     candidates = ("intra-readable", "intra-wide")
+  elif args.backend == "compare-full-wide":
+    candidates = ("intra-full", "intra-wide")
+  elif args.backend == "compare-full-persistent":
+    candidates = ("intra-full-persistent", "intra-full")
   elif args.backend == "both":
     candidates = ("production",)
   elif args.backend in (
       "async",
       "async-flat",
       "intra",
+      "intra-full",
+      "intra-full-persistent",
       "intra-readable",
       "intra-wide",
       "intra-persistent",

@@ -9,6 +9,7 @@ land upstream.
 | `shardy-mpmd-oss-mlir-import.patch` | openxla/shardy | Import MLIR from JAX in the MPMD JAX API | |
 | `shardy-mpmd-parse-partitioning-options.patch` | openxla/shardy | Pass every boolean MPMD partitioning option to the partitioner. jaxlib dropped five of them silently, including `mpmd_merge_inferred_after_scheduling` | |
 | `triton-mfma-schedule-transposed-lds.patch` | triton-lang/triton | Charge gfx950 transposed LDS reads one MFMA issue slot so the opt-in scheduler hides both lane-group phases | |
+| `triton-mfma-schedule-permutation.patch` | triton-lang/triton | Interleave gfx950 lane-local MFMA operand permutations proportionally with global loads and LDS reads | |
 | `triton-mfma-row-major-lds.patch` | triton-lang/triton | Add an opt-in gfx950 MFMA lane mapping and BF16 in-register conversion for row-major LDS operands | |
 | `jax-triton-extern-libs.patch` | jax-ml/jax-triton | Make external LLVM bitcode libraries content-addressed, hashable compiler options | |
 | `jax-triton-gluon-language-stages.patch` | jax-ml/jax-triton | Compile Gluon IR through Triton's Gluon-specific stage sequence instead of treating it as Triton IR | |

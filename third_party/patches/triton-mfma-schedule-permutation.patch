@@ -1,0 +1,109 @@
+diff --git a/third_party/amd/lib/Target/MFMASchedule/MFMASchedule.cpp b/third_party/amd/lib/Target/MFMASchedule/MFMASchedule.cpp
+index 5ac1bec..eebae82 100644
+--- a/third_party/amd/lib/Target/MFMASchedule/MFMASchedule.cpp
++++ b/third_party/amd/lib/Target/MFMASchedule/MFMASchedule.cpp
+@@ -46,6 +46,9 @@
+ #include "llvm/Support/MathExtras.h"
+ #include "llvm/Support/raw_ostream.h"
+ 
++#include <algorithm>
++#include <cstdint>
++
+ #define DEBUG_TYPE "tritonamdgpu-mfma-schedule"
+ 
+ namespace {
+@@ -53,8 +56,9 @@ namespace {
+ using namespace llvm;
+ 
+ // How an instruction takes part in the schedule: an MFMA, a global-memory
+-// access (GR), an LDS read (LR), an LDS write (LW), or nothing the pass moves.
+-enum class SchedKind { MFMA, GR, LR, LW, Other };
++// access (GR), an LDS read (LR), an LDS write (LW), a lane-local permutation
++// used to prepare an MFMA operand (Perm), or nothing the pass moves.
++enum class SchedKind { MFMA, GR, LR, LW, Perm, Other };
+ 
+ constexpr unsigned kLDSAddressSpace = 3;
+ constexpr unsigned kGlobalAddressSpace = 1;
+@@ -184,6 +188,8 @@ SchedKind classifySchedInst(const Instruction &I) {
+           return SchedKind::GR;
+         if (Name.contains("ds.read") || Name.contains("ds.load"))
+           return SchedKind::LR;
++        if (Name.contains("amdgcn.perm"))
++          return SchedKind::Perm;
+       }
+     }
+   }
+@@ -206,7 +212,8 @@ SchedKind classifySchedInst(const Instruction &I) {
+ }
+ 
+ bool isMemoryAnchor(SchedKind K) {
+-  return K == SchedKind::GR || K == SchedKind::LR || K == SchedKind::LW;
++  return K == SchedKind::GR || K == SchedKind::LR || K == SchedKind::LW ||
++         K == SchedKind::Perm;
+ }
+ 
+ iterator_range<BasicBlock::iterator> instructionsInSpan(const Span &R) {
+@@ -490,12 +497,15 @@ private:
+                                       SmallVectorImpl<Instruction *> &MFMAInsts,
+                                       unsigned MFMACycles) {
+     unsigned MFMAPerGR = llvm::divideCeil(64, MFMACycles);
+-    unsigned NumGR = 0, NumGRBeforeLR = 0, TotalLDSCycles = 0;
++    unsigned NumGR = 0, NumGRBeforeLR = 0, NumPerm = 0,
++             TotalLDSCycles = 0;
+     for (size_t j = 0; j < Anchors.size(); ++j) {
+       if (Anchors[j].Kind == SchedKind::GR) {
+         NumGR++;
+         if (j + 1 < Anchors.size() && Anchors[j + 1].Kind == SchedKind::LR)
+           NumGRBeforeLR++;
++      } else if (Anchors[j].Kind == SchedKind::Perm) {
++        NumPerm++;
+       } else {
+         TotalLDSCycles += getLDSCoverCycles(Anchors[j].I, MFMACycles);
+       }
+@@ -508,6 +518,46 @@ private:
+     LLVM_DEBUG(dbgs() << "  budget: total=" << Total << " needed=" << Needed
+                       << " leftover=" << Leftover << "\n");
+ 
++    // Row-major MFMA operands use lane-local permutations after their LDS
++    // reads. Their combined cover demand can exceed the available MFMAs. A
++    // greedy reverse walk would then spend the entire budget on late
++    // permutations and starve the global loads at the head of the span.
++    // Scale every anchor's cover demand proportionally so compute remains
++    // distributed across the complete producer pipeline.
++    if (NumPerm > 0) {
++      const unsigned Tail = std::min(2u, Total);
++      const unsigned Available = Total - Tail;
++      auto coverCycles = [&](size_t Idx) {
++        const AnchorInst &Anchor = Anchors[Idx];
++        // The row-major BF16 pipeline has 16 global writes, 32 wide LDS
++        // reads, and 64 permutations per 128 MFMAs. These weights retain
++        // global-load coverage while splitting the remaining budget evenly
++        // between operand reads and packing.
++        if (Anchor.Kind == SchedKind::GR) {
++          bool FollowedByLR = Idx + 1 < Anchors.size() &&
++                              Anchors[Idx + 1].Kind == SchedKind::LR;
++          return FollowedByLR ? MFMACycles : 40u;
++        }
++        if (Anchor.Kind == SchedKind::Perm)
++          return 12u;
++        return std::max(24u, getLDSCoverCycles(Anchor.I, MFMACycles));
++      };
++      uint64_t TotalCoverCycles = 0;
++      for (size_t Idx = 0; Idx < Anchors.size(); ++Idx)
++        TotalCoverCycles += coverCycles(Idx);
++
++      unsigned MFMAIdx = Total;
++      moveMFMAsAfter(MFMAInsts, MFMAIdx, Tail, Anchors.back().I);
++      uint64_t Accum = 0;
++      for (size_t Idx = Anchors.size(); Idx-- > 0 && MFMAIdx > 0;) {
++        Accum += uint64_t(coverCycles(Idx)) * Available;
++        unsigned Count = Accum / TotalCoverCycles;
++        Accum %= TotalCoverCycles;
++        moveMFMAsAfter(MFMAInsts, MFMAIdx, Count, Anchors[Idx].I);
++      }
++      return;
++    }
++
+     // Walk the anchors backwards, taking MFMAs from the back of the run; what
+     // is left unmoved at the front is the head's share of the surplus.
+     unsigned MFMAIdx = Total;

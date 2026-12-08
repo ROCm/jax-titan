@@ -113,6 +113,7 @@ fi
 tree triton "$TRITON_REPO" https://github.com/triton-lang/triton "$TRITON_REV"
 if $CREATED; then
   patch_tree "$SRC/triton" triton-mfma-schedule-transposed-lds.patch \
+    triton-mfma-schedule-permutation.patch \
     triton-mfma-row-major-lds.patch
 fi
 submodule_with_fallback third_party/gfx950-gluon-tutorials \
