@@ -97,7 +97,7 @@ Negative paired experiments retained the same result within noise:
 Preferred-layout pretranspose paths cost 1.35-1.62 ms including their copies.
 Earlier K32/K128, tile, swizzle, ping-pong, direct-register and intra-wave
 native-layout reconstructions also failed to beat the retained kernel. The
-The direct-to-LDS reconstruction is retained as an experimental candidate but
+direct-to-LDS reconstruction is retained as an experimental candidate but
 is still only about `0.77x` hipBLASLt on random inputs. It is not used by the
 production B2 dispatch.
 
@@ -138,9 +138,41 @@ recovered by moving the native-layout transpose from LDS into registers; it
 requires producing the preferred MK/NK operand layouts before the GEMM or a
 new hardware/codegen path for wide transposed LDS reads.
 
-Two lower-pressure variants were also exact and spill-free but slower:
-128x256 was 1.348 ms and 256x128 was 1.345 ms. The intra-wave candidate
-therefore remains experimental and is not integrated into B2.
+#### Frozen 79.67% baseline
+
+The source baseline for the next reconstruction is commit `c4a9f6a`; commit
+`f411d75` records the negative generic register-conversion experiment. The
+kernel and production dispatch must remain unchanged while a new candidate is
+evaluated.
+
+The exact ATT captures are:
+
+- Gluon:
+  `${JAX_TITAN_ROOT}/profiles/intra-v9-inline-waits-gm8-att/ui_output_agent_57812_dispatch_3004`.
+- hipBLASLt:
+  `${JAX_TITAN_ROOT}/profiles/production-wgrad-hip-att/ui_output_agent_43131_dispatch_18`.
+
+The Gluon loop has 256 BF16 MFMAs and takes 5,142.61 cycles, or 79.65% in
+that capture (`79.67%` across the retained measurements). hipBLASLt's two
+Stream-K paths each have 128 BF16 MFMAs. Weighting 3,520 captured iterations
+by their segment lengths gives 2,250.86 cycles per iteration and 90.99% MFMA
+efficiency; the median steady-state iteration is 92.9%.
+
+Normalized to 128 MFMAs:
+
+- Gluon takes 2,571.31 cycles and issues 64 `ds_read_b64_tr_b16`, 16
+  direct-to-LDS buffer loads, eight waits, four barriers and 50 `s_nop 0`
+  instructions.
+- hipBLASLt takes 2,250.86 cycles and issues 32 `ds_read_b128`, 128
+  `v_perm_b32`, 16 direct-to-LDS buffer loads, six waits, four barriers and
+  no NOPs.
+
+The comparison isolates operand preparation and accumulator scheduling:
+Gluon's normalized MFMA-dependency and LDS-read stalls are 1.166M and 1.083M
+ATT clocks, versus hipBLASLt's 0.521M MFMA, 0.072M LDS-read and 0.361M
+permutation stalls. The stall classes overlap and are not additive. Gluon's
+paired random-input median remains 0.84-0.85 ms, at hipBLASLt parity; the best
+observed `1.003x` result was not repeatable enough to pass the `1.01x` gate.
 
 ## Three-repeat FSDP gate
 
