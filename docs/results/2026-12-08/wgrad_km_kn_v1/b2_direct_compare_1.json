@@ -1,0 +1,30 @@
+{
+ "intra-v9": {
+  "p50_ms": 1.4607775956392288,
+  "p95_ms": 1.5185791300609708,
+  "first_p50_ms": 1.347219105809927,
+  "second_p50_ms": 1.4704675413668156
+ },
+ "production": {
+  "p50_ms": 1.562850782647729,
+  "p95_ms": 1.7480018083006144,
+  "first_p50_ms": 1.5638808254152536,
+  "second_p50_ms": 1.5414911322295666
+ },
+ "speedup": 1.0698759258857837,
+ "fingerprint": "bf16-km-kn:llama31_8b_gate_up:gk65536:m4096:n14336:w8:b256x256x64:b2-intra-v9:w248:mv8:gm4:agpr1:candidate=compare:compute_grid=persistent",
+ "errors": {
+  "intra-v9": {
+   "rel_l2": 0.004013279918581247,
+   "max_abs": 0.00048828125
+  },
+  "production": {
+   "rel_l2": 0.004013279918581247,
+   "max_abs": 0.00048828125
+  }
+ },
+ "custom_calls": {
+  "intra-v9": 3,
+  "production": 3
+ }
+}

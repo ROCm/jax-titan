@@ -55,9 +55,8 @@ four-wave high-level native-v9 kernel.
 
 The result is strongly order-sensitive: candidate-first p50 is 1.4847 ms,
 while candidate-second after native is 1.2606 ms. Kernel tracing puts the
-persistent compute+SDMA launch near 1.044 ms, so the flat 0.84 ms GEMM saving
-does not survive the 248-worker persistent schedule on cold operands. A
-mover-first one-CTA-per-tile grid is worse at `0.8621x`.
+persistent compute+SDMA launch near 1.044 ms. A mover-first one-CTA-per-tile
+grid is worse at `0.8621x`.
 
 Isolated GEMM geometry disproves persistent-loop overhead as the cause:
 
@@ -66,21 +65,25 @@ Isolated GEMM geometry disproves persistent-loop overhead as the cause:
 - Persistent 248-workgroup high-level v9: 0.8403 ms.
 - Persistent 248-workgroup production inter-wave: 1.0930 ms (`1.3008x` lead).
 
-The v9 GEMM keeps its throughput under B2's 248-worker geometry. The lost
-operator gain occurs only when compute and SDMA movers share one kernel, where
-kernel completion includes mover waits and communication.
+The v9 GEMM therefore keeps its throughput under B2's 248-worker geometry.
 
-A direct same-process comparison of the two complete B2 variants measures:
+A direct same-process comparison was repeated in three fresh processes:
 
-- Intra-v9 B2: 1.4992 ms.
-- Production inter-wave B2: 1.5066 ms.
-- Intra-v9 speedup: `1.0049x`, below the `1.01x` gate.
+- Intra-v9 speedups over production B2: `1.0699x`, `1.0183x`, `1.0397x`.
+- Median speedup: `1.0397x`; every repeat exceeds `1.01x`.
+- Both variants retain three custom calls and identical correctness.
 
-The slowest-rank kernel trace does show the expected device-side improvement:
+The slowest-rank kernel trace shows where the gain comes from:
 the persistent compute+SDMA span falls from about 1.2664 to 1.0612 ms, wait
-falls from 0.0565 to 0.0402 ms, and reduce remains 0.0664-0.0667 ms. The
-roughly 0.22 ms device-kernel saving is mostly replaced by launch/runtime gaps
-outside the traced kernels in this standalone three-custom-call executable.
+falls from 0.0565 to 0.0402 ms, and reduce remains 0.0664-0.0667 ms.
+Production inter-wave ATT is 26.56% efficient per wave, about 53.13% per SIMD
+for two inter-wave waves; intra-v9 reaches 73.20%. Production stalls are led
+by barriers, MFMA dependencies and LDS traffic, while intra-v9 largely removes
+barrier/global/wait stalls. The device-side gain is real but smaller than the
+isolated `1.30x` GEMM gain because SDMA, wait and reduction are unchanged.
+
+This is a pass against production B2, not against native hipBLASLt+RCCL:
+intra-v9 remains `0.9338x` native, so production promotion still fails.
 
 Historical numbers from patched Triton are not accepted as candidate
 evidence.

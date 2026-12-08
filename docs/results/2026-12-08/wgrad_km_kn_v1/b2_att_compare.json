@@ -1,0 +1,26 @@
+{
+  "production_inter_wave": {
+    "median_per_wave_mfma_efficiency_percent": 26.56404992709526,
+    "effective_per_simd_percent": 53.12809985419052,
+    "median_iteration_cycles": 3854.8661417322837,
+    "representative_hot_loop_stalls": {
+      "barrier": 8047584,
+      "mfma": 4999692,
+      "lds_read": 3071956,
+      "lds_write": 1887332,
+      "waitcnt": 1786068,
+      "global_load": 1641488
+    }
+  },
+  "intra_v9": {
+    "median_per_wave_mfma_efficiency_percent": 73.19721564051153,
+    "median_iteration_cycles": 5595.84126984127,
+    "representative_hot_loop_stalls": {
+      "lds_read": 2328496,
+      "mfma": 2177280,
+      "global_load": 195536,
+      "barrier": 168512,
+      "waitcnt": 114912
+    }
+  }
+}
