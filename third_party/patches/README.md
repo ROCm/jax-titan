@@ -9,7 +9,9 @@ land upstream.
 | `shardy-mpmd-oss-mlir-import.patch` | openxla/shardy | Import MLIR from JAX in the MPMD JAX API | |
 | `shardy-mpmd-parse-partitioning-options.patch` | openxla/shardy | Pass every boolean MPMD partitioning option to the partitioner. jaxlib dropped five of them silently, including `mpmd_merge_inferred_after_scheduling` | |
 | `triton-mfma-schedule-transposed-lds.patch` | triton-lang/triton | Charge gfx950 transposed LDS reads one MFMA issue slot so the opt-in scheduler hides both lane-group phases | |
+| `triton-mfma-row-major-lds.patch` | triton-lang/triton | Add an opt-in gfx950 MFMA lane mapping and BF16 in-register conversion for row-major LDS operands | |
 | `jax-triton-extern-libs.patch` | jax-ml/jax-triton | Make external LLVM bitcode libraries content-addressed, hashable compiler options | |
+| `jax-triton-gluon-language-stages.patch` | jax-ml/jax-triton | Compile Gluon IR through Triton's Gluon-specific stage sequence instead of treating it as Triton IR | |
 | `gluon-native-layout-wgrad.patch` | ROCm/gfx950-gluon-tutorials | Add row-major B and column-major A variants for JAX-Titan’s stored operands and weight gradients | |
 | `mori-gluon-cco.patch` | ROCm/mori | Generate Gluon builtins for every CCO device symbol and add LSA/SDMA method facades | |
 | `maxdiffusion-optional-torch.patch` | AI-Hypercomputer/maxdiffusion | Import the PyTorch weight converter only when loading PyTorch weights, so Flax models import without PyTorch | |

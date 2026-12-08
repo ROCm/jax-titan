@@ -1,0 +1,232 @@
+diff --git a/lib/Dialect/TritonGPU/IR/Dialect.cpp b/lib/Dialect/TritonGPU/IR/Dialect.cpp
+index 3aee81bd1..23a593e45 100644
+--- a/lib/Dialect/TritonGPU/IR/Dialect.cpp
++++ b/lib/Dialect/TritonGPU/IR/Dialect.cpp
+@@ -1685,8 +1685,8 @@ LogicalResult AMDMfmaEncodingAttr::verify(
+     llvm::ArrayRef<unsigned int> instrShape, bool isTransposed,
+     mlir::triton::gpu::CGAEncodingAttr,
+     llvm::ArrayRef<unsigned int> tilesPerWarp, unsigned elementBitWidth) {
+-  if (!(version == 0 || (version >= 2 && version <= 4))) {
+-    return emitError() << "version must be 0 or in the [2, 4] range";
++  if (!(version == 0 || (version >= 2 && version <= 5))) {
++    return emitError() << "version must be 0 or in the [2, 5] range";
+   }
+ 
+   auto mDim = instrShape[0];
+@@ -2766,7 +2766,7 @@ SwizzledSharedEncodingAttr AMDMfmaEncodingAttr::composeSharedLayoutForOperand(
+   bool isKContig = sharedOrder[0] == kDimIndex;
+   // GFX950 supports LDS transpose load instructions, so we need swizzling even
+   // when K dimension is not the contiguous dimension.
+-  bool isGFX950 = getVersion() == 4;
++  bool isGFX950 = getVersion() == 4 || getVersion() == 5;
+   bool swizzleNonKContig =
+       isGFX950 && (elemBitWidth == 8 || elemBitWidth == 16);
+ 
+diff --git a/lib/Dialect/TritonGPU/IR/LinearLayoutConversions.cpp b/lib/Dialect/TritonGPU/IR/LinearLayoutConversions.cpp
+index dff79ba97..e42f33030 100644
+--- a/lib/Dialect/TritonGPU/IR/LinearLayoutConversions.cpp
++++ b/lib/Dialect/TritonGPU/IR/LinearLayoutConversions.cpp
+@@ -620,20 +620,43 @@ AMDMfmaEncodingAttr::dotOperandToLinearLayout(Attribute dotOp,
+   StringAttr kRegister = S("register");
+   StringAttr kLane = S("lane");
+   StringAttr kWarp = S("warp");
+-
+-  // register order
+-  // operand A: [1, 0] / [2, 1, 0]
+-  // operand B: [0, 1] / [1, 2, 0]
+-  // for both cases it is [k, nonk]/[k, nonk, batch]
+   auto order =
+       getOrderForDotOperand(dotMfmaLayout.getOpIdx(), rank, /*kContig*/ true);
+   auto dimK = outDimNames[order[0]];
+   auto dimNonK = outDimNames[order[1]];
++  auto warpOrder = getDefaultMmaOrder(mfmaLayout);
+ 
++  // Version 5 is the gfx950 row-major-LDS operand mapping. Each lane reads an
++  // 8x8 (non-K x K) fragment with ds_read_b128 and packs K pairs locally.
++  // One warp dimension selects the next 128 non-K elements; the orthogonal
++  // warp dimension is replicated for the other output axis.
++  if (mfmaLayout.getVersion() == 5) {
++    assert(rank == 2 && nonKDim == 16 && kWidth == 8 &&
++           "row-major-LDS MFMA mapping supports 2D 16x16 BF16 operands");
++    LinearLayout regs =
++        LinearLayout::identity1D(kWidth, kRegister, dimK) *
++        LinearLayout::identity1D(8, kRegister, dimNonK);
++    LinearLayout lanes =
++        LinearLayout::identity1D(nonKDim, kLane, dimNonK) *
++        LinearLayout::identity1D(warpSize / nonKDim, kLane, dimK);
++    LinearLayout tileLayout = regs * lanes;
++    int kTileSize = warpSize / nonKDim * kWidth;
++    if (kSize > kTileSize)
++      tileLayout *=
++          LinearLayout::identity1D(kSize / kTileSize, kRegister, dimK);
++    LinearLayout warpLayout =
++        identityStandardND(kWarp, warpsPerCTA, warpOrder);
++    return combineCtaCgaWithShape(tileLayout * warpLayout,
++                                  mfmaLayout.getCGALayout(), shape);
++  }
++
++  // register order
++  // operand A: [1, 0] / [2, 1, 0]
++  // operand B: [0, 1] / [1, 2, 0]
++  // for both cases it is [k, nonk]/[k, nonk, batch]
+   // warp order
+   // common for both operand A and B: [0, 1] / [0, 1, 2]
+   // in both cases it is [M dim, N dim]/[batch, M dim, N dim]
+-  auto warpOrder = getDefaultMmaOrder(mfmaLayout);
+ 
+   // Each lane holds kWidth elements along the K dimension
+   LinearLayout regs = LinearLayout::identity1D(kWidth, kRegister, dimK);
+diff --git a/lib/Dialect/TritonGPU/Transforms/RemoveLayoutConversions.cpp b/lib/Dialect/TritonGPU/Transforms/RemoveLayoutConversions.cpp
+index 63cf8f488..ca03ba592 100644
+--- a/lib/Dialect/TritonGPU/Transforms/RemoveLayoutConversions.cpp
++++ b/lib/Dialect/TritonGPU/Transforms/RemoveLayoutConversions.cpp
+@@ -1226,6 +1226,13 @@ void LayoutRematerialization::hoistConvertDotOperand() {
+ bool LayoutRematerialization::hoistConvertDotOperand(
+     ConvertLayoutOp convertOp) {
+   auto targetType = convertOp.getType();
++  if (auto dotEncoding =
++          dyn_cast<DotOperandEncodingAttr>(targetType.getEncoding())) {
++    if (auto mfma =
++            dyn_cast<AMDMfmaEncodingAttr>(dotEncoding.getParent());
++        mfma && mfma.getVersion() == 5)
++      return false;
++  }
+   // The pass is targeted to MMA dot operands
+ 
+   auto canBePipelined = [&](ConvertLayoutOp convertOp) {
+diff --git a/python/triton/experimental/gluon/language/amd/_layouts.py b/python/triton/experimental/gluon/language/amd/_layouts.py
+index 7c4d63ee1..e6ffaed72 100644
+--- a/python/triton/experimental/gluon/language/amd/_layouts.py
++++ b/python/triton/experimental/gluon/language/amd/_layouts.py
+@@ -33,6 +33,7 @@ class AMDMFMALayout(DistributedLayout):
+     - 2: gfx90a
+     - 3: gfx942
+     - 4: gfx950
++    - 5: gfx950 row-major-LDS operand mapping
+     """
+     version: int
+     instr_shape: List[int]
+@@ -80,7 +81,7 @@ class AMDMFMALayout(DistributedLayout):
+         return f"MFMA_{self.version}_{stringify(self.instr_shape)}_{self.transposed}_{stringify(self.warps_per_cta)}_{self.element_bitwidth}_{stringify(self.tiles_per_warp)}_{cga_layout}_MFMA"
+ 
+     def verify(self):
+-        assert self.version >= 2 and self.version <= 4, "version must be in the [2, 4] range"
++        assert self.version >= 2 and self.version <= 5, "version must be in the [2, 5] range"
+         assert len(self.instr_shape) == 3, "instr_shape must follow the (M, N, K) format"
+         valid_shapes = [[32, 32], [16, 16], [64, 4], [4, 64]]
+         assert self.instr_shape[0:2] in valid_shapes, f"invalid intrinsic shape {self.instr_shape}"
+diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/ConvertLayoutOpToLLVM.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/ConvertLayoutOpToLLVM.cpp
+index 7bd764c9d..e1aa82d21 100644
+--- a/third_party/amd/lib/TritonAMDGPUToLLVM/ConvertLayoutOpToLLVM.cpp
++++ b/third_party/amd/lib/TritonAMDGPUToLLVM/ConvertLayoutOpToLLVM.cpp
+@@ -339,15 +339,16 @@ public:
+   // stored in actual registers
+   static std::vector<Value>
+   repackInputToRegisters(Location loc, OpAdaptor adaptor,
+-                         ConversionPatternRewriter &rewriter) {
++                         ConversionPatternRewriter &rewriter,
++                         unsigned elemsPerReg) {
+     auto inVals = unpackUniqueTensorElements(loc, adaptor.getSrc(), rewriter);
+-    auto numRegs = inVals.size() / regBytes;
++    auto numRegs = inVals.size() / elemsPerReg;
+     auto b = TritonLLVMOpBuilder(loc, rewriter);
+     std::vector<Value> srcRegs(numRegs);
+     for (int i = 0; i < numRegs; ++i) {
+       SmallVector<Value> regComponents;
+-      for (int elem = 0; elem < regBytes; ++elem)
+-        regComponents.push_back(inVals[i * regBytes + elem]);
++      for (int elem = 0; elem < elemsPerReg; ++elem)
++        regComponents.push_back(inVals[i * elemsPerReg + elem]);
+       auto vectorizedReg = packLLVector(loc, regComponents, rewriter);
+       srcRegs[i] = b.bitcast(vectorizedReg, int_ty(32));
+     }
+@@ -639,17 +640,18 @@ public:
+   Value
+   repackRegisterValuesInStructure(const std::vector<Value> &dstRegs,
+                                   ConvertLayoutOp op, Type llvmElemType,
+-                                  ConversionPatternRewriter &rewriter) const {
++                                  ConversionPatternRewriter &rewriter,
++                                  unsigned elemsPerReg) const {
+     auto loc = op.getLoc();
+     int numRegs = dstRegs.size();
+-    SmallVector<Value> outVals(numRegs * regBytes);
+-    auto vectorRegType = vec_ty(llvmElemType, regBytes);
++    SmallVector<Value> outVals(numRegs * elemsPerReg);
++    auto vectorRegType = vec_ty(llvmElemType, elemsPerReg);
+     for (int regIdx = 0; regIdx < numRegs; ++regIdx) {
+       auto vectorizedReg = LLVM::BitcastOp::create(rewriter, loc, vectorRegType,
+                                                    dstRegs[regIdx]);
+       auto unpacked = unpackLLVector(loc, vectorizedReg, rewriter);
+-      for (int elem = 0; elem < regBytes; elem++) {
+-        outVals[regIdx * regBytes + elem] = unpacked[elem];
++      for (int elem = 0; elem < elemsPerReg; elem++) {
++        outVals[regIdx * elemsPerReg + elem] = unpacked[elem];
+       }
+     }
+     return packUniqueTensorElements(loc, getTypeConverter(), outVals, rewriter,
+@@ -662,9 +664,23 @@ public:
+     auto loc = op.getLoc();
+     auto ctx = rewriter.getContext();
+     auto fullLayout = getFullLayout(conversion, ctx);
++    auto llvmElemType =
++        getTypeConverter()->convertType(op.getSrc().getType().getElementType());
++    unsigned elemBytes =
++        getIntOrFloatOrPtrBitWidth(llvmElemType) / 8;
++    unsigned elemsPerReg = regBytes / elemBytes;
++    if (elemBytes > 1) {
++      std::vector<int> byteLayout(fullLayout.size() * elemBytes);
++      for (int dst = 0; dst < fullLayout.size(); ++dst)
++        for (int byte = 0; byte < elemBytes; ++byte)
++          byteLayout[dst * elemBytes + byte] =
++              fullLayout[dst] * elemBytes + byte;
++      fullLayout = std::move(byteLayout);
++    }
+     // Mapping for dst register bytes to source bytes
+     auto dstRegContents = generateDstRegContents(fullLayout);
+-    std::vector<Value> srcRegs = repackInputToRegisters(loc, adaptor, rewriter);
++    std::vector<Value> srcRegs =
++        repackInputToRegisters(loc, adaptor, rewriter, elemsPerReg);
+     TritonLLVMOpBuilder b(loc, rewriter);
+ 
+     auto numDstValues = fullLayout.size();
+@@ -684,11 +700,10 @@ public:
+     assert(std::all_of(dstRegs.begin(), dstRegs.end(),
+                        [](Value v) { return bool(v); }));
+ 
+-    auto llvmElemType =
+-        getTypeConverter()->convertType(op.getSrc().getType().getElementType());
+     // Pack dst values to structure and finalize conversion
+     Value result =
+-        repackRegisterValuesInStructure(dstRegs, op, llvmElemType, rewriter);
++        repackRegisterValuesInStructure(dstRegs, op, llvmElemType, rewriter,
++                                        elemsPerReg);
+     rewriter.replaceOp(op, result);
+   }
+ 
+@@ -713,10 +728,9 @@ public:
+           llvm::is_contained(dims, kRegister)))
+       return failure();
+ 
+-    // TODO: v_perm could be useful for fp16 tensors.
+     auto elemTy = srcTy.getElementType();
+     int bitwidth = elemTy.isIntOrFloat() ? elemTy.getIntOrFloatBitWidth() : 64;
+-    if (bitwidth != 8)
++    if (bitwidth != 8 && bitwidth != 16)
+       return failure();
+ 
+     // If destination or source is smaller than one register, skip.
+diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/MFMA.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/MFMA.cpp
+index 23ae49f55..3efb4fcfa 100644
+--- a/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/MFMA.cpp
++++ b/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/MFMA.cpp
+@@ -333,8 +333,9 @@ struct DotOpMFMAConversionHelper {
+     if (mfmaLayout.getIsTransposed() && elemTyA != elemTyB) {
+       std::swap(intrinsicElemTyA, intrinsicElemTyB);
+     }
++    unsigned isaMfmaVersion = mfmaVersion == 5 ? 4 : mfmaVersion;
+     FailureOr<MfmaIntrinsic> maybeMfmaIntrinsic = MfmaIntrinsic::get(
+-        op.getLoc(), mfmaVersion, mDim, nDim, kDim, intrinsicElemTyA,
++        op.getLoc(), isaMfmaVersion, mDim, nDim, kDim, intrinsicElemTyA,
+         intrinsicElemTyB, /*withScale=*/false, allowXF32);
+     if (failed(maybeMfmaIntrinsic))
+       return op.emitError("no matching matrix core intrinsic ")
