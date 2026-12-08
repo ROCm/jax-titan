@@ -158,13 +158,8 @@ def _load_rhs(
 
 
 @gluon.jit
-def _copy_half(destination, base, offsets, active=None):
-  if active is None:
-    async_copy.buffer_load_to_shared(destination, base, offsets)
-  else:
-    async_copy.buffer_load_to_shared(
-        destination, base, offsets, mask=active
-    )
+def _copy_half(destination, base, offsets):
+  async_copy.buffer_load_to_shared(destination, base, offsets)
   async_copy.commit_group()
 
 
@@ -289,22 +284,19 @@ def tile(
   )
 
   # Rolling loop: compute K0, refill K0, compute K1, refill K1.
-  for iteration in range(0, iterations - 1):
+  for iteration in range(0, iterations - 2):
     current = iteration % 2
     following = 1 - current
-    active = iteration != iterations - 2
     acc = mfma(lhs, rhs, acc, cd_regclass="a")
     _copy_half(
         smem_a.index(current).slice(0, block_k // 2, 0),
         a_base,
         a_offsets_0,
-        active,
     )
     _copy_half(
         smem_b.index(current).slice(0, block_k // 2, 0),
         b_base,
         b_offsets_0,
-        active,
     )
     lhs = _load_lhs(
         smem_b.index(current).slice(block_k // 2, block_k // 2, 0),
@@ -321,13 +313,11 @@ def tile(
         smem_a.index(current).slice(block_k // 2, block_k // 2, 0),
         a_base,
         a_offsets_1,
-        active,
     )
     _copy_half(
         smem_b.index(current).slice(block_k // 2, block_k // 2, 0),
         b_base,
         b_offsets_1,
-        active,
     )
     async_copy.wait_group(4)
     lhs = _load_lhs(
@@ -343,15 +333,44 @@ def tile(
     a_base += block_k * m
     b_base += block_k * n
 
-  # Drain the final K64 panel.
+  # Drain the final two K64 panels without issuing masked global loads.
+  first_stage: gl.constexpr = (iterations - 2) % 2
+  second_stage: gl.constexpr = 1 - first_stage
   acc = mfma(lhs, rhs, acc, cd_regclass="a")
   lhs = _load_lhs(
-      smem_b.index(1).slice(block_k // 2, block_k // 2, 0),
+      smem_b.index(first_stage).slice(block_k // 2, block_k // 2, 0),
       lhs_raw,
       dot_lhs,
   )
   rhs = _load_rhs(
-      smem_a.index(1).slice(block_k // 2, block_k // 2, 0),
+      smem_a.index(first_stage).slice(block_k // 2, block_k // 2, 0),
+      rhs_raw,
+      dot_rhs,
+  )
+  acc = mfma(lhs, rhs, acc, cd_regclass="a")
+  async_copy.wait_group(0)
+  lhs = _load_lhs(
+      smem_b.index(second_stage).slice(0, block_k // 2, 0),
+      lhs_raw,
+      dot_lhs,
+  )
+  rhs = _load_rhs(
+      smem_a.index(second_stage).slice(0, block_k // 2, 0),
+      rhs_raw,
+      dot_rhs,
+  )
+  acc = mfma(lhs, rhs, acc, cd_regclass="a")
+  lhs = _load_lhs(
+      smem_b.index(second_stage).slice(
+          block_k // 2, block_k // 2, 0
+      ),
+      lhs_raw,
+      dot_lhs,
+  )
+  rhs = _load_rhs(
+      smem_a.index(second_stage).slice(
+          block_k // 2, block_k // 2, 0
+      ),
       rhs_raw,
       dot_rhs,
   )

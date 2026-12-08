@@ -232,8 +232,8 @@ can run on a flat grid or under a persistent wrapper.
 
 The refactor preserves the validated row-major data path:
 
-- 64 `ds_read_b128`, 256 lane-local `v_perm_b32` and 256 BF16 MFMAs in the
-  static kernel.
+- The steady hot loop normalized to 128 MFMAs retains 32 `ds_read_b128` and
+  128 lane-local `v_perm_b32`, matching the hipBLASLt instruction categories.
 - Zero transposed LDS reads, DPP/permlane operations, scratch instructions or
   private bytes.
 - 256 AGPR, 416 total VGPR, 34 SGPR and 131,136 bytes of LDS.
@@ -249,10 +249,27 @@ favored every permutation, every second permutation, or every fourth
 permutation merely moved stalls between global loads and MFMA dependencies.
 The balanced proportional policy improves hot-loop MFMA efficiency from
 63.71% to 77.93% and reduces average iteration time from 3,214.71 to 2,627.90
-ATT cycles (`18.3%`).
+ATT cycles (`18.3%`). Removing the masked final rolling iteration and draining
+the last two panels explicitly raises efficiency once more to 78.15% and
+reduces the iteration to 2,620.58 cycles. Wall time remains neutral.
+
+A true v8-style M/N-sliced reconstruction was also evaluated. Version 5 must
+change from eight to four non-K values per lane and use the second warp for
+the next 64 values; each 128x128 accumulator then needs a corresponding
+5-to-2-bit scattered store. The corrected kernel is randomly exact, has four
+independent accumulator chains, no cross-wave LDS writes and no spills.
+However, a row-major direct-to-LDS panel can provide only four contiguous
+BF16 values to each half operand, so the consumer lowers to `ds_read_b64` and
+`ds_read2_b64`. The extra waits reduce MFMA efficiency to 71.72%; aggressive
+LDS scheduling reaches only 72.30%. Preloading all four fragments falls to
+68.88%, and overfetching with `ds_read_b128` doubles permutations and regresses
+to 3.18 ms. Interleaving K1 in LDS would permit a 128-bit read but requires a
+64-bit direct-to-LDS global transaction, which gfx950 does not support. The
+best exact sliced kernel is 1.0951 ms versus 1.0924 ms full-panel (`0.9976x`),
+so it is rejected.
 
 That instruction-level gain does not close the end-to-end gap. The sliced
-epilogue is 34.23% of final traced wave time. Converting the full accumulator
+epilogue is 32.92% of final traced wave time. Converting the full accumulator
 in one operation made all warps store together but exceeded the register
 budget under the improved schedule and emitted 24 scratch instructions. A 2x
 source unroll similarly doubled the static body, spilled, and regressed to
@@ -261,9 +278,9 @@ noise; 192 workers require an extra tile round and regress to 1.352 ms.
 
 Final cache-isolated paired p50s over three 100-iteration repeats are:
 
-- Structured Gluon: 1.0942, 1.0937 and 1.0936 ms; median 1.0937 ms.
-- hipBLASLt: 0.8405, 0.8410 and 0.8411 ms; median 0.8410 ms.
-- Final speedup: `0.7689x`; the required `1.01x` gate still fails.
+- Structured Gluon: 1.0912, 1.0928 and 1.0899 ms; median 1.0912 ms.
+- hipBLASLt: 0.8396, 0.8412 and 0.8370 ms; median 0.8396 ms.
+- Final speedup: `0.7694x`; the required `1.01x` gate still fails.
 
 Telemetry rules out power capping as the cause. Under sustained dispatches,
 Gluon holds about 2.399 GHz at 886-896 W with no power-limit activity.
@@ -273,7 +290,7 @@ its matrix and operand pipelines are not saturated; reducing power further is
 not an optimization target yet.
 
 Final ATT artifact:
-`${JAX_TITAN_ROOT}/profiles/intra-full-balanced2-att/ui_output_agent_8172_dispatch_3017`.
+`${JAX_TITAN_ROOT}/profiles/intra-full-unmasked-drain-att/ui_output_agent_1500_dispatch_3017`.
 The production B2 dispatch remains unchanged.
 
 ## Three-repeat FSDP gate
