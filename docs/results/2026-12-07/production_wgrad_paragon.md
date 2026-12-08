@@ -174,6 +174,43 @@ permutation stalls. The stall classes overlap and are not additive. Gluon's
 paired random-input median remains 0.84-0.85 ms, at hipBLASLt parity; the best
 observed `1.003x` result was not repeatable enough to pass the `1.01x` gate.
 
+#### Row-major LDS lane reconstruction
+
+The next experimental kernel keeps both physical `K x output` panels
+row-major in LDS and computes `(B.T @ A).T`, matching hipBLASLt's column-major
+formulation. An opt-in gfx950 MFMA layout assigns each lane an 8x8 non-K/K
+fragment. Register-only BF16 conversion packs it with lane-local
+`v_perm_b32`; no DPP or permlane operation is generated. JAX-Triton must also
+compile Gluon IR through Triton's Gluon-specific stages.
+
+The reconstruction proves the requested data path:
+
+- The full static kernel has 64 `ds_read_b128`, 256 `v_perm_b32`, zero
+  `ds_read_b64_tr_b16`, and zero DPP/permlane instructions.
+- The hot loop normalized to 128 MFMAs has 32 `ds_read_b128` and 128
+  lane-local permutations, the same instruction categories as hipBLASLt.
+- Random BF16 output is exact against `A.T @ B`.
+- Metadata is 256 AGPR, 512 VGPR, 31 SGPR, 131,136-byte LDS, and zero
+  scratch/spills.
+
+The data-layout goal alone is insufficient. Three paired scheduled repeats
+measure 1.121, 1.306 and 1.169 ms versus 0.841, 0.843 and 0.843 ms
+hipBLASLt. The median is 1.169 versus 0.843 ms (`0.722x`). Unscheduled timing
+is about 1.347 ms and its ATT reaches 52.89% MFMA efficiency. Scheduling
+raises efficiency to 63.71%; the loop is 69.91% and the epilogue is 27.70% of
+traced wave time. Dominant scheduled-loop stalls remain MFMA dependencies
+(2.56M ATT clocks), scalar scheduling gaps (2.28M), LDS reads (0.44M), waits
+(0.39M), global-to-LDS loads (0.36M), VALU/permutation work (0.24M), and
+barriers (0.21M).
+
+The candidate therefore stays experimental. It validates that native
+`KM,KN` operands can use hipBLASLt-style wide lane-local reads, but a
+Tensile-like MFMA instruction order and interleaved accumulator epilogue are
+still required before another `1.01x` gate.
+
+ATT artifact:
+`${JAX_TITAN_ROOT}/profiles/intra-wide-v5-scheduled-final-att2/ui_output_agent_64889_dispatch_3017`.
+
 ## Three-repeat FSDP gate
 
 Workload:

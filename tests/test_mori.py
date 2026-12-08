@@ -244,6 +244,9 @@ def test_mori_production_wgrad_tile():
   intra_actual = jax.jit(
       wgrad.partial_intra_flat_local
   )(x, dy)
+  intra_wide_actual = jax.jit(
+      wgrad.partial_intra_wide_local
+  )(x, dy)
   intra_persistent_actual = jax.jit(
       wgrad.partial_intra_local
   )(x, dy)
@@ -252,6 +255,7 @@ def test_mori_production_wgrad_tile():
       actual,
       async_actual,
       intra_actual,
+      intra_wide_actual,
       intra_persistent_actual,
   ):
     rel_l2 = (

@@ -25,6 +25,7 @@ def main() -> int:
           "async",
           "async-flat",
           "intra",
+          "intra-wide",
           "intra-persistent",
           "compare-async",
           "compare-persistent",
@@ -38,6 +39,7 @@ def main() -> int:
   )
   parser.add_argument("--workers", type=int, default=248)
   parser.add_argument("--group_size_m", type=int, default=4)
+  parser.add_argument("--wide_variant", type=int, default=0)
   parser.add_argument("--mfma_schedule", action="store_true")
   parser.add_argument("--allow_agpr", action="store_true")
   parser.add_argument("--iters", type=int, default=20)
@@ -49,6 +51,7 @@ def main() -> int:
       "async",
       "async-flat",
       "intra",
+      "intra-wide",
       "intra-persistent",
       "compare-async",
       "compare-persistent",
@@ -90,6 +93,11 @@ def main() -> int:
       "intra": functools.partial(
           wgrad.partial_intra_flat_local, category=production
       ),
+      "intra-wide": functools.partial(
+          wgrad.partial_intra_wide_local,
+          category=production,
+          layout_variant=args.wide_variant,
+      ),
       "intra-persistent": functools.partial(
           wgrad.partial_intra_local, category=production
       ),
@@ -113,6 +121,7 @@ def main() -> int:
       "async",
       "async-flat",
       "intra",
+      "intra-wide",
       "intra-persistent",
   ):
     candidates = (args.backend,)
