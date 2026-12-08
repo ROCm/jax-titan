@@ -27,7 +27,7 @@ def main() -> int:
   )
   parser.add_argument(
       "--candidate",
-      choices=("intra-v9", "production", "compare"),
+      choices=("intra-v9", "oracle-v9", "production", "compare"),
       default="intra-v9",
   )
   parser.add_argument("--json", default="")
@@ -74,9 +74,11 @@ def main() -> int:
         ),
         out_shardings=sharding,
     )()
-    if args.candidate in ("production", "compare"):
+    if args.candidate in ("oracle-v9", "production", "compare"):
       if args.compute != "persistent":
-        parser.error("production supports only --compute=persistent")
+        parser.error(
+            "oracle-v9/production support only --compute=persistent"
+        )
     intra_function = (
         b2_intra_v9.reduce_scatter_flat
         if args.compute == "flat"
@@ -92,7 +94,11 @@ def main() -> int:
             "candidate": (
                 wgrad.reduce_scatter
                 if args.candidate == "production"
-                else intra_function
+                else (
+                    b2_intra_v9.reduce_scatter_oracle
+                    if args.candidate == "oracle-v9"
+                    else intra_function
+                )
             )
         }
     )
@@ -194,7 +200,11 @@ def main() -> int:
       base_fingerprint = (
           wgrad.GATE_UP_B2.fingerprint
           if args.candidate == "production"
-          else b2_intra_v9.FINGERPRINT
+          else (
+              f"{b2_intra_v9.FINGERPRINT}:oracle4"
+              if args.candidate == "oracle-v9"
+              else b2_intra_v9.FINGERPRINT
+          )
       )
       report["fingerprint"] = (
           f"{base_fingerprint}:candidate={args.candidate}:"

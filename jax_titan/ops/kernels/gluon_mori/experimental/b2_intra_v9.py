@@ -6,14 +6,17 @@ import jax
 import jax.numpy as jnp
 import jax_triton as jt
 from jax.experimental.custom_partitioning import custom_partitioning
+import triton
 import triton.language as tl
 from mori.ir.gluon import cco as gluon_cco
+from mori.ir.triton import cco as triton_cco
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 
 from jax_titan.ops.kernels.gluon_mori import a16w16_km_kn
 from jax_titan.ops.kernels.gluon_mori import cco
 from jax_titan.ops.kernels.gluon_mori import wgrad
+from jax_titan.ops.kernels.gluon_mori.experimental import km_kn_v1
 from jax_titan.ops.kernels.gluon_mori.experimental import native_v9_highlevel
 
 
@@ -23,6 +26,64 @@ FINGERPRINT = (
     f"{PROBLEM.fingerprint}:b2-intra-v9:w{PLAN.workers}:"
     f"mv{PLAN.movers}:gm{PLAN.group_size_m}:agpr1"
 )
+
+
+@triton.jit
+def _oracle_scatter_kernel(
+    packet,
+    partial,
+    epoch_out,
+    world: tl.constexpr,
+    band_bytes: tl.constexpr,
+    epoch_offset: tl.constexpr,
+):
+  dev_comm = cco.packet_u64(packet, 0)
+  window = cco.packet_u64(packet, 2)
+  local_ptr = cco.packet_u64(packet, 4)
+  rank = tl.load(packet + 6).to(tl.int32)
+  epoch_ptr = (local_ptr + epoch_offset).to(
+      tl.pointer_type(tl.uint32), bitcast=True
+  )
+  epoch = tl.atomic_add(
+      epoch_ptr, 1, sem="acq_rel", scope="sys"
+  ) + 1
+  partial_base = partial.to(tl.uint64, bitcast=True)
+  for peer in tl.static_range(0, world):
+    if peer != rank:
+      destination = cco.window_lsa_ptr(
+          window, peer, rank * band_bytes
+      )
+      source = partial_base + peer * band_bytes
+      triton_cco.Sdma.put_ptr(
+          dev_comm,
+          peer,
+          destination,
+          source,
+          band_bytes,
+          0,
+          coop=triton_cco.CoopScope.BLOCK,
+          remote_signal=True,
+      )
+  for peer in tl.static_range(0, world):
+    if peer != rank:
+      triton_cco.Sdma.quiet_queue(dev_comm, peer, 0)
+  tl.store(epoch_out, epoch)
+
+
+@triton.jit
+def _oracle_wait_kernel(
+    packet,
+    epoch_ptr,
+    ready_out,
+    world: tl.constexpr,
+):
+  dev_comm = cco.packet_u64(packet, 0)
+  rank = tl.load(packet + 6).to(tl.int32)
+  expected = tl.load(epoch_ptr).to(tl.uint64)
+  for source in tl.static_range(0, world):
+    if source != rank:
+      cco.wait_sdma_acquire(dev_comm, source, expected)
+  tl.store(ready_out, expected.to(tl.uint32))
 
 
 @gluon.jit
@@ -341,6 +402,50 @@ def _local_reduce_scatter_flat(a, b, packet):
   )
 
 
+def _local_reduce_scatter_oracle(a, b, packet):
+  partial = km_kn_v1.highlevel_v9_local(a, b)
+  epoch = jt.triton_call(
+      packet,
+      partial,
+      kernel=_oracle_scatter_kernel,
+      world=PROBLEM.world,
+      band_bytes=PROBLEM.band_bytes,
+      epoch_offset=PROBLEM.epoch_offset,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      num_warps=1,
+      grid=(1,),
+      out_type=jax.ShapeDtypeStruct((1,), jnp.uint32),
+  )
+  ready = jt.triton_call(
+      packet,
+      epoch,
+      kernel=_oracle_wait_kernel,
+      world=PROBLEM.world,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      num_warps=1,
+      grid=(1,),
+      out_type=jax.ShapeDtypeStruct((1,), jnp.uint32),
+  )
+  return jt.triton_call(
+      packet,
+      partial,
+      ready,
+      kernel=wgrad._reduce_kernel,
+      world=PROBLEM.world,
+      band_elements=PROBLEM.band_elements,
+      band_bytes=PROBLEM.band_bytes,
+      block=PLAN.reduce_block,
+      num_programs=PLAN.reduce_programs,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      num_warps=4,
+      grid=(PLAN.reduce_programs,),
+      out_type=jax.ShapeDtypeStruct(PROBLEM.output_shape, a.dtype),
+  )
+
+
 @custom_partitioning
 def _candidate(a, b, packet):
   marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
@@ -415,6 +520,34 @@ _candidate_flat.def_partition(
 )
 
 
+@custom_partitioning
+def _candidate_oracle(a, b, packet):
+  marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
+  return (a.T @ b + marker).astype(a.dtype)
+
+
+def _partition_oracle(mesh, arg_shapes, result_shapes):
+  base_mesh, _, output, shardings = _partition(
+      mesh, arg_shapes, result_shapes
+  )
+  return base_mesh, _local_reduce_scatter_oracle, output, shardings
+
+
+_candidate_oracle.def_partition(
+    _partition_oracle,
+    infer_sharding_from_operands=wgrad._infer_sharding,
+    sharding_rule=(
+        "(device local_rows) input_feature, "
+        "(device local_rows) output_feature, device word -> "
+        "(device local_feature) output_feature"
+    ),
+    reduction_factors=("local_rows",),
+    need_replication_factors=("input_feature", "word"),
+    local_rows=PROBLEM.local_k,
+    local_feature=PROBLEM.rows_per_rank,
+)
+
+
 def reduce_scatter(a, b, packet):
   """Returns the experimental high-level-v9 B2 reduce-scatter."""
   if a.dtype != jnp.bfloat16 or b.dtype != jnp.bfloat16:
@@ -439,3 +572,16 @@ def reduce_scatter_flat(a, b, packet):
   if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
     raise ValueError(f"unsupported CCO packet {packet.shape}")
   return _candidate_flat(a, b, packet)
+
+
+def reduce_scatter_oracle(a, b, packet):
+  """Returns the four-call high-level-v9 MORI oracle."""
+  if a.dtype != jnp.bfloat16 or b.dtype != jnp.bfloat16:
+    raise ValueError("B2 intra-v9 operands must be BF16")
+  if a.shape != (PROBLEM.global_k, PROBLEM.m):
+    raise ValueError(f"unsupported A shape {a.shape}")
+  if b.shape != (PROBLEM.global_k, PROBLEM.n):
+    raise ValueError(f"unsupported B shape {b.shape}")
+  if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
+    raise ValueError(f"unsupported CCO packet {packet.shape}")
+  return _candidate_oracle(a, b, packet)

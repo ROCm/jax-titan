@@ -1,0 +1,25 @@
+{
+ "candidate": {
+  "p50_ms": 1.4519055839627981,
+  "p95_ms": 1.5391355147585273,
+  "first_p50_ms": 1.4454955235123634,
+  "second_p50_ms": 1.460135681554675
+ },
+ "native": {
+  "p50_ms": 1.3663764111697674,
+  "p95_ms": 1.3903702143579724,
+  "first_p50_ms": 1.3691470958292484,
+  "second_p50_ms": 1.364556374028325
+ },
+ "speedup": 0.9410917805277742,
+ "fingerprint": "bf16-km-kn:llama31_8b_gate_up:gk65536:m4096:n14336:w8:b256x256x64:b2-intra-v9:w248:mv8:gm4:agpr1:oracle4:candidate=oracle-v9:compute_grid=persistent",
+ "errors": {
+  "candidate": {
+   "rel_l2": 0.004013279918581247,
+   "max_abs": 0.00048828125
+  }
+ },
+ "custom_calls": {
+  "candidate": 4
+ }
+}

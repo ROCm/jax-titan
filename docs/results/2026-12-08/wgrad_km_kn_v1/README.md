@@ -85,6 +85,27 @@ isolated `1.30x` GEMM gain because SDMA, wait and reduction are unchanged.
 This is a pass against production B2, not against native hipBLASLt+RCCL:
 intra-v9 remains `0.9338x` native, so production promotion still fails.
 
+## Four-call high-level-v9 oracle
+
+Replacing the oracle's GEMM with high-level native v9 gives the sequence:
+
+```text
+v9 GEMM → dedicated MORI SDMA scatter → signal wait → FP32 reduce
+```
+
+Three paired 20-iteration repeats against hipBLASLt+RCCL measure:
+
+- `0.9411x`
+- `0.9237x`
+- `0.9358x`
+- Median: `0.9358x`
+
+Median candidate p50 is 1.4747 ms versus 1.3800 ms native. Relative L2 is
+`4.013e-3`, max absolute error is `4.883e-4`, and HLO contains four custom
+calls. Separating communication from the parity GEMM therefore does not close
+the native gap; the extra scatter/wait launches and unchanged reduction cost
+roughly the same as the three-call B2 path.
+
 Historical numbers from patched Triton are not accepted as candidate
 evidence.
 
