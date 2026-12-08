@@ -251,7 +251,10 @@ The balanced proportional policy improves hot-loop MFMA efficiency from
 63.71% to 77.93% and reduces average iteration time from 3,214.71 to 2,627.90
 ATT cycles (`18.3%`). Removing the masked final rolling iteration and draining
 the last two panels explicitly raises efficiency once more to 78.15% and
-reduces the iteration to 2,620.58 cycles. Wall time remains neutral.
+reduces the iteration to 2,620.58 cycles. A six-group rolling window then
+retires only the B/A pair needed by each K32 step; generated wait depths are
+`6,6,6,4,2,0`. It reaches 78.38% and 2,612.77 cycles. Earlier global issue
+raises buffer-load and barrier stalls, so wall time remains neutral.
 
 A true v8-style M/N-sliced reconstruction was also evaluated. Version 5 must
 change from eight to four non-K values per lane and use the second warp for
@@ -278,9 +281,9 @@ noise; 192 workers require an extra tile round and regress to 1.352 ms.
 
 Final cache-isolated paired p50s over three 100-iteration repeats are:
 
-- Structured Gluon: 1.0912, 1.0928 and 1.0899 ms; median 1.0912 ms.
-- hipBLASLt: 0.8396, 0.8412 and 0.8370 ms; median 0.8396 ms.
-- Final speedup: `0.7694x`; the required `1.01x` gate still fails.
+- Structured Gluon: 1.0955, 1.0951 and 1.0936 ms; median 1.0951 ms.
+- hipBLASLt: 0.8424, 0.8429 and 0.8412 ms; median 0.8424 ms.
+- Final speedup: `0.7692x`; the required `1.01x` gate still fails.
 
 Telemetry rules out power capping as the cause. Under sustained dispatches,
 Gluon holds about 2.399 GHz at 886-896 W with no power-limit activity.
@@ -290,7 +293,7 @@ its matrix and operand pipelines are not saturated; reducing power further is
 not an optimization target yet.
 
 Final ATT artifact:
-`${JAX_TITAN_ROOT}/profiles/intra-full-unmasked-drain-att/ui_output_agent_1500_dispatch_3017`.
+`${JAX_TITAN_ROOT}/profiles/intra-full-wait6-att/ui_output_agent_17936_dispatch_3017`.
 The production B2 dispatch remains unchanged.
 
 ## Three-repeat FSDP gate

@@ -275,7 +275,7 @@ def tile(
   a_base += 2 * block_k * m
   b_base += 2 * block_k * n
 
-  async_copy.wait_group(4)
+  async_copy.wait_group(6)
   lhs = _load_lhs(
       smem_b.index(0).slice(0, block_k // 2, 0), lhs_raw, dot_lhs
   )
@@ -298,6 +298,7 @@ def tile(
         b_base,
         b_offsets_0,
     )
+    async_copy.wait_group(6)
     lhs = _load_lhs(
         smem_b.index(current).slice(block_k // 2, block_k // 2, 0),
         lhs_raw,
@@ -319,7 +320,7 @@ def tile(
         b_base,
         b_offsets_1,
     )
-    async_copy.wait_group(4)
+    async_copy.wait_group(6)
     lhs = _load_lhs(
         smem_b.index(following).slice(0, block_k // 2, 0),
         lhs_raw,
@@ -337,6 +338,7 @@ def tile(
   first_stage: gl.constexpr = (iterations - 2) % 2
   second_stage: gl.constexpr = 1 - first_stage
   acc = mfma(lhs, rhs, acc, cd_regclass="a")
+  async_copy.wait_group(4)
   lhs = _load_lhs(
       smem_b.index(first_stage).slice(block_k // 2, block_k // 2, 0),
       lhs_raw,
@@ -348,7 +350,7 @@ def tile(
       dot_rhs,
   )
   acc = mfma(lhs, rhs, acc, cd_regclass="a")
-  async_copy.wait_group(0)
+  async_copy.wait_group(2)
   lhs = _load_lhs(
       smem_b.index(second_stage).slice(0, block_k // 2, 0),
       lhs_raw,
@@ -360,6 +362,7 @@ def tile(
       dot_rhs,
   )
   acc = mfma(lhs, rhs, acc, cd_regclass="a")
+  async_copy.wait_group(0)
   lhs = _load_lhs(
       smem_b.index(second_stage).slice(
           block_k // 2, block_k // 2, 0
