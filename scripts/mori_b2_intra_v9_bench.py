@@ -27,7 +27,13 @@ def main() -> int:
   )
   parser.add_argument(
       "--candidate",
-      choices=("intra-v9", "oracle-v9", "production", "compare"),
+      choices=(
+          "intra-v9",
+          "one-launch-v9",
+          "oracle-v9",
+          "production",
+          "compare",
+      ),
       default="intra-v9",
   )
   parser.add_argument("--json", default="")
@@ -50,7 +56,11 @@ def main() -> int:
   runtime = mori.Runtime.create(
       devices,
       mesh,
-      arena_bytes=b2_intra_v9.PROBLEM.arena_bytes,
+      arena_bytes=(
+          b2_intra_v9.ONE_ARENA_BYTES
+          if args.candidate == "one-launch-v9"
+          else b2_intra_v9.PROBLEM.arena_bytes
+      ),
   )
   try:
     key_a, key_b = jax.random.split(jax.random.key(args.seed))
@@ -74,10 +84,15 @@ def main() -> int:
         ),
         out_shardings=sharding,
     )()
-    if args.candidate in ("oracle-v9", "production", "compare"):
+    if args.candidate in (
+        "one-launch-v9",
+        "oracle-v9",
+        "production",
+        "compare",
+    ):
       if args.compute != "persistent":
         parser.error(
-            "oracle-v9/production support only --compute=persistent"
+            "one-launch/oracle/production support only persistent compute"
         )
     intra_function = (
         b2_intra_v9.reduce_scatter_flat
@@ -97,7 +112,11 @@ def main() -> int:
                 else (
                     b2_intra_v9.reduce_scatter_oracle
                     if args.candidate == "oracle-v9"
-                    else intra_function
+                    else (
+                        b2_intra_v9.reduce_scatter_one_launch
+                        if args.candidate == "one-launch-v9"
+                        else intra_function
+                    )
                 )
             )
         }
@@ -203,7 +222,11 @@ def main() -> int:
           else (
               f"{b2_intra_v9.FINGERPRINT}:oracle4"
               if args.candidate == "oracle-v9"
-              else b2_intra_v9.FINGERPRINT
+              else (
+                  b2_intra_v9.ONE_FINGERPRINT
+                  if args.candidate == "one-launch-v9"
+                  else b2_intra_v9.FINGERPRINT
+              )
           )
       )
       report["fingerprint"] = (

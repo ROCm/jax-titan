@@ -389,3 +389,4 @@ def tile(
       acc_br.to(c_ptr.dtype.element_ty), layout=store_layout
   )
   buffer_store(ptr=bottom + right, offsets=offsets, stored_value=c_br)
+  return pid_m

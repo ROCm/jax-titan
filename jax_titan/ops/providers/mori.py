@@ -39,6 +39,14 @@ class Plan:
 
 PLANS = {
     "b2": Plan("b2", 248, 0, 1024, False, implementation="b2"),
+    "v9_fused": Plan(
+        "v9_fused",
+        248,
+        56,
+        32,
+        False,
+        implementation="v9_fused",
+    ),
     "aggressive": Plan("aggressive", 248, 0, 8192, True),
     "balanced": Plan("balanced", 224, 24, 2048, True),
     "eco": Plan("eco", 192, 56, 4096, True),
@@ -246,6 +254,10 @@ def runtime_arena_bytes(plan: Plan | None = None) -> int:
     from jax_titan.ops.kernels.gluon_mori import wgrad  # pylint: disable=g-import-not-at-top
 
     return wgrad.GATE_UP_B2.problem.arena_bytes
+  if plan.implementation == "v9_fused":
+    from jax_titan.ops.kernels.gluon_mori.experimental import b2_intra_v9  # pylint: disable=g-import-not-at-top
+
+    return b2_intra_v9.ONE_ARENA_BYTES
   from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
 
   return _mori_gluon._PATHB_ARENA_BYTES
@@ -325,6 +337,12 @@ def _swiglu_bwd(residuals, dy):
     from jax_titan.ops.providers import _mori_gluon  # pylint: disable=g-import-not-at-top
 
     d_w_gate = _mori_gluon.dw_reduce_scatter(x2, d_gate, packet)
+  elif plan.implementation == "v9_fused":
+    from jax_titan.ops.kernels.gluon_mori.experimental import b2_intra_v9  # pylint: disable=g-import-not-at-top
+
+    d_w_gate = b2_intra_v9.reduce_scatter_one_launch(
+        x2, d_gate, packet
+    )
   elif plan.implementation == "b2":
     from jax_titan.ops.kernels.gluon_mori import wgrad  # pylint: disable=g-import-not-at-top
 
@@ -408,7 +426,7 @@ def gluon():
   return {
       "swiglu": Impl(
           swiglu,
-          "production Gluon KM,KN gate dW + MORI CCO SDMA reduce-scatter",
+          "Gluon KM,KN gate dW + MORI CCO SDMA reduce-scatter",
           _swiglu_supports,
       )
   }

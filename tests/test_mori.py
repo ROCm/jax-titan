@@ -73,6 +73,10 @@ def test_mori_production_wgrad_category():
   assert wgrad.GATE_UP_B2.plan.workers == 248
   assert "gk65536:m4096:n14336" in wgrad.GATE_UP_B2.fingerprint
   assert mori.runtime_arena_bytes(mori.PLANS["b2"]) == 128 * 1024 * 1024
+  assert (
+      mori.runtime_arena_bytes(mori.PLANS["v9_fused"])
+      == 256 * 1024 * 1024
+  )
   assert mori.runtime_arena_bytes(mori.PLANS["fixed"]) == 256 * 1024 * 1024
 
 

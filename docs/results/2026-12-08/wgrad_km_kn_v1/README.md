@@ -106,6 +106,47 @@ calls. Separating communication from the parity GEMM therefore does not close
 the native gap; the extra scatter/wait launches and unchanged reduction cost
 roughly the same as the three-call B2 path.
 
+## One-launch v9 compute, SDMA and reduction
+
+The `v9_fused` plan keeps the full FSDP gate-weight gradient in one Gluon
+launch:
+
+```text
+248 v9 builders → 8 resident per-band SDMA movers → 56 queued FP32 reducers
+```
+
+The receive slots and local GEMM staging use disjoint halves of a 256 MiB
+symmetric arena. Each mover sends one contiguous `256x14336` BF16 row chunk
+after its 56 GEMM tiles publish completion. Group-size-one XCD mapping finishes
+the first row chunk on every XCD early; queued reducers become resident as the
+shorter compute CTAs retire. Remote signals are acquired and all eight BF16
+partials are accumulated in FP32 inside the same kernel. There is no external
+scatter, wait or reduction launch.
+
+The first correct fixed-residency version measured about 2.03 ms. Changing
+only tile completion order reduced it to about 1.75 ms, which is the controlled
+evidence that chunk-zero SDMA/reduction overlaps the remaining GEMM. rocprofv3
+does not expose MORI's device-created CCO SDMA packets in its memory-copy
+trace; it records only host setup copies, so there is no direct SDMA timeline.
+
+Three final 20-iteration process repeats measure:
+
+- Candidate: 1.4772, 1.5008 and 1.5092 ms.
+- Native hipBLASLt+RCCL: 1.3450, 1.3857 and 1.3849 ms.
+- Speedup: `0.9105x`, `0.9233x` and `0.9177x`; median `0.9177x`.
+- Relative L2: `4.013e-3`; max absolute error: `4.883e-4`.
+- HLO custom calls: one.
+
+ATT reports 72.40-73.35% MFMA efficiency, with seven captures at or above
+73.26%; the compute loop therefore retains isolated-v9 efficiency. Kernel
+metadata is 384 AGPR, 128 VGPR, 96 SGPR and 20 bytes of scratch per thread.
+A two-step real FSDP smoke reaches step 1 in 0.835 s with tracking
+loss/gradient norm and 26.4 GiB per device.
+
+This establishes the requested one-launch architecture but fails the native
+performance gate. It remains opt-in as `--mori_plan=v9_fused`; `auto` still
+selects production B2.
+
 Historical numbers from patched Triton are not accepted as candidate
 evidence.
 

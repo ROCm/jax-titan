@@ -1,0 +1,25 @@
+{
+ "candidate": {
+  "p50_ms": 1.509181223809719,
+  "p95_ms": 1.6417227918282151,
+  "first_p50_ms": 1.5092561952769756,
+  "second_p50_ms": 1.509181223809719
+ },
+ "native": {
+  "p50_ms": 1.3849381357431412,
+  "p95_ms": 1.5731594990938902,
+  "first_p50_ms": 1.3824575580656528,
+  "second_p50_ms": 1.3968124985694885
+ },
+ "speedup": 0.9176751697500295,
+ "fingerprint": "bf16-km-kn:llama31_8b_gate_up:gk65536:m4096:n14336:w8:b256x256x64:one-launch-v9:w248:mv8:r56:gm1:chunks2:rr32:candidate=one-launch-v9:compute_grid=persistent",
+ "errors": {
+  "candidate": {
+   "rel_l2": 0.004013279918581247,
+   "max_abs": 0.00048828125
+  }
+ },
+ "custom_calls": {
+  "candidate": 1
+ }
+}

@@ -1,0 +1,27 @@
+{
+  "profile": "/home/jianli12/.jax_titan/profiles/b2-one-launch-v9-final-att",
+  "mfma_efficiency_percent_by_agent": [
+    73.3353,
+    72.5225,
+    72.4028,
+    73.3324,
+    73.3266,
+    73.3460,
+    73.3399,
+    73.2575
+  ],
+  "mfma_efficiency_percent_median": 73.3295,
+  "mfma_instructions_per_iteration": 256,
+  "iterations": 63,
+  "resources": {
+    "agpr": 384,
+    "vgpr": 128,
+    "sgpr": 96,
+    "scratch_bytes_per_thread": 20
+  },
+  "memory_copy_trace": {
+    "profile": "/home/jianli12/.jax_titan/profiles/b2-one-launch-v9-sdma-trace",
+    "cco_sdma_packets_visible": false,
+    "observed_records": "host-to-device setup copies only"
+  }
+}
