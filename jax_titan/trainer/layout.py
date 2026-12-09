@@ -38,6 +38,10 @@ class Layout:
   `config` is the model's configuration, which a run records, and
   `parallelism` the `Parallelism` the layout was made for. `abstract_frozen`
   is `abstract_state`'s counterpart for the frozen parameters of each stage.
+
+  `resources` are runtime arrays of no state and of no checkpoint, such as an
+  operator's communication handles: `step` takes them after the frozen
+  parameters. `close()` releases what owns them after the last step.
   """
 
   init: Callable[[], tuple]
@@ -54,6 +58,19 @@ class Layout:
   config: Any = None
   parallelism: Any = None
   abstract_frozen: tuple | None = None
+  resources: tuple = ()
+  close: Callable[[], None] | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class StepResources:
+  """Runtime arrays that a step without a pipeline takes, such as a provider's
+  communication handles: `bind(*arrays)` makes them visible to the operators
+  while the step traces, and `close()` releases them after the last step."""
+
+  arrays: tuple
+  bind: Callable
+  close: Callable[[], None]
 
 
 def placement(meshes: dict, stage_meshes) -> dict:
@@ -246,17 +263,21 @@ def _init_state(args, model: contract.Model, optimizer, meshes, fsdp: bool):
 
 
 def make_layout(args, parallelism, model: contract.Model, optimizer, inputs, targets,
-                split_batch, mesh=None) -> Layout:
+                split_batch, mesh=None, resources: StepResources | None = None) -> Layout:
   """The layout of `model` under `parallelism`: one `jax.jit` program without
   a pipeline, and one Shardy MPMD program with one.
 
   `inputs` and `targets` map each step input to `(ShapeDtypeStruct,
   PartitionSpec)`, leading with the microbatch axis; `split_batch` turns a
   host batch into the step's inputs and targets. `mesh` is the device mesh of
-  an adapter model that brings its own, for a run without a pipeline.
+  an adapter model that brings its own, for a run without a pipeline, and
+  `resources` what such a run's step takes beside the state.
   """
   if parallelism.pipeline_parallel == 1:
-    return spmd_layout(args, parallelism, model, optimizer, inputs, targets, split_batch, mesh)
+    return spmd_layout(args, parallelism, model, optimizer, inputs, targets, split_batch, mesh,
+                       resources)
+  if resources is not None:
+    raise NotImplementedError("step resources need a run without a pipeline")
   return mpmd_layout(args, parallelism, model, optimizer, inputs, targets, split_batch)
 
 
@@ -330,7 +351,7 @@ def mpmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
 
 
 def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, targets,
-                split_batch, mesh=None) -> Layout:
+                split_batch, mesh=None, resources: StepResources | None = None) -> Layout:
   """No pipeline: every stage in one `jax.jit` program on the one device mesh
   of `parallelism`, or on `mesh`, with the state placed by the model's logical
   axes.
@@ -396,9 +417,18 @@ def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
             jnp.where(jnp.isfinite(norm), loss, jnp.nan), norm)
 
   scalar = jax.sharding.NamedSharding(mesh, P())
+  arrays = resources.arrays if resources else ()
+  step = train_step
+  if resources:
+
+    def step(stage_params, opt_states, *args):
+      held, (x, t) = args[len(extra):-2], args[-2:]
+      with resources.bind(*held):
+        return train_step(stage_params, opt_states, *args[:len(extra)], x, t)
+
   jitted = jax.jit(
-      train_step,
-      in_shardings=(param_sh, opt_sh, *extra, in_sh, tgt_sh),
+      step,
+      in_shardings=(param_sh, opt_sh, *extra, *(a.sharding for a in arrays), in_sh, tgt_sh),
       out_shardings=(param_sh, opt_sh, scalar, scalar),
       donate_argnums=(0, 1),
   )
@@ -413,4 +443,5 @@ def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
   return Layout(init, abstract_state, jitted, _shapes(flat_inputs), _shapes(flat_targets),
                 put_batch, "spmd", placement=placement({"mesh": mesh}, ["mesh"] * num_stages),
                 eval_step=eval_step, export=getattr(model, "merge", None), frozen=frozen,
-                config=model.config, parallelism=parallelism, abstract_frozen=abstract_frozen)
+                config=model.config, parallelism=parallelism, abstract_frozen=abstract_frozen,
+                resources=arrays, close=resources.close if resources else None)
