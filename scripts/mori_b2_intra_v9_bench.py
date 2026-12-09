@@ -35,6 +35,9 @@ def main() -> int:
           "epilogue-drain-v9",
           "epilogue-hybrid-v9",
           "epilogue-hybrid-drain-v9",
+          "epilogue-r128-v9",
+          "epilogue-r64-v9",
+          "epilogue-r32-v9",
           "split-stream-v9",
           "one-launch-v9",
           "tile-stream-v9",
@@ -102,6 +105,9 @@ def main() -> int:
         "epilogue-drain-v9",
         "epilogue-hybrid-v9",
         "epilogue-hybrid-drain-v9",
+        "epilogue-r128-v9",
+        "epilogue-r64-v9",
+        "epilogue-r32-v9",
         "split-stream-v9",
         "tile-stream-v9",
         "oracle-v9",
@@ -142,6 +148,12 @@ def main() -> int:
         candidate_function = (
             b2_intra_v9.reduce_scatter_epilogue_hybrid_drain
         )
+      elif args.candidate == "epilogue-r128-v9":
+        candidate_function = b2_intra_v9.reduce_scatter_epilogue_r128
+      elif args.candidate == "epilogue-r64-v9":
+        candidate_function = b2_intra_v9.reduce_scatter_epilogue_r64
+      elif args.candidate == "epilogue-r32-v9":
+        candidate_function = b2_intra_v9.reduce_scatter_epilogue_r32
       elif args.candidate == "split-stream-v9":
         candidate_function = b2_intra_v9.reduce_scatter_split_stream
       elif args.candidate == "tile-stream-v9":
@@ -155,6 +167,9 @@ def main() -> int:
               "two-launch-v9",
               "epilogue-sdma-v9",
               "epilogue-drain-v9",
+              "epilogue-r128-v9",
+              "epilogue-r64-v9",
+              "epilogue-r32-v9",
           )
           and (stream := os.environ.get("JAX_TITAN_MORI_STREAM"))
       ):
@@ -275,59 +290,35 @@ def main() -> int:
       report["speedup"] = (
           report["native"]["p50_ms"] / report["candidate"]["p50_ms"]
       )
-      base_fingerprint = (
-          wgrad.GATE_UP_B2.fingerprint
-          if args.candidate == "production"
-          else (
-              f"{b2_intra_v9.FINGERPRINT}:oracle4"
-              if args.candidate == "oracle-v9"
-              else (
-                  (
-                      b2_intra_v9.ONE_FINGERPRINT
-                      if args.candidate == "one-launch-v9"
-                      else (
-                          b2_intra_v9.TWO_LAUNCH_FINGERPRINT
-                          if args.candidate == "two-launch-v9"
-                          else (
-                              b2_intra_v9.EPILOGUE_FINGERPRINT
-                              if args.candidate == "epilogue-sdma-v9"
-                              else (
-                                  b2_intra_v9.EPILOGUE_DRAIN_FINGERPRINT
-                                  if args.candidate == "epilogue-drain-v9"
-                                  else (
-                                      b2_intra_v9.EPILOGUE_HYBRID_FINGERPRINT
-                                      if args.candidate == "epilogue-hybrid-v9"
-                                      else (
-                                          b2_intra_v9.EPILOGUE_HYBRID_DRAIN_FINGERPRINT
-                                          if args.candidate
-                                          == "epilogue-hybrid-drain-v9"
-                                          else (
-                                              b2_intra_v9.SPLIT_FINGERPRINT
-                                              if args.candidate
-                                              == "split-stream-v9"
-                                              else b2_intra_v9.STREAM_FINGERPRINT
-                                          )
-                                      )
-                                  )
-                              )
-                          )
-                      )
-                  )
-                  if args.candidate
-                  in (
-                      "one-launch-v9",
-                      "two-launch-v9",
-                      "epilogue-sdma-v9",
-                      "epilogue-drain-v9",
-                      "epilogue-hybrid-v9",
-                      "epilogue-hybrid-drain-v9",
-                      "split-stream-v9",
-                      "tile-stream-v9",
-                  )
-                  else b2_intra_v9.FINGERPRINT
-              )
-          )
-      )
+      fingerprints = {
+          "one-launch-v9": b2_intra_v9.ONE_FINGERPRINT,
+          "two-launch-v9": b2_intra_v9.TWO_LAUNCH_FINGERPRINT,
+          "epilogue-sdma-v9": b2_intra_v9.EPILOGUE_FINGERPRINT,
+          "epilogue-drain-v9": b2_intra_v9.EPILOGUE_DRAIN_FINGERPRINT,
+          "epilogue-hybrid-v9": b2_intra_v9.EPILOGUE_HYBRID_FINGERPRINT,
+          "epilogue-hybrid-drain-v9": (
+              b2_intra_v9.EPILOGUE_HYBRID_DRAIN_FINGERPRINT
+          ),
+          "epilogue-r128-v9": (
+              b2_intra_v9.EPILOGUE_REDUCER_FINGERPRINTS[128]
+          ),
+          "epilogue-r64-v9": (
+              b2_intra_v9.EPILOGUE_REDUCER_FINGERPRINTS[64]
+          ),
+          "epilogue-r32-v9": (
+              b2_intra_v9.EPILOGUE_REDUCER_FINGERPRINTS[32]
+          ),
+          "split-stream-v9": b2_intra_v9.SPLIT_FINGERPRINT,
+          "tile-stream-v9": b2_intra_v9.STREAM_FINGERPRINT,
+      }
+      if args.candidate == "production":
+        base_fingerprint = wgrad.GATE_UP_B2.fingerprint
+      elif args.candidate == "oracle-v9":
+        base_fingerprint = f"{b2_intra_v9.FINGERPRINT}:oracle4"
+      else:
+        base_fingerprint = fingerprints.get(
+            args.candidate, b2_intra_v9.FINGERPRINT
+        )
       report["fingerprint"] = (
           f"{base_fingerprint}:candidate={args.candidate}:"
           f"compute_grid={args.compute}"

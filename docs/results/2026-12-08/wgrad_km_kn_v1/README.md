@@ -204,6 +204,9 @@ variant is measured in three additional repeats on the same stack.
   and 9.20 kW.
 - v9 last-tile epilogue SDMA: 0.8189, 0.8189 and 0.8204 s p50; median
   0.8189 s, `0.9869x` native, 79,879 tokens/s, 0.11531 J/token and 9.20 kW.
+- v9 epilogue with 128 wait/reduce CTAs: 0.8188, 0.8172 and 0.8155 s p50;
+  median 0.8172 s, `0.9890x` native, 80,194 tokens/s, 0.11533 J/token and
+  9.25 kW.
 
 The async plan exposes the same physical one-launch kernel through XLA
 `call-start`/`call-done` on stream 1. It is `1.0099x` faster than synchronous
@@ -240,11 +243,9 @@ tail into wait+reduce, which grows from 67.9 to 186.0 us. Isolated p50 improves
 from 1.3120 to 1.2979 ms. A three-launch control used one 10-VGPR CTA to drain
 for 131.6 us before a 50.8 us reduction, leaving 255 CUs free during transfer,
 but training regressed to 0.8237 s because the additional launch was not
-recovered. The two-call epilogue is the fastest measured MORI path, although
-its 0.10% gain over the prior published median is below run-to-run noise and
-the remaining native gap is 1.33%. Direct LSA was not copied from MORI's
-reference experiment: its scattered MFMA-fragment stores were measured slower
-than fused SDMA on this architecture.
+recovered. Direct LSA was not copied from MORI's reference experiment: its
+scattered MFMA-fragment stores were measured slower than fused SDMA on this
+architecture.
 
 A hybrid scheduling control kept epilogue GEMM/SDMA on XLA's main stream and
 wrapped only wait/reduce on stream 1. HLO has two custom calls and encloses
@@ -255,6 +256,15 @@ compute loses more overlap than it recovers from avoiding cross-stream MFMA
 contention. Replacing its 256 waiting CTAs with a one-CTA drain improves a
 two-step smoke from 0.8332 to 0.8252 s, but a full gate is unstable and stalls
 at 23.5 s p50. Neither hybrid is exposed as a trainer plan.
+
+Reducing the combined wait/reduce grid from 256 to 128 CTAs leaves half the CUs
+available while SDMA drains. It lengthens isolated p50 from 1.2979 to
+1.3159 ms and traced wait/reduce from 186.0 to 212.3 us, but improves the
+training median from 0.8189 to 0.8172 s. The gain is `1.0021x`, with effectively
+unchanged energy, and Gate 0 passes at `1.13e-4` maximum relative loss
+difference. Grids of 64 and 32 CTAs measure 1.4976 and 1.5768 ms in isolation
+and are rejected without training. The 128-CTA plan is the fastest measured
+MORI path, with 1.11% remaining to native.
 
 Historical numbers from patched Triton are not accepted as candidate
 evidence.

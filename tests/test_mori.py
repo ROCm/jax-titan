@@ -97,6 +97,10 @@ def test_mori_production_wgrad_category():
       mori.runtime_arena_bytes(mori.PLANS["v9_epilogue_drain"])
       == 128 * 1024 * 1024
   )
+  assert (
+      mori.runtime_arena_bytes(mori.PLANS["v9_epilogue_r128"])
+      == 128 * 1024 * 1024
+  )
   assert mori.runtime_arena_bytes(mori.PLANS["fixed"]) == 256 * 1024 * 1024
 
 

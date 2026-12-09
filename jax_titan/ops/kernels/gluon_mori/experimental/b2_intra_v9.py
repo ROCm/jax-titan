@@ -68,6 +68,11 @@ EPILOGUE_HYBRID_FINGERPRINT = f"{EPILOGUE_FINGERPRINT}:hybrid-streams"
 EPILOGUE_HYBRID_DRAIN_FINGERPRINT = (
     f"{EPILOGUE_HYBRID_FINGERPRINT}:one-cta-drain"
 )
+EPILOGUE_REDUCER_PROGRAMS = (128, 64, 32)
+EPILOGUE_REDUCER_FINGERPRINTS = {
+    programs: f"{EPILOGUE_FINGERPRINT}:reducers{programs}"
+    for programs in EPILOGUE_REDUCER_PROGRAMS
+}
 SPLIT_MOVERS = PROBLEM.world
 SPLIT_REDUCERS = 2 * N_TILES
 SPLIT_REDUCE_ROWS = 32
@@ -1457,8 +1462,7 @@ def _local_epilogue_sdma_partial(a, b, packet):
   )
 
 
-def _local_reduce_scatter_epilogue_sdma(a, b, packet):
-  partial = _local_epilogue_sdma_partial(a, b, packet)
+def _local_epilogue_wait_reduce(partial, packet, programs):
   return jt.triton_call(
       packet,
       partial,
@@ -1469,13 +1473,35 @@ def _local_reduce_scatter_epilogue_sdma(a, b, packet):
       band_elements=PROBLEM.band_elements,
       band_bytes=PROBLEM.band_bytes,
       block=PLAN.reduce_block,
-      num_programs=PLAN.reduce_programs,
+      num_programs=programs,
       extern_libs=cco.extern_libs(),
       has_side_effect=True,
       num_warps=4,
-      grid=(PLAN.reduce_programs,),
-      out_type=jax.ShapeDtypeStruct(PROBLEM.output_shape, a.dtype),
+      grid=(programs,),
+      out_type=jax.ShapeDtypeStruct(PROBLEM.output_shape, partial.dtype),
   )
+
+
+def _local_reduce_scatter_epilogue_sdma(a, b, packet):
+  partial = _local_epilogue_sdma_partial(a, b, packet)
+  return _local_epilogue_wait_reduce(
+      partial, packet, PLAN.reduce_programs
+  )
+
+
+def _local_reduce_scatter_epilogue_r128(a, b, packet):
+  partial = _local_epilogue_sdma_partial(a, b, packet)
+  return _local_epilogue_wait_reduce(partial, packet, 128)
+
+
+def _local_reduce_scatter_epilogue_r64(a, b, packet):
+  partial = _local_epilogue_sdma_partial(a, b, packet)
+  return _local_epilogue_wait_reduce(partial, packet, 64)
+
+
+def _local_reduce_scatter_epilogue_r32(a, b, packet):
+  partial = _local_epilogue_sdma_partial(a, b, packet)
+  return _local_epilogue_wait_reduce(partial, packet, 32)
 
 
 def _local_reduce_scatter_epilogue_drain(a, b, packet):
@@ -1894,6 +1920,105 @@ _candidate_epilogue_sdma.def_partition(
 )
 
 
+def _partition_epilogue_reducers(
+    local_impl, mesh, arg_shapes, result_shapes
+):
+  base_mesh, _, output, shardings = _partition(
+      mesh, arg_shapes, result_shapes
+  )
+  return base_mesh, local_impl, output, shardings
+
+
+@custom_partitioning
+def _candidate_epilogue_r128(a, b, packet):
+  marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
+  return (a.T @ b + marker).astype(a.dtype)
+
+
+def _partition_epilogue_r128(mesh, arg_shapes, result_shapes):
+  return _partition_epilogue_reducers(
+      _local_reduce_scatter_epilogue_r128,
+      mesh,
+      arg_shapes,
+      result_shapes,
+  )
+
+
+_candidate_epilogue_r128.def_partition(
+    _partition_epilogue_r128,
+    infer_sharding_from_operands=wgrad._infer_sharding,
+    sharding_rule=(
+        "(device local_rows) input_feature, "
+        "(device local_rows) output_feature, device word -> "
+        "(device local_feature) output_feature"
+    ),
+    reduction_factors=("local_rows",),
+    need_replication_factors=("input_feature", "word"),
+    local_rows=PROBLEM.local_k,
+    local_feature=PROBLEM.rows_per_rank,
+)
+
+
+@custom_partitioning
+def _candidate_epilogue_r64(a, b, packet):
+  marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
+  return (a.T @ b + marker).astype(a.dtype)
+
+
+def _partition_epilogue_r64(mesh, arg_shapes, result_shapes):
+  return _partition_epilogue_reducers(
+      _local_reduce_scatter_epilogue_r64,
+      mesh,
+      arg_shapes,
+      result_shapes,
+  )
+
+
+_candidate_epilogue_r64.def_partition(
+    _partition_epilogue_r64,
+    infer_sharding_from_operands=wgrad._infer_sharding,
+    sharding_rule=(
+        "(device local_rows) input_feature, "
+        "(device local_rows) output_feature, device word -> "
+        "(device local_feature) output_feature"
+    ),
+    reduction_factors=("local_rows",),
+    need_replication_factors=("input_feature", "word"),
+    local_rows=PROBLEM.local_k,
+    local_feature=PROBLEM.rows_per_rank,
+)
+
+
+@custom_partitioning
+def _candidate_epilogue_r32(a, b, packet):
+  marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
+  return (a.T @ b + marker).astype(a.dtype)
+
+
+def _partition_epilogue_r32(mesh, arg_shapes, result_shapes):
+  return _partition_epilogue_reducers(
+      _local_reduce_scatter_epilogue_r32,
+      mesh,
+      arg_shapes,
+      result_shapes,
+  )
+
+
+_candidate_epilogue_r32.def_partition(
+    _partition_epilogue_r32,
+    infer_sharding_from_operands=wgrad._infer_sharding,
+    sharding_rule=(
+        "(device local_rows) input_feature, "
+        "(device local_rows) output_feature, device word -> "
+        "(device local_feature) output_feature"
+    ),
+    reduction_factors=("local_rows",),
+    need_replication_factors=("input_feature", "word"),
+    local_rows=PROBLEM.local_k,
+    local_feature=PROBLEM.rows_per_rank,
+)
+
+
 @custom_partitioning
 def _candidate_epilogue_drain(a, b, packet):
   marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
@@ -2288,6 +2413,39 @@ def reduce_scatter_epilogue_sdma(a, b, packet):
   if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
     raise ValueError(f"unsupported CCO packet {packet.shape}")
   return _candidate_epilogue_sdma(a, b, packet)
+
+
+def _reduce_scatter_epilogue_reducers(candidate, a, b, packet):
+  if a.dtype != jnp.bfloat16 or b.dtype != jnp.bfloat16:
+    raise ValueError("epilogue-reducer operands must be BF16")
+  if a.shape != (PROBLEM.global_k, PROBLEM.m):
+    raise ValueError(f"unsupported A shape {a.shape}")
+  if b.shape != (PROBLEM.global_k, PROBLEM.n):
+    raise ValueError(f"unsupported B shape {b.shape}")
+  if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
+    raise ValueError(f"unsupported CCO packet {packet.shape}")
+  return candidate(a, b, packet)
+
+
+def reduce_scatter_epilogue_r128(a, b, packet):
+  """Returns epilogue SDMA with 128 combined wait/reduce CTAs."""
+  return _reduce_scatter_epilogue_reducers(
+      _candidate_epilogue_r128, a, b, packet
+  )
+
+
+def reduce_scatter_epilogue_r64(a, b, packet):
+  """Returns epilogue SDMA with 64 combined wait/reduce CTAs."""
+  return _reduce_scatter_epilogue_reducers(
+      _candidate_epilogue_r64, a, b, packet
+  )
+
+
+def reduce_scatter_epilogue_r32(a, b, packet):
+  """Returns epilogue SDMA with 32 combined wait/reduce CTAs."""
+  return _reduce_scatter_epilogue_reducers(
+      _candidate_epilogue_r32, a, b, packet
+  )
 
 
 def reduce_scatter_epilogue_drain(a, b, packet):

@@ -160,7 +160,40 @@
     "isolated_p50_ms": 1.2979,
     "isolated_speedup_vs_v9_async_2call": 1.0109,
     "matched_v9_async_2call_p50_seconds": 0.8222415,
-    "decision": "Fastest measured MORI latency, but its 0.10% published-median gain is below the run-to-run noise floor; retain as an opt-in epilogue experiment."
+    "decision": "Retained as the 256-CTA control; the 128-CTA wait/reduce variant is faster in training."
+  },
+  "v9_epilogue_r128": {
+    "plan": "v9_epilogue_r128",
+    "architecture": "256 v9 builders; last-tile fire-and-forget SDMA; 128-CTA combined wait/reduce",
+    "runs": [
+      "/home/jianli12/.jax_titan/runs/publish-v9-epilogue-r128-1-20261209",
+      "/home/jianli12/.jax_titan/runs/publish-v9-epilogue-r128-2-20261209",
+      "/home/jianli12/.jax_titan/runs/publish-v9-epilogue-r128-3-20261209"
+    ],
+    "p50_seconds": [0.8187652, 0.8172214, 0.8154643],
+    "median_p50_seconds": 0.8172214,
+    "median_p95_seconds": 0.8293929,
+    "median_tokens_per_second": 80193.69,
+    "median_energy_per_token_joules": 0.1153296,
+    "median_power_watts": 9248.03,
+    "median_peak_hbm_gib": 26.2870,
+    "speedup_vs_native": 0.9889926,
+    "speedup_vs_v9_epilogue": 1.0021136,
+    "speedup_vs_v9_async_2call": 1.0031514,
+    "energy_change_vs_native_percent": 1.4626,
+    "energy_change_vs_v9_epilogue_percent": 0.0150,
+    "isolated_p50_ms": 1.3159,
+    "trace_compute_submission_us": 803.38,
+    "trace_wait_reduce_us": 212.28,
+    "decision": "Fastest measured MORI training path; retain as an opt-in plan while the 0.21% gain remains below run-to-run noise."
+  },
+  "v9_epilogue_reducer_controls": {
+    "source_only": true,
+    "isolated_p50_ms": {
+      "reducers_64": 1.4976,
+      "reducers_32": 1.5768
+    },
+    "decision": "Rejected without training because reduced parallelism lost 15-21% isolated throughput."
   },
   "v9_epilogue_drain_control": {
     "plan": "v9_epilogue_drain",
@@ -202,8 +235,9 @@
     "v9_async_max_relative_loss_difference_vs_native": 0.000179,
     "v9_async_2call_max_relative_loss_difference_vs_native": 0.000125,
     "v9_epilogue_max_relative_loss_difference_vs_native": 0.0000708,
+    "v9_epilogue_r128_max_relative_loss_difference_vs_native": 0.000113,
     "gate0_rtol": 0.002,
     "gate0": "pass"
   },
-  "decision": "Last-tile epilogue SDMA is the fastest measured MORI path at 0.9869x native and 1.0010x row-chunked v9_async_2call. Main-stream hybrid placement improved isolated latency but regressed or destabilized training, so it remains source-only. Keep v9_epilogue opt-in and treat parity as unachieved."
+  "decision": "Last-tile epilogue SDMA with 128 wait/reduce CTAs is the fastest measured MORI path at 0.9890x native, 1.0021x v9_epilogue and 1.0032x row-chunked v9_async_2call. Main-stream hybrid placement regressed or destabilized training. Keep v9_epilogue_r128 opt-in and treat parity as unachieved."
 }
