@@ -49,8 +49,11 @@ ONE_FINGERPRINT = (
 )
 TWO_LAUNCH_FINGERPRINT = (
     f"{PROBLEM.fingerprint}:two-launch-v9:w{PLAN.workers}:"
-    f"mv{PLAN.movers}:gm{ONE_GROUP_SIZE_M}:wait-reduce"
+    f"mv{PLAN.movers}:gm{ONE_GROUP_SIZE_M}:"
+    f"chunks{CHUNKS_PER_BAND}:wait-reduce"
 )
+TWO_ROW_DONE_OFFSET = PROBLEM.done_offset
+TWO_MOVER_EPOCH_OFFSET = PROBLEM.epoch_offset
 STREAM_BUILDERS = 240
 STREAM_MOVERS = 8
 STREAM_RESIDENT_REDUCERS = 8
@@ -166,6 +169,7 @@ def _wait_reduce_kernel(
     output,
     world: tl.constexpr,
     epoch_offset: tl.constexpr,
+    signals_per_epoch: tl.constexpr,
     band_elements: tl.constexpr,
     band_bytes: tl.constexpr,
     block: tl.constexpr,
@@ -179,7 +183,9 @@ def _wait_reduce_kernel(
   epochs = (local_ptr + epoch_offset).to(
       tl.pointer_type(tl.uint32), bitcast=True
   )
-  expected = tl.load(epochs + rank).to(tl.uint64)
+  expected = (
+      tl.load(epochs + rank).to(tl.uint64) * signals_per_epoch
+  )
   for source in tl.static_range(0, world):
     if source != rank:
       cco.wait_sdma_acquire(dev_comm, source, expected)
@@ -305,6 +311,104 @@ def _persistent_sdma_kernel(
             remote_signal=True,
         )
         gluon_cco.Sdma.quiet_queue(dev_comm, band, 0)
+
+
+@gluon.jit
+def _persistent_chunk_sdma_kernel(
+    a_ptr,
+    b_ptr,
+    packet,
+    output_ptr,
+    m: gl.constexpr,
+    n: gl.constexpr,
+    k: gl.constexpr,
+    block_m: gl.constexpr,
+    block_n: gl.constexpr,
+    block_k: gl.constexpr,
+    num_xcds: gl.constexpr,
+    grid_mn: gl.constexpr,
+    group_size_m: gl.constexpr,
+    workers: gl.constexpr,
+    movers: gl.constexpr,
+    row_done_offset: gl.constexpr,
+    mover_epoch_offset: gl.constexpr,
+    n_tiles: gl.constexpr,
+    chunks_per_band: gl.constexpr,
+    chunk_elements: gl.constexpr,
+    chunk_bytes: gl.constexpr,
+    band_elements: gl.constexpr,
+    band_bytes: gl.constexpr,
+):
+  program = gl.program_id(0)
+  local_ptr = cco.gluon_packet_u64(packet, 4)
+  row_done = (local_ptr + row_done_offset).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+  if program < workers:
+    tile_id = program
+    while tl.condition(tile_id < grid_mn, disable_licm=True):
+      pid_m = native_v9_highlevel.tile(
+          a_ptr,
+          b_ptr,
+          output_ptr,
+          m,
+          n,
+          k,
+          block_m,
+          block_n,
+          block_k,
+          grid_mn,
+          num_xcds,
+          group_size_m,
+          tile_id,
+      )
+      gl.barrier()
+      gl.atomic_add(row_done + pid_m, 1, sem="release", scope="sys")
+      tile_id += workers
+  else:
+    band = program - workers
+    if band < movers:
+      mover_epochs = (local_ptr + mover_epoch_offset).to(
+          gl.pointer_type(gl.uint32), bitcast=True
+      )
+      epoch = (
+          gl.atomic_add(
+              mover_epochs + band, 1, sem="acq_rel", scope="sys"
+          )
+          + 1
+      )
+      dev_comm = cco.gluon_packet_u64(packet, 0)
+      window = cco.gluon_packet_u64(packet, 2)
+      rank = gluon_cco.DevComm.rank(dev_comm)
+      for chunk in range(0, chunks_per_band):
+        pid_m = band * chunks_per_band + chunk
+        while gl.atomic_add(
+            row_done + pid_m, 0, sem="acquire", scope="sys"
+        ) < epoch * n_tiles:
+          pass
+        if band != rank:
+          destination = gluon_cco.Window.lsa_ptr(
+              window,
+              band,
+              rank * band_bytes + chunk * chunk_bytes,
+          )
+          source = (
+              output_ptr
+              + band * band_elements
+              + chunk * chunk_elements
+          ).to(gl.uint64, bitcast=True)
+          nbytes = source - source + chunk_bytes
+          gluon_cco.Sdma.put_ptr(
+              dev_comm,
+              band,
+              destination,
+              source,
+              nbytes,
+              0,
+              coop=gluon_cco.CoopScope.BLOCK,
+              remote_signal=True,
+          )
+          gluon_cco.Sdma.quiet_queue(dev_comm, band, 0)
 
 
 @gluon.jit
@@ -948,7 +1052,7 @@ def _local_reduce_scatter_two_launch(a, b, packet):
       a,
       b,
       packet,
-      kernel=_persistent_sdma_kernel,
+      kernel=_persistent_chunk_sdma_kernel,
       m=PROBLEM.m,
       n=PROBLEM.n,
       k=PROBLEM.local_k,
@@ -960,10 +1064,12 @@ def _local_reduce_scatter_two_launch(a, b, packet):
       group_size_m=ONE_GROUP_SIZE_M,
       workers=PLAN.workers,
       movers=PLAN.movers,
-      done_offset=PROBLEM.done_offset,
-      epoch_offset=PROBLEM.epoch_offset,
-      tiles_per_band=PROBLEM.tiles_per_band,
-      m_tiles_per_band=PROBLEM.m_tiles_per_band,
+      row_done_offset=TWO_ROW_DONE_OFFSET,
+      mover_epoch_offset=TWO_MOVER_EPOCH_OFFSET,
+      n_tiles=N_TILES,
+      chunks_per_band=CHUNKS_PER_BAND,
+      chunk_elements=CHUNK_ELEMENTS,
+      chunk_bytes=CHUNK_BYTES,
       band_elements=PROBLEM.band_elements,
       band_bytes=PROBLEM.band_bytes,
       extern_libs=cco.extern_libs(),
@@ -979,6 +1085,7 @@ def _local_reduce_scatter_two_launch(a, b, packet):
       kernel=_wait_reduce_kernel,
       world=PROBLEM.world,
       epoch_offset=PROBLEM.epoch_offset,
+      signals_per_epoch=CHUNKS_PER_BAND,
       band_elements=PROBLEM.band_elements,
       band_bytes=PROBLEM.band_bytes,
       block=PLAN.reduce_block,

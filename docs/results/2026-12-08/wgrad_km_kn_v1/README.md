@@ -196,8 +196,9 @@ variant is measured in three additional repeats on the same stack.
   `0.9649x` native, 78,237 tokens/s, 0.11628 J/token and 9.08 kW.
 - v9 async: 0.8275, 0.8312 and 0.8294 s p50; median 0.8294 s,
   `0.9744x` native, 79,012 tokens/s, 0.11686 J/token and 9.22 kW.
-- v9 async two-call: 0.8213, 0.8175 and 0.8252 s p50; median 0.8213 s,
-  `0.9841x` native, 79,798 tokens/s, 0.11528 J/token and 9.19 kW.
+- v9 async two-call, two SDMA row chunks: 0.8190, 0.8198 and 0.8253 s p50;
+  median 0.8198 s, `0.9859x` native, 79,942 tokens/s, 0.11509 J/token and
+  9.17 kW.
 
 The async plan exposes the same physical one-launch kernel through XLA
 `call-start`/`call-done` on stream 1. It is `1.0099x` faster than synchronous
@@ -208,8 +209,10 @@ async v9 respectively, with no non-finite steps. All MORI plans remain opt-in.
 
 The two-call path separates spill-free v9 compute+SDMA from a spill-free
 combined wait+FP32-reduce kernel, then wraps both launches in one XLA async
-region. It is `1.0099x` faster than one-launch async and `1.0426x` faster than
-B4 eco. The remaining native gap is 1.61%, and energy/token is 1.42% higher.
+region. Sending each 256-row panel independently lowers compute+SDMA from
+about 1.05 to 0.94 ms. The final plan is `1.0118x` faster than one-launch
+async and `1.0445x` faster than B4 eco. The remaining native gap is 1.43%,
+and energy/token is 1.25% higher.
 
 Historical numbers from patched Triton are not accepted as candidate
 evidence.
