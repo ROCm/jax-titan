@@ -7,6 +7,8 @@ source "${JAX_TITAN_ROOT}/venv/bin/activate"
 # The ROCm plugin wheels do not bundle ROCm; use the container's TheRock libs.
 _rocm_root=$(rocm-sdk path --root)
 export LD_LIBRARY_PATH="${_rocm_root}/lib:${_rocm_root}/lib/rocm_sysdeps/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+export ROCM_PATH=${ROCM_PATH:-${_rocm_root}}
+export HIP_PATH=${HIP_PATH:-${_rocm_root}}
 unset _rocm_root
 
 export PYTHONPATH="${JAX_TITAN_REPO}${PYTHONPATH:+:${PYTHONPATH}}"

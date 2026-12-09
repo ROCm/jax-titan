@@ -1,0 +1,135 @@
+diff --git a/jax_triton/triton_lib.py b/jax_triton/triton_lib.py
+index 619e07e..4fd3218 100644
+--- a/jax_triton/triton_lib.py
++++ b/jax_triton/triton_lib.py
+@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
+ import copy
+ import dataclasses
+ import functools
++import hashlib
+ import inspect
+ import json
+ import math
+@@ -149,6 +150,7 @@ type JITFunction = triton.JITFunction | gl_runtime.GluonJITFunction
+ type StaticScalar = bool | int | float | np.float32
+ type Grid = int | tuple[int] | tuple[int, int] | tuple[int, int, int]
+ type ValueOrFn[T] = T | Callable[[Mapping[str, Any]], T]
++type PackedExternLibs = tuple[tuple[str, str, str], ...]
+
+
+ def normalize_grid(grid: ValueOrFn[Grid], metaparams) -> tuple[int, int, int]:
+@@ -228,6 +230,29 @@ def to_python_type(arg: Any) -> Any:
+   return arg
+
+
++def _pack_extern_libs(extern_libs: Mapping[str, os.PathLike | str]) -> PackedExternLibs:
++  """Returns hashable extern libraries, including each file's content digest."""
++  packed = []
++  for name, path in sorted(extern_libs.items()):
++    path = os.path.abspath(os.fspath(path))
++    if not os.path.isfile(path):
++      raise FileNotFoundError(f"extern_libs[{name!r}] does not exist: {path}")
++    digest = hashlib.sha256()
++    with open(path, "rb") as f:
++      for chunk in iter(lambda: f.read(1024 * 1024), b""):
++        digest.update(chunk)
++    packed.append((str(name), path, digest.hexdigest()))
++  return tuple(packed)
++
++
++def _compiler_backend_options(backend_options: Mapping[str, Any]) -> dict[str, Any]:
++  """Converts cache-safe backend options to the objects Triton expects."""
++  options = dict(backend_options)
++  if packed := options.get("extern_libs"):
++    options["extern_libs"] = {name: path for name, path, _ in packed}
++  return options
++
++
+ class TensorDescMeta(TypedDict):
+   block_size: Sequence[int]
+   elem_size: int
+@@ -896,7 +921,9 @@ class TritonFunction:
+           f" ({len(spec.signature)}: {spec.signature})."
+       )
+
+-    options = backend.parse_options(backend_options)  # pyrefly: ignore[bad-argument-type]
++    options = backend.parse_options(  # pyrefly: ignore[bad-argument-type]
++        _compiler_backend_options(backend_options)
++    )
+
+     context = _triton.ir.context()  # pyrefly: ignore[missing-attribute]
+     _triton.ir.load_dialects(context)  # pyrefly: ignore[missing-attribute]
+@@ -1275,6 +1302,7 @@ def triton_call(
+     num_ctas: int | None = None,
+     compute_capability: int | None = None,
+     backend_options: Mapping[str, Any] | None = None,
++    extern_libs: Mapping[str, os.PathLike | str] | None = None,
+     debug: bool = False,
+     serialized_metadata: bytes = b"",
+     cost_estimate: CostEstimate | None = None,
+@@ -1363,6 +1391,9 @@ def triton_call(
+       available options depend on the Triton backend. The ``num_warps``,
+       ``num_stages``, ``num_ctas`` and ``debug`` are merged into this mapping.
+       It is an error to specify the same option in both.
++    extern_libs: External LLVM bitcode libraries linked into the kernel. Their
++      names, absolute paths and content digests participate in the compilation
++      cache key.
+     serialized_metadata: Arbitrary metadata that will be added into the
+       serialized kernel call.
+     cost_estimate: An estimate of the number of floating point operations
+@@ -1389,8 +1420,9 @@ def triton_call(
+       "num_stages": num_stages,
+       "num_ctas": num_ctas,
+       "debug": debug,
++      "extern_libs": _pack_extern_libs(extern_libs) if extern_libs else None,
+   }
+-  del num_ctas, num_stages, num_warps, debug
++  del num_ctas, num_stages, num_warps, debug, extern_libs
+   for k, v in list(explicit_options.items()):
+     if v is None:
+       del explicit_options[k]
+@@ -1401,6 +1433,9 @@ def triton_call(
+         " ``backend_options``"
+     )
+   backend_options = {**backend_options, **explicit_options}
++  if raw_extern_libs := backend_options.get("extern_libs"):
++    if isinstance(raw_extern_libs, Mapping):
++      backend_options["extern_libs"] = _pack_extern_libs(raw_extern_libs)
+   backend_options.setdefault("num_warps", 4)
+   backend_options.setdefault("num_stages", 3)
+   backend_options.setdefault("num_ctas", 1)
+diff --git a/tests/triton_call_test.py b/tests/triton_call_test.py
+index ab4fef2..0316e47 100644
+--- a/tests/triton_call_test.py
++++ b/tests/triton_call_test.py
+@@ -14,6 +14,7 @@
+
+ import concurrent.futures
+ import os
++import tempfile
+ from unittest import mock
+
+ from absl.testing import absltest
+@@ -182,6 +183,22 @@ def create_random_inputs(shape1, shape2=None, *, dtype="float32"):
+
+ class TritonKernelCallTest(parameterized.TestCase):
+
++  def test_extern_libs_are_hashable_and_content_addressed(self):
++    with tempfile.TemporaryDirectory() as tmp:
++      bitcode = os.path.join(tmp, "test.bc")
++      with open(bitcode, "wb") as f:
++        f.write(b"first")
++      first = jttl._pack_extern_libs({"test": bitcode})
++      self.assertEqual(
++          jttl._compiler_backend_options({"extern_libs": first})["extern_libs"],
++          {"test": os.path.abspath(bitcode)},
++      )
++      hash(first)
++      with open(bitcode, "wb") as f:
++        f.write(b"second")
++      second = jttl._pack_extern_libs({"test": bitcode})
++      self.assertNotEqual(first, second)
++
+   @parameterized.product(
+       size=[1, 5, 100, 1024],
+       dtype=["int32", "float32", "float16", "int64", "float64"],

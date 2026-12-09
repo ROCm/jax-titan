@@ -8,6 +8,10 @@ land upstream.
 | `jaxlib-ifrt-ir-on-pjrt.patch` | jax-ml/jax | Compile IFRT IR MPMD programs on PJRT-backed IFRT clients | |
 | `shardy-mpmd-oss-mlir-import.patch` | openxla/shardy | Import MLIR from JAX in the MPMD JAX API | |
 | `shardy-mpmd-parse-partitioning-options.patch` | openxla/shardy | Pass every boolean MPMD partitioning option to the partitioner. jaxlib dropped five of them silently, including `mpmd_merge_inferred_after_scheduling` | |
+| `jax-triton-extern-libs.patch` | jax-ml/jax-triton | Make external LLVM bitcode libraries content-addressed, hashable compiler options | |
+| `jax-triton-gluon-language-stages.patch` | jax-ml/jax-triton | Compile Gluon IR through Triton's Gluon-specific stage sequence instead of treating it as Triton IR | |
+| `mori-gluon-cco.patch` | ROCm/mori | Generate Gluon builtins for every CCO device symbol and add LSA/SDMA method facades | |
+| `mori-local-rdma-headers.patch` | ROCm/mori | Accept a pinned local rdma-core include tree when the container has no system libibverbs development package | |
 | `maxdiffusion-optional-torch.patch` | AI-Hypercomputer/maxdiffusion | Import the PyTorch weight converter only when loading PyTorch weights, so Flax models import without PyTorch | |
 | `maxdiffusion-flux1-guidance-embedding.patch` | AI-Hypercomputer/maxdiffusion | FLUX.1 with guidance (FLUX.1-dev): project timestep and guidance to sinusoids once, as before the FLUX.2 Klein change `64450df4`, instead of twice | |
 
@@ -31,7 +35,9 @@ pass fails with a shape error. With the patch, the embedding matches the code
 before `64450df4` exactly, parameter names included. FLUX.1-schnell does not
 use guidance and is unaffected.
 
-The patches contain and modify code from those projects, which are licensed
-under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+The JAX, Shardy, JAX-Triton and MaxDiffusion patches contain and modify code
+from those projects, which are licensed under the
+[Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 They are provided under that license, not the MIT license that covers the rest
-of JAX-Titan.
+of JAX-Titan. The MORI patches modify MIT-licensed code and are provided under
+MORI's license.
