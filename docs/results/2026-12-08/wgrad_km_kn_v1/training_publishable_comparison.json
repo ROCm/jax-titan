@@ -111,6 +111,30 @@
     "energy_change_vs_native_percent": 1.2495,
     "power_change_vs_native_percent": -0.2542
   },
+  "v9_split_stream": {
+    "plan": "v9_split_stream",
+    "architecture": "main-stream v9 partial GEMM; stream-1 MORI scatter/wait/reduce",
+    "sdma_chunks_per_band": 2,
+    "movers": 8,
+    "reducers": 112,
+    "runs": [
+      "/home/jianli12/.jax_titan/runs/publish-v9-split-stream-r112-1-20261209",
+      "/home/jianli12/.jax_titan/runs/publish-v9-split-stream-r112-2-20261209",
+      "/home/jianli12/.jax_titan/runs/publish-v9-split-stream-r112-3-20261209"
+    ],
+    "p50_seconds": [0.8213565, 0.8239911, 0.8196995],
+    "median_p50_seconds": 0.8213565,
+    "median_p95_seconds": 0.8221693,
+    "median_tokens_per_second": 79789.95,
+    "median_energy_per_token_joules": 0.1153097,
+    "median_power_watts": 9195.36,
+    "median_peak_hbm_gib": 26.2715,
+    "speedup_vs_native": 0.9840135,
+    "speedup_vs_v9_async_2call": 0.9981010,
+    "energy_change_vs_native_percent": 1.4451,
+    "power_change_vs_native_percent": -0.0317,
+    "decision": "Retain as an opt-in scheduling experiment, not the best plan."
+  },
   "numerics": {
     "non_finite_steps": 0,
     "eco_max_relative_loss_difference_vs_native": 0.0000563,
@@ -120,5 +144,5 @@
     "gate0_rtol": 0.002,
     "gate0": "pass"
   },
-  "decision": "Row-chunked v9_async_2call is the best MORI path at 0.9859x native, 1.0118x v9_async and 1.0445x B4 eco. It remains 1.43% slower and uses 1.25% more energy per token than native, so keep MORI plans opt-in."
+  "decision": "Row-chunked v9_async_2call remains the best MORI path at 0.9859x native. Splitting the v9 GEMM onto the main stream and MORI onto stream 1 recovered overlap but reached only 0.9840x native and was 0.19% slower than v9_async_2call. Keep the split path opt-in for scheduling experiments."
 }

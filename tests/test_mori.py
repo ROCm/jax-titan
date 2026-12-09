@@ -85,6 +85,10 @@ def test_mori_production_wgrad_category():
       mori.runtime_arena_bytes(mori.PLANS["v9_async_2call"])
       == 128 * 1024 * 1024
   )
+  assert (
+      mori.runtime_arena_bytes(mori.PLANS["v9_split_stream"])
+      == 128 * 1024 * 1024
+  )
   assert mori.runtime_arena_bytes(mori.PLANS["fixed"]) == 256 * 1024 * 1024
 
 
@@ -111,6 +115,9 @@ def test_mori_tile_stream_contract():
   )
   assert b2_intra_v9.STREAM_REDUCERS == b2_intra_v9.N_TILES
   assert b2_intra_v9.STREAM_GRID == 304
+  assert b2_intra_v9.SPLIT_MOVERS == 8
+  assert b2_intra_v9.SPLIT_REDUCERS == 2 * b2_intra_v9.N_TILES
+  assert b2_intra_v9.SPLIT_GRID == 120
 
 
 def test_mori_production_swiglu_vjp_routes_only_gate(monkeypatch):

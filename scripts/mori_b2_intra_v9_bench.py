@@ -30,6 +30,7 @@ def main() -> int:
       choices=(
           "intra-v9",
           "two-launch-v9",
+          "split-stream-v9",
           "one-launch-v9",
           "tile-stream-v9",
           "oracle-v9",
@@ -39,6 +40,7 @@ def main() -> int:
       default="intra-v9",
   )
   parser.add_argument("--json", default="")
+  parser.add_argument("--hlo", default="")
   args = parser.parse_args()
   if args.iters <= 0:
     parser.error("--iters must be positive")
@@ -89,6 +91,7 @@ def main() -> int:
     if args.candidate in (
         "one-launch-v9",
         "two-launch-v9",
+        "split-stream-v9",
         "tile-stream-v9",
         "oracle-v9",
         "production",
@@ -118,6 +121,8 @@ def main() -> int:
         candidate_function = b2_intra_v9.reduce_scatter_one_launch
       elif args.candidate == "two-launch-v9":
         candidate_function = b2_intra_v9.reduce_scatter_two_launch
+      elif args.candidate == "split-stream-v9":
+        candidate_function = b2_intra_v9.reduce_scatter_split_stream
       elif args.candidate == "tile-stream-v9":
         candidate_function = b2_intra_v9.reduce_scatter_tile_stream
       else:
@@ -161,6 +166,12 @@ def main() -> int:
         ),
         out_shardings=sharding,
     ).lower(a, b).compile()
+    if args.hlo:
+      hlo = "\n\n".join(
+          f"===== {name} =====\n{candidate.as_text()}"
+          for name, candidate in candidates.items()
+      )
+      pathlib.Path(args.hlo).write_text(hlo)
     expected = jax.block_until_ready(native(a, b))
     expected_f32 = expected.astype(jnp.float32)
     errors = {}
@@ -242,13 +253,18 @@ def main() -> int:
                       else (
                           b2_intra_v9.TWO_LAUNCH_FINGERPRINT
                           if args.candidate == "two-launch-v9"
-                          else b2_intra_v9.STREAM_FINGERPRINT
+                          else (
+                              b2_intra_v9.SPLIT_FINGERPRINT
+                              if args.candidate == "split-stream-v9"
+                              else b2_intra_v9.STREAM_FINGERPRINT
+                          )
                       )
                   )
                   if args.candidate
                   in (
                       "one-launch-v9",
                       "two-launch-v9",
+                      "split-stream-v9",
                       "tile-stream-v9",
                   )
                   else b2_intra_v9.FINGERPRINT

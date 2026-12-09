@@ -67,6 +67,7 @@ def parse_args(argv=None):
           "v9_fused",
           "v9_async",
           "v9_async_2call",
+          "v9_split_stream",
           "aggressive",
           "balanced",
           "eco",
@@ -489,7 +490,11 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
 
     mori_plan = mori.resolve_plan(args.mori_plan)
     if mori_plan.implementation in (
-        "b2", "v9_fused", "v9_two_launch", "one_launch"
+        "b2",
+        "v9_fused",
+        "v9_two_launch",
+        "v9_split_stream",
+        "one_launch",
     ):
       # custom_partitioning's static plan is not represented in JAX's
       # persistent-cache key, so another plan can otherwise reuse its binary.
@@ -522,6 +527,12 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
       print(
           "mori_gluon plan: v9_async_2call (spill-free compute/SDMA, "
           "combined wait/reduce, stream 1)",
+          flush=True,
+      )
+    elif mori_plan.implementation == "v9_split_stream":
+      print(
+          "mori_gluon plan: v9_split_stream (main-stream spill-free "
+          "GEMM, stream-1 MORI scatter/reduce)",
           flush=True,
       )
     else:

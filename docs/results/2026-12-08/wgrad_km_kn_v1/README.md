@@ -199,6 +199,9 @@ variant is measured in three additional repeats on the same stack.
 - v9 async two-call, two SDMA row chunks: 0.8190, 0.8198 and 0.8253 s p50;
   median 0.8198 s, `0.9859x` native, 79,942 tokens/s, 0.11509 J/token and
   9.17 kW.
+- v9 split-stream, 112 communication reducers: 0.8214, 0.8240 and 0.8197 s
+  p50; median 0.8214 s, `0.9840x` native, 79,790 tokens/s, 0.11531 J/token
+  and 9.20 kW.
 
 The async plan exposes the same physical one-launch kernel through XLA
 `call-start`/`call-done` on stream 1. It is `1.0099x` faster than synchronous
@@ -213,6 +216,14 @@ region. Sending each 256-row panel independently lowers compute+SDMA from
 about 1.05 to 0.94 ms. The final plan is `1.0118x` faster than one-launch
 async and `1.0445x` faster than B4 eco. The remaining native gap is 1.43%,
 and energy/token is 1.25% higher.
+
+The split-stream control instead runs a pure spill-free v9 partial GEMM on
+XLA's main stream and wraps only one MORI scatter/wait/reduce launch on stream
+1. HLO confirms that only the 120-CTA communication call is enclosed by
+`call-start`/`call-done`. It recovers most of the expected overlap but remains
+0.19% slower than the row-chunked two-call plan and consumes 1.45% more
+energy/token than native, so it is retained only as an opt-in scheduling
+experiment.
 
 Historical numbers from patched Triton are not accepted as candidate
 evidence.

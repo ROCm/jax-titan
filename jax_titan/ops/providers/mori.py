@@ -63,6 +63,14 @@ PLANS = {
         False,
         implementation="v9_two_launch",
     ),
+    "v9_split_stream": Plan(
+        "v9_split_stream",
+        248,
+        56,
+        32,
+        False,
+        implementation="v9_split_stream",
+    ),
     "aggressive": Plan("aggressive", 248, 0, 8192, True),
     "balanced": Plan("balanced", 224, 24, 2048, True),
     "eco": Plan("eco", 192, 56, 4096, True),
@@ -274,7 +282,7 @@ def runtime_arena_bytes(plan: Plan | None = None) -> int:
     from jax_titan.ops.kernels.gluon_mori.experimental import b2_intra_v9  # pylint: disable=g-import-not-at-top
 
     return b2_intra_v9.ONE_ARENA_BYTES
-  if plan.implementation == "v9_two_launch":
+  if plan.implementation in ("v9_two_launch", "v9_split_stream"):
     from jax_titan.ops.kernels.gluon_mori.experimental import b2_intra_v9  # pylint: disable=g-import-not-at-top
 
     return b2_intra_v9.PROBLEM.arena_bytes
@@ -384,6 +392,18 @@ def _swiglu_bwd(residuals, dy):
         out_memory_spaces=jax.memory.Space.Device,
     )
     d_w_gate = gate_wgrad(x2, d_gate, packet)
+  elif plan.implementation == "v9_split_stream":
+    from jax.experimental.compute_on import compute_on  # pylint: disable=g-import-not-at-top
+    from jax_titan.ops.kernels.gluon_mori.experimental import b2_intra_v9  # pylint: disable=g-import-not-at-top
+
+    partials = b2_intra_v9.split_partial_wgrad(x2, d_gate)
+    stream = os.environ.get("JAX_TITAN_MORI_STREAM", "1")
+    reduce_partials = compute_on(
+        b2_intra_v9.split_reduce_partials,
+        compute_type=f"gpu_stream:{stream}",
+        out_memory_spaces=jax.memory.Space.Device,
+    )
+    d_w_gate = reduce_partials(partials, packet)
   elif plan.implementation == "b2":
     from jax_titan.ops.kernels.gluon_mori import wgrad  # pylint: disable=g-import-not-at-top
 

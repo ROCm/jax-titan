@@ -54,6 +54,22 @@ TWO_LAUNCH_FINGERPRINT = (
 )
 TWO_ROW_DONE_OFFSET = PROBLEM.done_offset
 TWO_MOVER_EPOCH_OFFSET = PROBLEM.epoch_offset
+SPLIT_MOVERS = PROBLEM.world
+SPLIT_REDUCERS = 2 * N_TILES
+SPLIT_REDUCE_ROWS = 32
+SPLIT_REDUCER_EPOCH_OFFSET = PROBLEM.epoch_offset
+SPLIT_GRID = SPLIT_MOVERS + SPLIT_REDUCERS
+assert SPLIT_REDUCERS % N_TILES == 0
+assert ROWS_PER_CHUNK % (SPLIT_REDUCERS // N_TILES) == 0
+assert (
+    SPLIT_REDUCER_EPOCH_OFFSET + SPLIT_REDUCERS * 4
+    <= PROBLEM.arena_bytes
+)
+SPLIT_FINGERPRINT = (
+    f"{PROBLEM.fingerprint}:split-stream-v9:"
+    f"mv{SPLIT_MOVERS}:r{SPLIT_REDUCERS}:"
+    f"chunks{CHUNKS_PER_BAND}:rr{SPLIT_REDUCE_ROWS}"
+)
 STREAM_BUILDERS = 240
 STREAM_MOVERS = 8
 STREAM_RESIDENT_REDUCERS = 8
@@ -708,6 +724,111 @@ def _one_launch_kernel(
 
 
 @gluon.jit
+def _split_stream_comm_kernel(
+    partial_ptr,
+    packet,
+    output_ptr,
+    n: gl.constexpr,
+    block_n: gl.constexpr,
+    world: gl.constexpr,
+    movers: gl.constexpr,
+    reducers: gl.constexpr,
+    reduce_rows: gl.constexpr,
+    rows_per_chunk: gl.constexpr,
+    n_tiles: gl.constexpr,
+    chunks_per_band: gl.constexpr,
+    chunk_elements: gl.constexpr,
+    chunk_bytes: gl.constexpr,
+    band_elements: gl.constexpr,
+    band_bytes: gl.constexpr,
+    reducer_epoch_offset: gl.constexpr,
+):
+  """Scatters one completed partial and reduces each chunk as it arrives."""
+  program = gl.program_id(0)
+  dev_comm = cco.gluon_packet_u64(packet, 0)
+  window = cco.gluon_packet_u64(packet, 2)
+  local_ptr = cco.gluon_packet_u64(packet, 4)
+  rank = gluon_cco.DevComm.rank(dev_comm)
+
+  if program < movers:
+    band = program
+    if band != rank:
+      for chunk in range(0, chunks_per_band):
+        destination = gluon_cco.Window.lsa_ptr(
+            window,
+            band,
+            rank * band_bytes + chunk * chunk_bytes,
+        )
+        source = (
+            partial_ptr
+            + band * band_elements
+            + chunk * chunk_elements
+        ).to(gl.uint64, bitcast=True)
+        nbytes = source - source + chunk_bytes
+        gluon_cco.Sdma.put_ptr(
+            dev_comm,
+            band,
+            destination,
+            source,
+            nbytes,
+            0,
+            coop=gluon_cco.CoopScope.BLOCK,
+            remote_signal=True,
+        )
+        gluon_cco.Sdma.quiet_queue(dev_comm, band, 0)
+  else:
+    reducer = program - movers
+    if reducer < reducers:
+      reducer_epochs = (local_ptr + reducer_epoch_offset).to(
+          gl.pointer_type(gl.uint32), bitcast=True
+      )
+      epoch = (
+          gl.atomic_add(
+              reducer_epochs + reducer,
+              1,
+              sem="acq_rel",
+              scope="sys",
+          )
+          + 1
+      )
+      layout: gl.constexpr = gl.BlockedLayout(
+          [1, 8], [4, 16], [4, 1], [1, 0]
+      )
+      rows = gl.arange(0, reduce_rows, gl.SliceLayout(1, layout))
+      cols = gl.arange(0, block_n, gl.SliceLayout(0, layout))
+      remote_base = gluon_cco.Window.lsa_ptr(window, rank, 0)
+      reducer_groups: gl.constexpr = reducers // n_tiles
+      gl.static_assert(reducers % n_tiles == 0)
+      n_tile = reducer % n_tiles
+      rows_per_reducer: gl.constexpr = rows_per_chunk // reducer_groups
+      row_begin = (reducer // n_tiles) * rows_per_reducer
+      for chunk in range(0, chunks_per_band):
+        expected = (epoch - 1) * chunks_per_band + chunk + 1
+        for source in range(0, world):
+          if source != rank:
+            _wait_signal(dev_comm, source, expected)
+        row_start = row_begin
+        row_end = row_start + rows_per_reducer
+        while row_start < row_end:
+          offsets = (
+              chunk * chunk_elements
+              + (row_start + rows[:, None]) * n
+              + n_tile * block_n
+              + cols[None, :]
+          )
+          own = partial_ptr + rank * band_elements + offsets
+          acc = gl.load(own).to(gl.float32)
+          for source in range(0, world):
+            if source != rank:
+              source_ptr = (
+                  remote_base + source * band_bytes
+              ).to(gl.pointer_type(gl.bfloat16), bitcast=True)
+              acc += gl.load(source_ptr + offsets).to(gl.float32)
+          gl.store(output_ptr + offsets, acc.to(gl.bfloat16))
+          row_start += reduce_rows
+
+
+@gluon.jit
 def _tile_stream_reduce_role(
     packet,
     output_ptr,
@@ -1285,6 +1406,38 @@ def _local_reduce_scatter_tile_stream(a, b, packet):
   )
 
 
+def _local_split_partial(a, b):
+  partial = km_kn_v1.highlevel_v9_persistent_local(a, b)
+  return partial[jnp.newaxis, :, :]
+
+
+def _local_split_reduce(partials, packet):
+  return jt.triton_call(
+      partials,
+      packet,
+      kernel=_split_stream_comm_kernel,
+      n=PROBLEM.n,
+      block_n=PROBLEM.block_n,
+      world=PROBLEM.world,
+      movers=SPLIT_MOVERS,
+      reducers=SPLIT_REDUCERS,
+      reduce_rows=SPLIT_REDUCE_ROWS,
+      rows_per_chunk=ROWS_PER_CHUNK,
+      n_tiles=N_TILES,
+      chunks_per_band=CHUNKS_PER_BAND,
+      chunk_elements=CHUNK_ELEMENTS,
+      chunk_bytes=CHUNK_BYTES,
+      band_elements=PROBLEM.band_elements,
+      band_bytes=PROBLEM.band_bytes,
+      reducer_epoch_offset=SPLIT_REDUCER_EPOCH_OFFSET,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      grid=(SPLIT_GRID,),
+      out_type=jax.ShapeDtypeStruct(PROBLEM.output_shape, partials.dtype),
+      num_warps=4,
+  )
+
+
 @custom_partitioning
 def _candidate(a, b, packet):
   marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
@@ -1471,6 +1624,95 @@ _candidate_tile_stream.def_partition(
 )
 
 
+@custom_partitioning
+def _split_partial_candidate(a, b):
+  a_by_rank = a.reshape(
+      PROBLEM.world, PROBLEM.local_k, PROBLEM.m
+  )
+  b_by_rank = b.reshape(
+      PROBLEM.world, PROBLEM.local_k, PROBLEM.n
+  )
+  return jax.vmap(lambda lhs, rhs: lhs.T @ rhs)(a_by_rank, b_by_rank)
+
+
+def _infer_split_partial_sharding(mesh, arg_shapes, result_shapes):
+  del result_shapes
+  a = arg_shapes[0]
+  a_spec = tuple(a.sharding.spec) + (None,) * (
+      a.ndim - len(a.sharding.spec)
+  )
+  return jax.sharding.NamedSharding(
+      mesh, jax.sharding.PartitionSpec(a_spec[0], None, None)
+  )
+
+
+def _partition_split_partial(mesh, arg_shapes, result_shapes):
+  output = _infer_split_partial_sharding(
+      mesh, arg_shapes, result_shapes
+  )
+  a, b = arg_shapes
+  return mesh, _local_split_partial, output, (a.sharding, b.sharding)
+
+
+_split_partial_candidate.def_partition(
+    _partition_split_partial,
+    infer_sharding_from_operands=_infer_split_partial_sharding,
+    sharding_rule=(
+        "(device local_rows) input_feature, "
+        "(device local_rows) output_feature -> "
+        "device input_feature output_feature"
+    ),
+    reduction_factors=("local_rows",),
+    need_replication_factors=("input_feature", "output_feature"),
+    local_rows=PROBLEM.local_k,
+)
+
+
+@custom_partitioning
+def _split_reduce_candidate(partials, packet):
+  marker = (
+      packet[0, 0].astype(partials.dtype)
+      * jnp.asarray(0, partials.dtype)
+  )
+  return (partials.sum(axis=0) + marker).astype(partials.dtype)
+
+
+def _infer_split_reduce_sharding(mesh, arg_shapes, result_shapes):
+  del result_shapes
+  partials = arg_shapes[0]
+  partial_spec = tuple(partials.sharding.spec) + (None,) * (
+      partials.ndim - len(partials.sharding.spec)
+  )
+  return jax.sharding.NamedSharding(
+      mesh, jax.sharding.PartitionSpec(partial_spec[0], None)
+  )
+
+
+def _partition_split_reduce(mesh, arg_shapes, result_shapes):
+  output = _infer_split_reduce_sharding(
+      mesh, arg_shapes, result_shapes
+  )
+  partials, packet = arg_shapes
+  return (
+      mesh,
+      _local_split_reduce,
+      output,
+      (partials.sharding, packet.sharding),
+  )
+
+
+_split_reduce_candidate.def_partition(
+    _partition_split_reduce,
+    infer_sharding_from_operands=_infer_split_reduce_sharding,
+    sharding_rule=(
+        "device input_feature output_feature, device word -> "
+        "(device local_feature) output_feature"
+    ),
+    need_replication_factors=("input_feature", "output_feature", "word"),
+    local_feature=PROBLEM.rows_per_rank,
+)
+
+
 def reduce_scatter(a, b, packet):
   """Returns the experimental high-level-v9 B2 reduce-scatter."""
   if a.dtype != jnp.bfloat16 or b.dtype != jnp.bfloat16:
@@ -1495,6 +1737,42 @@ def reduce_scatter_two_launch(a, b, packet):
   if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
     raise ValueError(f"unsupported CCO packet {packet.shape}")
   return _candidate_two_launch(a, b, packet)
+
+
+def split_partial_wgrad(a, b):
+  """Returns one full partial wgrad per data-parallel rank."""
+  if a.dtype != jnp.bfloat16 or b.dtype != jnp.bfloat16:
+    raise ValueError("split-stream intra-v9 operands must be BF16")
+  if a.shape != (PROBLEM.global_k, PROBLEM.m):
+    raise ValueError(f"unsupported A shape {a.shape}")
+  if b.shape != (PROBLEM.global_k, PROBLEM.n):
+    raise ValueError(f"unsupported B shape {b.shape}")
+  return _split_partial_candidate(a, b)
+
+
+def split_reduce_partials(partials, packet):
+  """Scatters and reduces rank-indexed partials with MORI CCO."""
+  expected = (PROBLEM.world, PROBLEM.m, PROBLEM.n)
+  if partials.dtype != jnp.bfloat16:
+    raise ValueError("split-stream partials must be BF16")
+  if partials.shape != expected:
+    raise ValueError(f"unsupported partial shape {partials.shape}")
+  if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
+    raise ValueError(f"unsupported CCO packet {packet.shape}")
+  return _split_reduce_candidate(partials, packet)
+
+
+def reduce_scatter_split_stream(a, b, packet):
+  """Runs v9 GEMM on the main stream and only MORI work on stream 1."""
+  from jax.experimental.compute_on import compute_on  # pylint: disable=g-import-not-at-top
+
+  partials = split_partial_wgrad(a, b)
+  async_reduce = compute_on(
+      split_reduce_partials,
+      compute_type="gpu_stream:1",
+      out_memory_spaces=jax.memory.Space.Device,
+  )
+  return async_reduce(partials, packet)
 
 
 def reduce_scatter_flat(a, b, packet):
