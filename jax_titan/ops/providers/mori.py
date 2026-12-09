@@ -71,6 +71,22 @@ PLANS = {
         False,
         implementation="v9_split_stream",
     ),
+    "v9_epilogue": Plan(
+        "v9_epilogue",
+        256,
+        256,
+        1024,
+        False,
+        implementation="v9_epilogue",
+    ),
+    "v9_epilogue_drain": Plan(
+        "v9_epilogue_drain",
+        256,
+        256,
+        1024,
+        False,
+        implementation="v9_epilogue_drain",
+    ),
     "aggressive": Plan("aggressive", 248, 0, 8192, True),
     "balanced": Plan("balanced", 224, 24, 2048, True),
     "eco": Plan("eco", 192, 56, 4096, True),
@@ -282,7 +298,12 @@ def runtime_arena_bytes(plan: Plan | None = None) -> int:
     from jax_titan.ops.kernels.gluon_mori.experimental import b2_intra_v9  # pylint: disable=g-import-not-at-top
 
     return b2_intra_v9.ONE_ARENA_BYTES
-  if plan.implementation in ("v9_two_launch", "v9_split_stream"):
+  if plan.implementation in (
+      "v9_two_launch",
+      "v9_split_stream",
+      "v9_epilogue",
+      "v9_epilogue_drain",
+  ):
     from jax_titan.ops.kernels.gluon_mori.experimental import b2_intra_v9  # pylint: disable=g-import-not-at-top
 
     return b2_intra_v9.PROBLEM.arena_bytes
@@ -404,6 +425,22 @@ def _swiglu_bwd(residuals, dy):
         out_memory_spaces=jax.memory.Space.Device,
     )
     d_w_gate = reduce_partials(partials, packet)
+  elif plan.implementation in ("v9_epilogue", "v9_epilogue_drain"):
+    from jax.experimental.compute_on import compute_on  # pylint: disable=g-import-not-at-top
+    from jax_titan.ops.kernels.gluon_mori.experimental import b2_intra_v9  # pylint: disable=g-import-not-at-top
+
+    implementation = (
+        b2_intra_v9.reduce_scatter_epilogue_drain
+        if plan.implementation == "v9_epilogue_drain"
+        else b2_intra_v9.reduce_scatter_epilogue_sdma
+    )
+    stream = os.environ.get("JAX_TITAN_MORI_STREAM", "1")
+    gate_wgrad = compute_on(
+        implementation,
+        compute_type=f"gpu_stream:{stream}",
+        out_memory_spaces=jax.memory.Space.Device,
+    )
+    d_w_gate = gate_wgrad(x2, d_gate, packet)
   elif plan.implementation == "b2":
     from jax_titan.ops.kernels.gluon_mori import wgrad  # pylint: disable=g-import-not-at-top
 

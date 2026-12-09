@@ -202,6 +202,8 @@ variant is measured in three additional repeats on the same stack.
 - v9 split-stream, 112 communication reducers: 0.8214, 0.8240 and 0.8197 s
   p50; median 0.8214 s, `0.9840x` native, 79,790 tokens/s, 0.11531 J/token
   and 9.20 kW.
+- v9 last-tile epilogue SDMA: 0.8189, 0.8189 and 0.8204 s p50; median
+  0.8189 s, `0.9869x` native, 79,879 tokens/s, 0.11531 J/token and 9.20 kW.
 
 The async plan exposes the same physical one-launch kernel through XLA
 `call-start`/`call-done` on stream 1. It is `1.0099x` faster than synchronous
@@ -224,6 +226,25 @@ XLA's main stream and wraps only one MORI scatter/wait/reduce launch on stream
 0.19% slower than the row-chunked two-call plan and consumes 1.45% more
 energy/token than native, so it is retained only as an opt-in scheduling
 experiment.
+
+The epilogue path follows MORI's fused-SDMA completion protocol. All 256 v9
+CTAs compute; after a tile's stores retire, its CTA releases a monotonic row
+counter. The CTA completing the last N tile of either 256-row chunk submits a
+7.34 MB SDMA PUT and returns without `quiet`. This removes eight mover CTAs and
+lets the combined wait/reduce launch drain the two remote signals. Agent-scope
+publication is sufficient because SDMA reads local HBM; system scope measured
+1.8% slower in the isolated gate.
+
+The trace changes compute+submission from 941.5 to 813.7 us and moves the SDMA
+tail into wait+reduce, which grows from 67.9 to 186.0 us. Isolated p50 improves
+from 1.3120 to 1.2979 ms. A three-launch control used one 10-VGPR CTA to drain
+for 131.6 us before a 50.8 us reduction, leaving 255 CUs free during transfer,
+but training regressed to 0.8237 s because the additional launch was not
+recovered. The two-call epilogue is the fastest measured MORI path, although
+its 0.10% gain over the prior published median is below run-to-run noise and
+the remaining native gap is 1.33%. Direct LSA was not copied from MORI's
+reference experiment: its scattered MFMA-fragment stores were measured slower
+than fused SDMA on this architecture.
 
 Historical numbers from patched Triton are not accepted as candidate
 evidence.

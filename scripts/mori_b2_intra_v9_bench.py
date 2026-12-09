@@ -21,6 +21,7 @@ from jax_titan.ops.providers import mori
 def main() -> int:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--iters", type=int, default=20)
+  parser.add_argument("--correctness_repeats", type=int, default=1)
   parser.add_argument("--seed", type=int, default=11)
   parser.add_argument(
       "--compute", choices=("persistent", "flat"), default="persistent"
@@ -30,6 +31,8 @@ def main() -> int:
       choices=(
           "intra-v9",
           "two-launch-v9",
+          "epilogue-sdma-v9",
+          "epilogue-drain-v9",
           "split-stream-v9",
           "one-launch-v9",
           "tile-stream-v9",
@@ -44,6 +47,8 @@ def main() -> int:
   args = parser.parse_args()
   if args.iters <= 0:
     parser.error("--iters must be positive")
+  if args.correctness_repeats <= 0:
+    parser.error("--correctness_repeats must be positive")
 
   km_kn_v1.require_clean_triton()
   os.environ.setdefault("MORI_ENABLE_SDMA", "1")
@@ -91,6 +96,8 @@ def main() -> int:
     if args.candidate in (
         "one-launch-v9",
         "two-launch-v9",
+        "epilogue-sdma-v9",
+        "epilogue-drain-v9",
         "split-stream-v9",
         "tile-stream-v9",
         "oracle-v9",
@@ -121,6 +128,10 @@ def main() -> int:
         candidate_function = b2_intra_v9.reduce_scatter_one_launch
       elif args.candidate == "two-launch-v9":
         candidate_function = b2_intra_v9.reduce_scatter_two_launch
+      elif args.candidate == "epilogue-sdma-v9":
+        candidate_function = b2_intra_v9.reduce_scatter_epilogue_sdma
+      elif args.candidate == "epilogue-drain-v9":
+        candidate_function = b2_intra_v9.reduce_scatter_epilogue_drain
       elif args.candidate == "split-stream-v9":
         candidate_function = b2_intra_v9.reduce_scatter_split_stream
       elif args.candidate == "tile-stream-v9":
@@ -128,7 +139,13 @@ def main() -> int:
       else:
         candidate_function = intra_function
       if (
-          args.candidate in ("one-launch-v9", "two-launch-v9")
+          args.candidate
+          in (
+              "one-launch-v9",
+              "two-launch-v9",
+              "epilogue-sdma-v9",
+              "epilogue-drain-v9",
+          )
           and (stream := os.environ.get("JAX_TITAN_MORI_STREAM"))
       ):
         from jax.experimental.compute_on import compute_on  # pylint: disable=g-import-not-at-top
@@ -176,16 +193,24 @@ def main() -> int:
     expected_f32 = expected.astype(jnp.float32)
     errors = {}
     for name, candidate in candidates.items():
-      actual = jax.block_until_ready(candidate(a, b, runtime.packet))
-      actual_f32 = actual.astype(jnp.float32)
+      rel_l2 = []
+      max_abs = []
+      for _ in range(args.correctness_repeats):
+        actual = jax.block_until_ready(candidate(a, b, runtime.packet))
+        actual_f32 = actual.astype(jnp.float32)
+        rel_l2.append(
+            float(
+                jnp.linalg.norm(actual_f32 - expected_f32)
+                / jnp.linalg.norm(expected_f32)
+            )
+        )
+        max_abs.append(
+            float(jnp.max(jnp.abs(actual_f32 - expected_f32)))
+        )
       errors[name] = {
-          "rel_l2": float(
-              jnp.linalg.norm(actual_f32 - expected_f32)
-              / jnp.linalg.norm(expected_f32)
-          ),
-          "max_abs": float(
-              jnp.max(jnp.abs(actual_f32 - expected_f32))
-          ),
+          "rel_l2": max(rel_l2),
+          "max_abs": max(max_abs),
+          "repeats": args.correctness_repeats,
       }
 
     functions = (
@@ -254,9 +279,17 @@ def main() -> int:
                           b2_intra_v9.TWO_LAUNCH_FINGERPRINT
                           if args.candidate == "two-launch-v9"
                           else (
-                              b2_intra_v9.SPLIT_FINGERPRINT
-                              if args.candidate == "split-stream-v9"
-                              else b2_intra_v9.STREAM_FINGERPRINT
+                              b2_intra_v9.EPILOGUE_FINGERPRINT
+                              if args.candidate == "epilogue-sdma-v9"
+                              else (
+                                  b2_intra_v9.EPILOGUE_DRAIN_FINGERPRINT
+                                  if args.candidate == "epilogue-drain-v9"
+                                  else (
+                                      b2_intra_v9.SPLIT_FINGERPRINT
+                                      if args.candidate == "split-stream-v9"
+                                      else b2_intra_v9.STREAM_FINGERPRINT
+                                  )
+                              )
                           )
                       )
                   )
@@ -264,6 +297,8 @@ def main() -> int:
                   in (
                       "one-launch-v9",
                       "two-launch-v9",
+                      "epilogue-sdma-v9",
+                      "epilogue-drain-v9",
                       "split-stream-v9",
                       "tile-stream-v9",
                   )

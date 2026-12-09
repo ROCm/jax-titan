@@ -135,14 +135,51 @@
     "power_change_vs_native_percent": -0.0317,
     "decision": "Retain as an opt-in scheduling experiment, not the best plan."
   },
+  "v9_epilogue": {
+    "plan": "v9_epilogue",
+    "architecture": "256 v9 builders; last-tile fire-and-forget SDMA; combined wait/reduce",
+    "sdma_chunks_per_band": 2,
+    "movers": 0,
+    "runs": [
+      "/home/jianli12/.jax_titan/runs/publish-v9-epilogue-1-20261209",
+      "/home/jianli12/.jax_titan/runs/publish-v9-epilogue-2-20261209",
+      "/home/jianli12/.jax_titan/runs/publish-v9-epilogue-3-20261209"
+    ],
+    "p50_seconds": [0.8188612, 0.8189487, 0.8204422],
+    "median_p50_seconds": 0.8189487,
+    "median_p95_seconds": 0.8299479,
+    "median_tokens_per_second": 79878.88,
+    "median_energy_per_token_joules": 0.1153123,
+    "median_power_watts": 9204.71,
+    "median_peak_hbm_gib": 26.2870,
+    "speedup_vs_native": 0.9869066,
+    "speedup_vs_v9_async_2call": 1.0010355,
+    "energy_change_vs_native_percent": 1.4474,
+    "energy_change_vs_v9_async_2call_percent": 0.1955,
+    "power_change_vs_native_percent": 0.0700,
+    "isolated_p50_ms": 1.2979,
+    "isolated_speedup_vs_v9_async_2call": 1.0109,
+    "matched_v9_async_2call_p50_seconds": 0.8222415,
+    "decision": "Fastest measured MORI latency, but its 0.10% published-median gain is below the run-to-run noise floor; retain as an opt-in epilogue experiment."
+  },
+  "v9_epilogue_drain_control": {
+    "plan": "v9_epilogue_drain",
+    "architecture": "epilogue SDMA; one-CTA drain; separate 256-CTA reduction",
+    "runs": [
+      "/home/jianli12/.jax_titan/runs/publish-v9-epilogue-drain-1-20261209"
+    ],
+    "p50_seconds": [0.8237407],
+    "decision": "Rejected after one training gate; freeing CUs during the SDMA tail did not repay the third launch."
+  },
   "numerics": {
     "non_finite_steps": 0,
     "eco_max_relative_loss_difference_vs_native": 0.0000563,
     "v9_fused_max_relative_loss_difference_vs_native": 0.0000570,
     "v9_async_max_relative_loss_difference_vs_native": 0.000179,
     "v9_async_2call_max_relative_loss_difference_vs_native": 0.000125,
+    "v9_epilogue_max_relative_loss_difference_vs_native": 0.0000708,
     "gate0_rtol": 0.002,
     "gate0": "pass"
   },
-  "decision": "Row-chunked v9_async_2call remains the best MORI path at 0.9859x native. Splitting the v9 GEMM onto the main stream and MORI onto stream 1 recovered overlap but reached only 0.9840x native and was 0.19% slower than v9_async_2call. Keep the split path opt-in for scheduling experiments."
+  "decision": "Last-tile epilogue SDMA is the fastest measured MORI path at 0.9869x native and 1.0010x row-chunked v9_async_2call. The improvement is below the approximately 2% run-to-run noise floor and energy is 1.45% above native, so keep both paths opt-in and treat parity as unachieved."
 }

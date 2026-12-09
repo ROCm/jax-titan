@@ -54,6 +54,16 @@ TWO_LAUNCH_FINGERPRINT = (
 )
 TWO_ROW_DONE_OFFSET = PROBLEM.done_offset
 TWO_MOVER_EPOCH_OFFSET = PROBLEM.epoch_offset
+EPILOGUE_WORKERS = 256
+EPILOGUE_ROW_DONE_OFFSET = PROBLEM.done_offset
+EPILOGUE_EPOCH_OFFSET = PROBLEM.epoch_offset
+EPILOGUE_LOCK_OFFSET = EPILOGUE_EPOCH_OFFSET + 256
+assert EPILOGUE_LOCK_OFFSET + PROBLEM.world * 4 <= PROBLEM.arena_bytes
+EPILOGUE_FINGERPRINT = (
+    f"{PROBLEM.fingerprint}:epilogue-sdma-v9:w{EPILOGUE_WORKERS}:"
+    f"gm{ONE_GROUP_SIZE_M}:chunks{CHUNKS_PER_BAND}:fire-forget"
+)
+EPILOGUE_DRAIN_FINGERPRINT = f"{EPILOGUE_FINGERPRINT}:one-cta-drain"
 SPLIT_MOVERS = PROBLEM.world
 SPLIT_REDUCERS = 2 * N_TILES
 SPLIT_REDUCE_ROWS = 32
@@ -176,6 +186,79 @@ def _oracle_wait_kernel(
     if source != rank:
       cco.wait_sdma_acquire(dev_comm, source, expected)
   tl.store(ready_out, expected.to(tl.uint32))
+
+
+@triton.jit
+def _wait_chunks_kernel(
+    packet,
+    partial,
+    ready_out,
+    world: tl.constexpr,
+    epoch_offset: tl.constexpr,
+    signals_per_epoch: tl.constexpr,
+):
+  dev_comm = cco.packet_u64(packet, 0)
+  local_ptr = cco.packet_u64(packet, 4)
+  rank = tl.load(packet + 6).to(tl.int32)
+  epochs = (local_ptr + epoch_offset).to(
+      tl.pointer_type(tl.uint32), bitcast=True
+  )
+  expected = (
+      tl.load(epochs + rank).to(tl.uint64) * signals_per_epoch
+  )
+  for source in tl.static_range(0, world):
+    if source != rank:
+      cco.wait_sdma_acquire(dev_comm, source, expected)
+  dependency = partial.to(tl.uint64, bitcast=True)
+  tl.store(
+      ready_out,
+      (expected + dependency - dependency).to(tl.uint32),
+  )
+
+
+@triton.jit
+def _reduce_ready_kernel(
+    packet,
+    partial,
+    ready,
+    output,
+    world: tl.constexpr,
+    band_elements: tl.constexpr,
+    band_bytes: tl.constexpr,
+    block: tl.constexpr,
+    num_programs: tl.constexpr,
+):
+  pid = tl.program_id(0)
+  window = cco.packet_u64(packet, 2)
+  rank = tl.load(packet + 6).to(tl.int32)
+  local_base = cco.window_lsa_ptr(window, rank, 0)
+  dependency = tl.load(ready).to(tl.uint64)
+  tiles = tl.cdiv(band_elements, num_programs * block)
+  for tile_id in tl.range(0, tiles):
+    offsets = (
+        (tile_id * num_programs + pid) * block
+        + tl.arange(0, block)
+    )
+    mask = offsets < band_elements
+    own_offsets = rank * band_elements + offsets
+    acc = tl.load(
+        partial + own_offsets, mask=mask, other=0.0
+    ).to(tl.float32)
+    for source in tl.static_range(0, world):
+      remote_base = local_base + source * band_bytes
+      source_ptr = remote_base.to(
+          tl.pointer_type(tl.bfloat16), bitcast=True
+      )
+      value = tl.load(
+          source_ptr + offsets, mask=mask, other=0.0
+      ).to(tl.float32)
+      acc += tl.where(source == rank, 0.0, value)
+    output_offset = offsets + (
+        dependency - dependency
+    ).to(tl.int32)
+    tl.store(
+        output + output_offset, acc.to(tl.bfloat16), mask=mask
+    )
 
 
 @triton.jit
@@ -425,6 +508,122 @@ def _persistent_chunk_sdma_kernel(
               remote_signal=True,
           )
           gluon_cco.Sdma.quiet_queue(dev_comm, band, 0)
+
+
+@gluon.jit
+def _persistent_epilogue_sdma_kernel(
+    a_ptr,
+    b_ptr,
+    packet,
+    output_ptr,
+    m: gl.constexpr,
+    n: gl.constexpr,
+    k: gl.constexpr,
+    block_m: gl.constexpr,
+    block_n: gl.constexpr,
+    block_k: gl.constexpr,
+    num_xcds: gl.constexpr,
+    grid_mn: gl.constexpr,
+    group_size_m: gl.constexpr,
+    world: gl.constexpr,
+    workers: gl.constexpr,
+    row_done_offset: gl.constexpr,
+    epoch_offset: gl.constexpr,
+    lock_offset: gl.constexpr,
+    n_tiles: gl.constexpr,
+    chunks_per_band: gl.constexpr,
+    chunk_elements: gl.constexpr,
+    chunk_bytes: gl.constexpr,
+    band_elements: gl.constexpr,
+    band_bytes: gl.constexpr,
+):
+  """Submits each row chunk from the CTA that retires its final tile."""
+  program = gl.program_id(0)
+  dev_comm = cco.gluon_packet_u64(packet, 0)
+  window = cco.gluon_packet_u64(packet, 2)
+  local_ptr = cco.gluon_packet_u64(packet, 4)
+  rank = gluon_cco.DevComm.rank(dev_comm)
+  row_done = (local_ptr + row_done_offset).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+  epochs = (local_ptr + epoch_offset).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+  locks = (local_ptr + lock_offset).to(
+      gl.pointer_type(gl.uint32), bitcast=True
+  )
+
+  if program < world:
+    gl.atomic_add(
+        epochs + program, 1, sem="acq_rel", scope="sys"
+    )
+
+  tile_id = program
+  while tl.condition(tile_id < grid_mn, disable_licm=True):
+    pid_m = native_v9_highlevel.tile(
+        a_ptr,
+        b_ptr,
+        output_ptr,
+        m,
+        n,
+        k,
+        block_m,
+        block_n,
+        block_k,
+        grid_mn,
+        num_xcds,
+        group_size_m,
+        tile_id,
+    )
+    gl.barrier()
+    completed = (
+        gl.atomic_add(
+            row_done + pid_m, 1, sem="release", scope="gpu"
+        )
+        + 1
+    )
+    if completed % n_tiles == 0:
+      gl.atomic_add(
+          row_done + pid_m, 0, sem="acquire", scope="gpu"
+      )
+      destination_rank = pid_m // chunks_per_band
+      chunk = pid_m % chunks_per_band
+      if destination_rank != rank:
+        while gl.atomic_xchg(
+            locks + destination_rank,
+            1,
+            sem="acquire",
+            scope="gpu",
+        ) != 0:
+          pass
+        destination = gluon_cco.Window.lsa_ptr(
+            window,
+            destination_rank,
+            rank * band_bytes + chunk * chunk_bytes,
+        )
+        source = (
+            output_ptr
+            + destination_rank * band_elements
+            + chunk * chunk_elements
+        ).to(gl.uint64, bitcast=True)
+        nbytes = source - source + chunk_bytes
+        gluon_cco.Sdma.put_ptr(
+            dev_comm,
+            destination_rank,
+            destination,
+            source,
+            nbytes,
+            0,
+            coop=gluon_cco.CoopScope.BLOCK,
+            remote_signal=True,
+        )
+        gl.atomic_xchg(
+            locks + destination_rank,
+            0,
+            sem="release",
+            scope="gpu",
+        )
+    tile_id += workers
 
 
 @gluon.jit
@@ -1219,6 +1418,95 @@ def _local_reduce_scatter_two_launch(a, b, packet):
   )
 
 
+def _local_epilogue_sdma_partial(a, b, packet):
+  return jt.triton_call(
+      a,
+      b,
+      packet,
+      kernel=_persistent_epilogue_sdma_kernel,
+      m=PROBLEM.m,
+      n=PROBLEM.n,
+      k=PROBLEM.local_k,
+      block_m=PROBLEM.block_m,
+      block_n=PROBLEM.block_n,
+      block_k=PROBLEM.block_k,
+      num_xcds=native_v9_highlevel.NUM_XCDS,
+      grid_mn=PROBLEM.grid_mn,
+      group_size_m=ONE_GROUP_SIZE_M,
+      world=PROBLEM.world,
+      workers=EPILOGUE_WORKERS,
+      row_done_offset=EPILOGUE_ROW_DONE_OFFSET,
+      epoch_offset=EPILOGUE_EPOCH_OFFSET,
+      lock_offset=EPILOGUE_LOCK_OFFSET,
+      n_tiles=N_TILES,
+      chunks_per_band=CHUNKS_PER_BAND,
+      chunk_elements=CHUNK_ELEMENTS,
+      chunk_bytes=CHUNK_BYTES,
+      band_elements=PROBLEM.band_elements,
+      band_bytes=PROBLEM.band_bytes,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      grid=(EPILOGUE_WORKERS,),
+      out_type=jax.ShapeDtypeStruct((PROBLEM.m, PROBLEM.n), a.dtype),
+      num_warps=native_v9_highlevel.NUM_WARPS,
+      backend_options={"schedule_hint": "mfma-schedule"},
+  )
+
+
+def _local_reduce_scatter_epilogue_sdma(a, b, packet):
+  partial = _local_epilogue_sdma_partial(a, b, packet)
+  return jt.triton_call(
+      packet,
+      partial,
+      kernel=_wait_reduce_kernel,
+      world=PROBLEM.world,
+      epoch_offset=EPILOGUE_EPOCH_OFFSET,
+      signals_per_epoch=CHUNKS_PER_BAND,
+      band_elements=PROBLEM.band_elements,
+      band_bytes=PROBLEM.band_bytes,
+      block=PLAN.reduce_block,
+      num_programs=PLAN.reduce_programs,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      num_warps=4,
+      grid=(PLAN.reduce_programs,),
+      out_type=jax.ShapeDtypeStruct(PROBLEM.output_shape, a.dtype),
+  )
+
+
+def _local_reduce_scatter_epilogue_drain(a, b, packet):
+  partial = _local_epilogue_sdma_partial(a, b, packet)
+  ready = jt.triton_call(
+      packet,
+      partial,
+      kernel=_wait_chunks_kernel,
+      world=PROBLEM.world,
+      epoch_offset=EPILOGUE_EPOCH_OFFSET,
+      signals_per_epoch=CHUNKS_PER_BAND,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      num_warps=1,
+      grid=(1,),
+      out_type=jax.ShapeDtypeStruct((1,), jnp.uint32),
+  )
+  return jt.triton_call(
+      packet,
+      partial,
+      ready,
+      kernel=_reduce_ready_kernel,
+      world=PROBLEM.world,
+      band_elements=PROBLEM.band_elements,
+      band_bytes=PROBLEM.band_bytes,
+      block=PLAN.reduce_block,
+      num_programs=PLAN.reduce_programs,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      num_warps=4,
+      grid=(PLAN.reduce_programs,),
+      out_type=jax.ShapeDtypeStruct(PROBLEM.output_shape, a.dtype),
+  )
+
+
 def _local_reduce_scatter_flat(a, b, packet):
   partial = jt.triton_call(
       a,
@@ -1513,6 +1801,72 @@ _candidate_two_launch.def_partition(
 
 
 @custom_partitioning
+def _candidate_epilogue_sdma(a, b, packet):
+  marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
+  return (a.T @ b + marker).astype(a.dtype)
+
+
+def _partition_epilogue_sdma(mesh, arg_shapes, result_shapes):
+  base_mesh, _, output, shardings = _partition(
+      mesh, arg_shapes, result_shapes
+  )
+  return (
+      base_mesh,
+      _local_reduce_scatter_epilogue_sdma,
+      output,
+      shardings,
+  )
+
+
+_candidate_epilogue_sdma.def_partition(
+    _partition_epilogue_sdma,
+    infer_sharding_from_operands=wgrad._infer_sharding,
+    sharding_rule=(
+        "(device local_rows) input_feature, "
+        "(device local_rows) output_feature, device word -> "
+        "(device local_feature) output_feature"
+    ),
+    reduction_factors=("local_rows",),
+    need_replication_factors=("input_feature", "word"),
+    local_rows=PROBLEM.local_k,
+    local_feature=PROBLEM.rows_per_rank,
+)
+
+
+@custom_partitioning
+def _candidate_epilogue_drain(a, b, packet):
+  marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
+  return (a.T @ b + marker).astype(a.dtype)
+
+
+def _partition_epilogue_drain(mesh, arg_shapes, result_shapes):
+  base_mesh, _, output, shardings = _partition(
+      mesh, arg_shapes, result_shapes
+  )
+  return (
+      base_mesh,
+      _local_reduce_scatter_epilogue_drain,
+      output,
+      shardings,
+  )
+
+
+_candidate_epilogue_drain.def_partition(
+    _partition_epilogue_drain,
+    infer_sharding_from_operands=wgrad._infer_sharding,
+    sharding_rule=(
+        "(device local_rows) input_feature, "
+        "(device local_rows) output_feature, device word -> "
+        "(device local_feature) output_feature"
+    ),
+    reduction_factors=("local_rows",),
+    need_replication_factors=("input_feature", "word"),
+    local_rows=PROBLEM.local_k,
+    local_feature=PROBLEM.rows_per_rank,
+)
+
+
+@custom_partitioning
 def _candidate_flat(a, b, packet):
   marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
   return (a.T @ b + marker).astype(a.dtype)
@@ -1737,6 +2091,32 @@ def reduce_scatter_two_launch(a, b, packet):
   if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
     raise ValueError(f"unsupported CCO packet {packet.shape}")
   return _candidate_two_launch(a, b, packet)
+
+
+def reduce_scatter_epilogue_sdma(a, b, packet):
+  """Returns v9 with last-tile, fire-and-forget SDMA submission."""
+  if a.dtype != jnp.bfloat16 or b.dtype != jnp.bfloat16:
+    raise ValueError("epilogue-SDMA intra-v9 operands must be BF16")
+  if a.shape != (PROBLEM.global_k, PROBLEM.m):
+    raise ValueError(f"unsupported A shape {a.shape}")
+  if b.shape != (PROBLEM.global_k, PROBLEM.n):
+    raise ValueError(f"unsupported B shape {b.shape}")
+  if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
+    raise ValueError(f"unsupported CCO packet {packet.shape}")
+  return _candidate_epilogue_sdma(a, b, packet)
+
+
+def reduce_scatter_epilogue_drain(a, b, packet):
+  """Returns epilogue SDMA with a one-CTA drain before reduction."""
+  if a.dtype != jnp.bfloat16 or b.dtype != jnp.bfloat16:
+    raise ValueError("epilogue-drain intra-v9 operands must be BF16")
+  if a.shape != (PROBLEM.global_k, PROBLEM.m):
+    raise ValueError(f"unsupported A shape {a.shape}")
+  if b.shape != (PROBLEM.global_k, PROBLEM.n):
+    raise ValueError(f"unsupported B shape {b.shape}")
+  if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
+    raise ValueError(f"unsupported CCO packet {packet.shape}")
+  return _candidate_epilogue_drain(a, b, packet)
 
 
 def split_partial_wgrad(a, b):

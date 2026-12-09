@@ -68,6 +68,8 @@ def parse_args(argv=None):
           "v9_async",
           "v9_async_2call",
           "v9_split_stream",
+          "v9_epilogue",
+          "v9_epilogue_drain",
           "aggressive",
           "balanced",
           "eco",
@@ -494,6 +496,8 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
         "v9_fused",
         "v9_two_launch",
         "v9_split_stream",
+        "v9_epilogue",
+        "v9_epilogue_drain",
         "one_launch",
     ):
       # custom_partitioning's static plan is not represented in JAX's
@@ -533,6 +537,21 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
       print(
           "mori_gluon plan: v9_split_stream (main-stream spill-free "
           "GEMM, stream-1 MORI scatter/reduce)",
+          flush=True,
+      )
+    elif mori_plan.implementation in (
+        "v9_epilogue",
+        "v9_epilogue_drain",
+    ):
+      launches = (
+          "three launches with one-CTA SDMA drain"
+          if mori_plan.implementation == "v9_epilogue_drain"
+          else "two launches with combined wait/reduce"
+      )
+      print(
+          "mori_gluon plan: "
+          f"{mori_plan.name} (last-tile fire-and-forget SDMA, "
+          f"{launches}, stream 1)",
           flush=True,
       )
     else:
