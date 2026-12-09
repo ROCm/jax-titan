@@ -33,6 +33,8 @@ def main() -> int:
           "two-launch-v9",
           "epilogue-sdma-v9",
           "epilogue-drain-v9",
+          "epilogue-hybrid-v9",
+          "epilogue-hybrid-drain-v9",
           "split-stream-v9",
           "one-launch-v9",
           "tile-stream-v9",
@@ -98,6 +100,8 @@ def main() -> int:
         "two-launch-v9",
         "epilogue-sdma-v9",
         "epilogue-drain-v9",
+        "epilogue-hybrid-v9",
+        "epilogue-hybrid-drain-v9",
         "split-stream-v9",
         "tile-stream-v9",
         "oracle-v9",
@@ -132,6 +136,12 @@ def main() -> int:
         candidate_function = b2_intra_v9.reduce_scatter_epilogue_sdma
       elif args.candidate == "epilogue-drain-v9":
         candidate_function = b2_intra_v9.reduce_scatter_epilogue_drain
+      elif args.candidate == "epilogue-hybrid-v9":
+        candidate_function = b2_intra_v9.reduce_scatter_epilogue_hybrid
+      elif args.candidate == "epilogue-hybrid-drain-v9":
+        candidate_function = (
+            b2_intra_v9.reduce_scatter_epilogue_hybrid_drain
+        )
       elif args.candidate == "split-stream-v9":
         candidate_function = b2_intra_v9.reduce_scatter_split_stream
       elif args.candidate == "tile-stream-v9":
@@ -285,9 +295,19 @@ def main() -> int:
                                   b2_intra_v9.EPILOGUE_DRAIN_FINGERPRINT
                                   if args.candidate == "epilogue-drain-v9"
                                   else (
-                                      b2_intra_v9.SPLIT_FINGERPRINT
-                                      if args.candidate == "split-stream-v9"
-                                      else b2_intra_v9.STREAM_FINGERPRINT
+                                      b2_intra_v9.EPILOGUE_HYBRID_FINGERPRINT
+                                      if args.candidate == "epilogue-hybrid-v9"
+                                      else (
+                                          b2_intra_v9.EPILOGUE_HYBRID_DRAIN_FINGERPRINT
+                                          if args.candidate
+                                          == "epilogue-hybrid-drain-v9"
+                                          else (
+                                              b2_intra_v9.SPLIT_FINGERPRINT
+                                              if args.candidate
+                                              == "split-stream-v9"
+                                              else b2_intra_v9.STREAM_FINGERPRINT
+                                          )
+                                      )
                                   )
                               )
                           )
@@ -299,6 +319,8 @@ def main() -> int:
                       "two-launch-v9",
                       "epilogue-sdma-v9",
                       "epilogue-drain-v9",
+                      "epilogue-hybrid-v9",
+                      "epilogue-hybrid-drain-v9",
                       "split-stream-v9",
                       "tile-stream-v9",
                   )

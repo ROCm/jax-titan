@@ -246,6 +246,16 @@ the remaining native gap is 1.33%. Direct LSA was not copied from MORI's
 reference experiment: its scattered MFMA-fragment stores were measured slower
 than fused SDMA on this architecture.
 
+A hybrid scheduling control kept epilogue GEMM/SDMA on XLA's main stream and
+wrapped only wait/reduce on stream 1. HLO has two custom calls and encloses
+only the second in `call-start`/`call-done`; 20 correctness repeats pass and
+isolated p50 improves from 1.2979 to 1.2637 ms. Full training regresses to
+0.8316 s, however: serializing the v9 launch behind neighboring backward
+compute loses more overlap than it recovers from avoiding cross-stream MFMA
+contention. Replacing its 256 waiting CTAs with a one-CTA drain improves a
+two-step smoke from 0.8332 to 0.8252 s, but a full gate is unstable and stalls
+at 23.5 s p50. Neither hybrid is exposed as a trainer plan.
+
 Historical numbers from patched Triton are not accepted as candidate
 evidence.
 

@@ -171,6 +171,30 @@
     "p50_seconds": [0.8237407],
     "decision": "Rejected after one training gate; freeing CUs during the SDMA tail did not repay the third launch."
   },
+  "v9_epilogue_hybrid_control": {
+    "architecture": "main-stream epilogue GEMM/SDMA; stream-1 combined wait/reduce",
+    "source_only": true,
+    "isolated_p50_ms": 1.2637,
+    "runs": [
+      "/home/jianli12/.jax_titan/runs/publish-v9-epilogue-hybrid-1-20261209"
+    ],
+    "p50_seconds": [0.8316367],
+    "energy_per_token_joules": [0.1169338],
+    "max_relative_loss_difference_vs_native": 0.000123,
+    "decision": "Rejected: main-stream serialization regressed training by 1.55% despite a 2.64% isolated improvement."
+  },
+  "v9_epilogue_hybrid_drain_control": {
+    "architecture": "main-stream epilogue GEMM/SDMA; stream-1 one-CTA drain and separate reduction",
+    "source_only": true,
+    "isolated_p50_ms": 1.3772,
+    "smoke_step_seconds": 0.8252,
+    "runs": [
+      "/home/jianli12/.jax_titan/runs/publish-v9-epilogue-hybrid-drain-1-20261209"
+    ],
+    "p50_seconds": [23.5233],
+    "max_relative_loss_difference_vs_native": 0.0000478,
+    "decision": "Rejected: the full gate was unstable and stalled in the asynchronous drain path."
+  },
   "numerics": {
     "non_finite_steps": 0,
     "eco_max_relative_loss_difference_vs_native": 0.0000563,
@@ -181,5 +205,5 @@
     "gate0_rtol": 0.002,
     "gate0": "pass"
   },
-  "decision": "Last-tile epilogue SDMA is the fastest measured MORI path at 0.9869x native and 1.0010x row-chunked v9_async_2call. The improvement is below the approximately 2% run-to-run noise floor and energy is 1.45% above native, so keep both paths opt-in and treat parity as unachieved."
+  "decision": "Last-tile epilogue SDMA is the fastest measured MORI path at 0.9869x native and 1.0010x row-chunked v9_async_2call. Main-stream hybrid placement improved isolated latency but regressed or destabilized training, so it remains source-only. Keep v9_epilogue opt-in and treat parity as unachieved."
 }

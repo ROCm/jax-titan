@@ -64,6 +64,10 @@ EPILOGUE_FINGERPRINT = (
     f"gm{ONE_GROUP_SIZE_M}:chunks{CHUNKS_PER_BAND}:fire-forget"
 )
 EPILOGUE_DRAIN_FINGERPRINT = f"{EPILOGUE_FINGERPRINT}:one-cta-drain"
+EPILOGUE_HYBRID_FINGERPRINT = f"{EPILOGUE_FINGERPRINT}:hybrid-streams"
+EPILOGUE_HYBRID_DRAIN_FINGERPRINT = (
+    f"{EPILOGUE_HYBRID_FINGERPRINT}:one-cta-drain"
+)
 SPLIT_MOVERS = PROBLEM.world
 SPLIT_REDUCERS = 2 * N_TILES
 SPLIT_REDUCE_ROWS = 32
@@ -1726,6 +1730,63 @@ def _local_split_reduce(partials, packet):
   )
 
 
+def _local_epilogue_hybrid_partial(a, b, packet):
+  partial = _local_epilogue_sdma_partial(a, b, packet)
+  return partial[jnp.newaxis, :, :]
+
+
+def _local_epilogue_hybrid_reduce(partials, packet):
+  return jt.triton_call(
+      packet,
+      partials,
+      kernel=_wait_reduce_kernel,
+      world=PROBLEM.world,
+      epoch_offset=EPILOGUE_EPOCH_OFFSET,
+      signals_per_epoch=CHUNKS_PER_BAND,
+      band_elements=PROBLEM.band_elements,
+      band_bytes=PROBLEM.band_bytes,
+      block=PLAN.reduce_block,
+      num_programs=PLAN.reduce_programs,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      num_warps=4,
+      grid=(PLAN.reduce_programs,),
+      out_type=jax.ShapeDtypeStruct(PROBLEM.output_shape, partials.dtype),
+  )
+
+
+def _local_epilogue_hybrid_drain(partials, packet):
+  ready = jt.triton_call(
+      packet,
+      partials,
+      kernel=_wait_chunks_kernel,
+      world=PROBLEM.world,
+      epoch_offset=EPILOGUE_EPOCH_OFFSET,
+      signals_per_epoch=CHUNKS_PER_BAND,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      num_warps=1,
+      grid=(1,),
+      out_type=jax.ShapeDtypeStruct((1,), jnp.uint32),
+  )
+  return jt.triton_call(
+      packet,
+      partials,
+      ready,
+      kernel=_reduce_ready_kernel,
+      world=PROBLEM.world,
+      band_elements=PROBLEM.band_elements,
+      band_bytes=PROBLEM.band_bytes,
+      block=PLAN.reduce_block,
+      num_programs=PLAN.reduce_programs,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      num_warps=4,
+      grid=(PLAN.reduce_programs,),
+      out_type=jax.ShapeDtypeStruct(PROBLEM.output_shape, partials.dtype),
+  )
+
+
 @custom_partitioning
 def _candidate(a, b, packet):
   marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
@@ -2067,6 +2128,129 @@ _split_reduce_candidate.def_partition(
 )
 
 
+@custom_partitioning
+def _epilogue_hybrid_partial_candidate(a, b, packet):
+  a_by_rank = a.reshape(
+      PROBLEM.world, PROBLEM.local_k, PROBLEM.m
+  )
+  b_by_rank = b.reshape(
+      PROBLEM.world, PROBLEM.local_k, PROBLEM.n
+  )
+  partials = jax.vmap(lambda lhs, rhs: lhs.T @ rhs)(
+      a_by_rank, b_by_rank
+  )
+  marker = (
+      packet[:, 0].astype(partials.dtype)
+      * jnp.asarray(0, partials.dtype)
+  )
+  return partials + marker[:, jnp.newaxis, jnp.newaxis]
+
+
+def _partition_epilogue_hybrid_partial(
+    mesh, arg_shapes, result_shapes
+):
+  output = _infer_split_partial_sharding(
+      mesh, arg_shapes, result_shapes
+  )
+  a, b, packet = arg_shapes
+  return (
+      mesh,
+      _local_epilogue_hybrid_partial,
+      output,
+      (a.sharding, b.sharding, packet.sharding),
+  )
+
+
+_epilogue_hybrid_partial_candidate.def_partition(
+    _partition_epilogue_hybrid_partial,
+    infer_sharding_from_operands=_infer_split_partial_sharding,
+    sharding_rule=(
+        "(device local_rows) input_feature, "
+        "(device local_rows) output_feature, device word -> "
+        "device input_feature output_feature"
+    ),
+    reduction_factors=("local_rows",),
+    need_replication_factors=(
+        "input_feature",
+        "output_feature",
+        "word",
+    ),
+    local_rows=PROBLEM.local_k,
+)
+
+
+@custom_partitioning
+def _epilogue_hybrid_reduce_candidate(partials, packet):
+  marker = (
+      packet[0, 0].astype(partials.dtype)
+      * jnp.asarray(0, partials.dtype)
+  )
+  return (partials.sum(axis=0) + marker).astype(partials.dtype)
+
+
+def _partition_epilogue_hybrid_reduce(
+    mesh, arg_shapes, result_shapes
+):
+  output = _infer_split_reduce_sharding(
+      mesh, arg_shapes, result_shapes
+  )
+  partials, packet = arg_shapes
+  return (
+      mesh,
+      _local_epilogue_hybrid_reduce,
+      output,
+      (partials.sharding, packet.sharding),
+  )
+
+
+_epilogue_hybrid_reduce_candidate.def_partition(
+    _partition_epilogue_hybrid_reduce,
+    infer_sharding_from_operands=_infer_split_reduce_sharding,
+    sharding_rule=(
+        "device input_feature output_feature, device word -> "
+        "(device local_feature) output_feature"
+    ),
+    need_replication_factors=("input_feature", "output_feature", "word"),
+    local_feature=PROBLEM.rows_per_rank,
+)
+
+
+@custom_partitioning
+def _epilogue_hybrid_drain_candidate(partials, packet):
+  marker = (
+      packet[0, 0].astype(partials.dtype)
+      * jnp.asarray(0, partials.dtype)
+  )
+  return (partials.sum(axis=0) + marker).astype(partials.dtype)
+
+
+def _partition_epilogue_hybrid_drain(
+    mesh, arg_shapes, result_shapes
+):
+  output = _infer_split_reduce_sharding(
+      mesh, arg_shapes, result_shapes
+  )
+  partials, packet = arg_shapes
+  return (
+      mesh,
+      _local_epilogue_hybrid_drain,
+      output,
+      (partials.sharding, packet.sharding),
+  )
+
+
+_epilogue_hybrid_drain_candidate.def_partition(
+    _partition_epilogue_hybrid_drain,
+    infer_sharding_from_operands=_infer_split_reduce_sharding,
+    sharding_rule=(
+        "device input_feature output_feature, device word -> "
+        "(device local_feature) output_feature"
+    ),
+    need_replication_factors=("input_feature", "output_feature", "word"),
+    local_feature=PROBLEM.rows_per_rank,
+)
+
+
 def reduce_scatter(a, b, packet):
   """Returns the experimental high-level-v9 B2 reduce-scatter."""
   if a.dtype != jnp.bfloat16 or b.dtype != jnp.bfloat16:
@@ -2117,6 +2301,69 @@ def reduce_scatter_epilogue_drain(a, b, packet):
   if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
     raise ValueError(f"unsupported CCO packet {packet.shape}")
   return _candidate_epilogue_drain(a, b, packet)
+
+
+def epilogue_hybrid_partial_wgrad(a, b, packet):
+  """Returns rank-indexed partials while submitting epilogue SDMA."""
+  if a.dtype != jnp.bfloat16 or b.dtype != jnp.bfloat16:
+    raise ValueError("hybrid epilogue operands must be BF16")
+  if a.shape != (PROBLEM.global_k, PROBLEM.m):
+    raise ValueError(f"unsupported A shape {a.shape}")
+  if b.shape != (PROBLEM.global_k, PROBLEM.n):
+    raise ValueError(f"unsupported B shape {b.shape}")
+  if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
+    raise ValueError(f"unsupported CCO packet {packet.shape}")
+  return _epilogue_hybrid_partial_candidate(a, b, packet)
+
+
+def epilogue_hybrid_reduce(partials, packet):
+  """Waits for epilogue SDMA and reduces rank-indexed partials."""
+  expected = (PROBLEM.world, PROBLEM.m, PROBLEM.n)
+  if partials.dtype != jnp.bfloat16:
+    raise ValueError("hybrid epilogue partials must be BF16")
+  if partials.shape != expected:
+    raise ValueError(f"unsupported partial shape {partials.shape}")
+  if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
+    raise ValueError(f"unsupported CCO packet {packet.shape}")
+  return _epilogue_hybrid_reduce_candidate(partials, packet)
+
+
+def epilogue_hybrid_drain(partials, packet):
+  """Drains epilogue SDMA with one CTA before reducing partials."""
+  expected = (PROBLEM.world, PROBLEM.m, PROBLEM.n)
+  if partials.dtype != jnp.bfloat16:
+    raise ValueError("hybrid epilogue partials must be BF16")
+  if partials.shape != expected:
+    raise ValueError(f"unsupported partial shape {partials.shape}")
+  if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
+    raise ValueError(f"unsupported CCO packet {packet.shape}")
+  return _epilogue_hybrid_drain_candidate(partials, packet)
+
+
+def reduce_scatter_epilogue_hybrid(a, b, packet):
+  """Runs epilogue GEMM on the main stream and reduction on stream 1."""
+  from jax.experimental.compute_on import compute_on  # pylint: disable=g-import-not-at-top
+
+  partials = epilogue_hybrid_partial_wgrad(a, b, packet)
+  async_reduce = compute_on(
+      epilogue_hybrid_reduce,
+      compute_type="gpu_stream:1",
+      out_memory_spaces=jax.memory.Space.Device,
+  )
+  return async_reduce(partials, packet)
+
+
+def reduce_scatter_epilogue_hybrid_drain(a, b, packet):
+  """Runs main-stream epilogue GEMM with an async one-CTA drain."""
+  from jax.experimental.compute_on import compute_on  # pylint: disable=g-import-not-at-top
+
+  partials = epilogue_hybrid_partial_wgrad(a, b, packet)
+  async_reduce = compute_on(
+      epilogue_hybrid_drain,
+      compute_type="gpu_stream:1",
+      out_memory_spaces=jax.memory.Space.Device,
+  )
+  return async_reduce(partials, packet)
 
 
 def split_partial_wgrad(a, b):
