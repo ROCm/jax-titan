@@ -71,6 +71,7 @@ def tile(
     publish_offset: gl.constexpr = 0,
     publish_groups_per_row: gl.constexpr = 0,
     publish_tiles_per_group: gl.constexpr = 0,
+    eight_waves: gl.constexpr = False,
 ):
   """Computes one row- or tile-major ``A[K,M].T @ B[K,N]`` tile."""
   pid_m, pid_n = get_pids(
@@ -83,34 +84,64 @@ def tile(
       group_size_m,
       tile_id,
   )
-  load_a: gl.constexpr = gl.DistributedLinearLayout(
-      reg_bases=[[1, 0], [2, 0], [4, 0], [0, 4], [0, 8]],
-      lane_bases=[
-          [8, 0],
-          [16, 0],
-          [32, 0],
-          [64, 0],
-          [0, 16],
-          [0, 32],
-      ],
-      warp_bases=[[0, 1], [0, 2]],
-      block_bases=[],
-      shape=[block_m // 2, block_k],
-  )
-  load_b: gl.constexpr = gl.DistributedLinearLayout(
-      reg_bases=[[0, 1], [0, 2], [0, 4], [4, 0], [8, 0]],
-      lane_bases=[
-          [0, 8],
-          [0, 16],
-          [0, 32],
-          [0, 64],
-          [1, 0],
-          [2, 0],
-      ],
-      warp_bases=[[16, 0], [32, 0]],
-      block_bases=[],
-      shape=[block_k, block_n // 2],
-  )
+  if eight_waves:
+    load_a: gl.constexpr = gl.DistributedLinearLayout(
+        reg_bases=[[1, 0], [2, 0], [4, 0], [0, 4]],
+        lane_bases=[
+            [8, 0],
+            [16, 0],
+            [32, 0],
+            [64, 0],
+            [0, 16],
+            [0, 32],
+        ],
+        warp_bases=[[0, 1], [0, 2], [0, 8]],
+        block_bases=[],
+        shape=[block_m // 2, block_k],
+    )
+    load_b: gl.constexpr = gl.DistributedLinearLayout(
+        reg_bases=[[0, 1], [0, 2], [0, 4], [4, 0]],
+        lane_bases=[
+            [0, 8],
+            [0, 16],
+            [0, 32],
+            [0, 64],
+            [1, 0],
+            [2, 0],
+        ],
+        warp_bases=[[8, 0], [16, 0], [32, 0]],
+        block_bases=[],
+        shape=[block_k, block_n // 2],
+    )
+  else:
+    load_a: gl.constexpr = gl.DistributedLinearLayout(
+        reg_bases=[[1, 0], [2, 0], [4, 0], [0, 4], [0, 8]],
+        lane_bases=[
+            [8, 0],
+            [16, 0],
+            [32, 0],
+            [64, 0],
+            [0, 16],
+            [0, 32],
+        ],
+        warp_bases=[[0, 1], [0, 2]],
+        block_bases=[],
+        shape=[block_m // 2, block_k],
+    )
+    load_b: gl.constexpr = gl.DistributedLinearLayout(
+        reg_bases=[[0, 1], [0, 2], [0, 4], [4, 0], [8, 0]],
+        lane_bases=[
+            [0, 8],
+            [0, 16],
+            [0, 32],
+            [0, 64],
+            [1, 0],
+            [2, 0],
+        ],
+        warp_bases=[[16, 0], [32, 0]],
+        block_bases=[],
+        shape=[block_k, block_n // 2],
+    )
   shared_a: gl.constexpr = gl.PaddedSharedLayout(
       [[512, 16]],
       [
@@ -151,12 +182,20 @@ def tile(
       [],
       [block_k, block_n // 2],
   )
-  mfma_layout: gl.constexpr = gl.amd.AMDMFMALayout(
-      version=4,
-      instr_shape=[16, 16, 32],
-      transposed=False,
-      warps_per_cta=[WARPS_M, WARPS_N],
-  )
+  if eight_waves:
+    mfma_layout: gl.constexpr = gl.amd.AMDMFMALayout(
+        version=4,
+        instr_shape=[16, 16, 32],
+        transposed=False,
+        warps_per_cta=[2, 4],
+    )
+  else:
+    mfma_layout: gl.constexpr = gl.amd.AMDMFMALayout(
+        version=4,
+        instr_shape=[16, 16, 32],
+        transposed=False,
+        warps_per_cta=[WARPS_M, WARPS_N],
+    )
   dot_a: gl.constexpr = gl.DotOperandLayout(
       operand_index=0, parent=mfma_layout, k_width=8
   )
@@ -213,6 +252,7 @@ def tile(
   acc_br = gl.zeros(
       (block_m // 2, block_n // 2), gl.float32, mfma_layout
   )
+  acc_regclass: gl.constexpr = "a"
   iterations: gl.constexpr = gl.cdiv(k, block_k)
 
   async_copy.buffer_load_to_shared(
@@ -255,7 +295,7 @@ def tile(
   gl.assume(iterations > 3)
 
   for _ in range(0, iterations - 2, 2):
-    acc_tl = mfma(a_top, b_left, acc_tl, cd_regclass="a")
+    acc_tl = mfma(a_top, b_left, acc_tl, cd_regclass=acc_regclass)
     _wait_vmem(5)
     a_bottom = async_copy.load_shared_relaxed(
         smem_a_bottom.index(0), dot_a
@@ -265,7 +305,7 @@ def tile(
     )
     async_copy.commit_group()
 
-    acc_bl = mfma(a_bottom, b_left, acc_bl, cd_regclass="a")
+    acc_bl = mfma(a_bottom, b_left, acc_bl, cd_regclass=acc_regclass)
     _wait_vmem(5)
     b_right = async_copy.load_shared_relaxed(
         smem_b_right.index(0), dot_b
@@ -275,7 +315,7 @@ def tile(
     )
     async_copy.commit_group()
 
-    acc_tr = mfma(a_top, b_right, acc_tr, cd_regclass="a")
+    acc_tr = mfma(a_top, b_right, acc_tr, cd_regclass=acc_regclass)
     _wait_vmem(5)
     b_left = async_copy.load_shared_relaxed(smem_b_left.index(1), dot_b)
     async_copy.buffer_load_to_shared(
@@ -283,7 +323,7 @@ def tile(
     )
     async_copy.commit_group()
 
-    acc_br = mfma(a_bottom, b_right, acc_br, cd_regclass="a")
+    acc_br = mfma(a_bottom, b_right, acc_br, cd_regclass=acc_regclass)
     _wait_vmem(5)
     a_top = async_copy.load_shared_relaxed(smem_a_top.index(1), dot_a)
     async_copy.buffer_load_to_shared(
@@ -291,7 +331,7 @@ def tile(
     )
     async_copy.commit_group()
 
-    acc_tl = mfma(a_top, b_left, acc_tl, cd_regclass="a")
+    acc_tl = mfma(a_top, b_left, acc_tl, cd_regclass=acc_regclass)
     _wait_vmem(5)
     a_bottom = async_copy.load_shared_relaxed(
         smem_a_bottom.index(1), dot_a
@@ -301,7 +341,7 @@ def tile(
     )
     async_copy.commit_group()
 
-    acc_bl = mfma(a_bottom, b_left, acc_bl, cd_regclass="a")
+    acc_bl = mfma(a_bottom, b_left, acc_bl, cd_regclass=acc_regclass)
     _wait_vmem(5)
     b_right = async_copy.load_shared_relaxed(
         smem_b_right.index(1), dot_b
@@ -311,7 +351,7 @@ def tile(
     )
     async_copy.commit_group()
 
-    acc_tr = mfma(a_top, b_right, acc_tr, cd_regclass="a")
+    acc_tr = mfma(a_top, b_right, acc_tr, cd_regclass=acc_regclass)
     _wait_vmem(5)
     b_left = async_copy.load_shared_relaxed(smem_b_left.index(0), dot_b)
     async_copy.buffer_load_to_shared(
@@ -319,7 +359,7 @@ def tile(
     )
     async_copy.commit_group()
 
-    acc_br = mfma(a_bottom, b_right, acc_br, cd_regclass="a")
+    acc_br = mfma(a_bottom, b_right, acc_br, cd_regclass=acc_regclass)
     _wait_vmem(5)
     a_top = async_copy.load_shared_relaxed(smem_a_top.index(0), dot_a)
     async_copy.buffer_load_to_shared(
@@ -329,15 +369,23 @@ def tile(
     a_base += block_k * m * 2
     b_base += block_k * n * 2
 
-  store_layout: gl.constexpr = gl.BlockedLayout(
-      [1, 8], [4, 16], [4, 1], [1, 0]
-  )
-  offs_cm = gl.arange(
-      0, block_m // 2, gl.SliceLayout(1, store_layout)
-  )
-  offs_cn = gl.arange(
-      0, block_n // 2, gl.SliceLayout(0, store_layout)
-  )
+  if eight_waves:
+    offs_cm = gl.arange(
+        0, block_m // 2, gl.SliceLayout(1, mfma_layout)
+    )
+    offs_cn = gl.arange(
+        0, block_n // 2, gl.SliceLayout(0, mfma_layout)
+    )
+  else:
+    store_layout: gl.constexpr = gl.BlockedLayout(
+        [1, 8], [4, 16], [4, 1], [1, 0]
+    )
+    offs_cm = gl.arange(
+        0, block_m // 2, gl.SliceLayout(1, store_layout)
+    )
+    offs_cn = gl.arange(
+        0, block_n // 2, gl.SliceLayout(0, store_layout)
+    )
   if tile_major:
     num_pid_n: gl.constexpr = gl.cdiv(n, block_n)
     offsets = block_n * offs_cm[:, None] + offs_cn[None, :]
@@ -352,57 +400,133 @@ def tile(
     bottom = base + (block_m // 2) * n
   right = block_n // 2
 
-  acc_tl = mfma(a_top, b_left, acc_tl, cd_regclass="a")
+  acc_tl = mfma(a_top, b_left, acc_tl, cd_regclass=acc_regclass)
   _wait_vmem(5)
   local_index = (iterations - 2) % 2
   a_bottom = async_copy.load_shared_relaxed(
       smem_a_bottom.index(local_index), dot_a
   )
-  acc_bl = mfma(a_bottom, b_left, acc_bl, cd_regclass="a")
+  acc_bl = mfma(a_bottom, b_left, acc_bl, cd_regclass=acc_regclass)
   _wait_vmem(4)
   b_right = async_copy.load_shared_relaxed(
       smem_b_right.index(local_index), dot_b
   )
-  acc_tr = mfma(a_top, b_right, acc_tr, cd_regclass="a")
+  acc_tr = mfma(a_top, b_right, acc_tr, cd_regclass=acc_regclass)
   _wait_vmem(3)
   global_index = 1 - local_index
   b_left = async_copy.load_shared_relaxed(
       smem_b_left.index(global_index), dot_b
   )
-  acc_br = mfma(a_bottom, b_right, acc_br, cd_regclass="a")
+  acc_br = mfma(a_bottom, b_right, acc_br, cd_regclass=acc_regclass)
   _wait_vmem(2)
   a_top = async_copy.load_shared_relaxed(
       smem_a_top.index(global_index), dot_a
   )
 
-  acc_tl = mfma(a_top, b_left, acc_tl, cd_regclass="a")
+  acc_tl = mfma(a_top, b_left, acc_tl, cd_regclass=acc_regclass)
   _wait_vmem(1)
   a_bottom = async_copy.load_shared_relaxed(
       smem_a_bottom.index(global_index), dot_a
   )
-  acc_bl = mfma(a_bottom, b_left, acc_bl, cd_regclass="a")
+  acc_bl = mfma(a_bottom, b_left, acc_bl, cd_regclass=acc_regclass)
   _wait_vmem(0)
   b_right = async_copy.load_shared_relaxed(
       smem_b_right.index(global_index), dot_b
   )
-  c_tl = gl.convert_layout(
-      acc_tl.to(c_ptr.dtype.element_ty), layout=store_layout
-  )
-  buffer_store(ptr=base, offsets=offsets, stored_value=c_tl)
-  acc_tr = mfma(a_top, b_right, acc_tr, cd_regclass="a")
-  c_bl = gl.convert_layout(
-      acc_bl.to(c_ptr.dtype.element_ty), layout=store_layout
-  )
-  buffer_store(ptr=bottom, offsets=offsets, stored_value=c_bl)
-  acc_br = mfma(a_bottom, b_right, acc_br, cd_regclass="a")
-  c_tr = gl.convert_layout(
-      acc_tr.to(c_ptr.dtype.element_ty), layout=store_layout
-  )
-  buffer_store(ptr=base + right, offsets=offsets, stored_value=c_tr)
-  c_br = gl.convert_layout(
-      acc_br.to(c_ptr.dtype.element_ty), layout=store_layout
-  )
-  buffer_store(ptr=bottom + right, offsets=offsets, stored_value=c_br)
+  if eight_waves:
+    acc_tr = mfma(a_top, b_right, acc_tr, cd_regclass=acc_regclass)
+    acc_br = mfma(a_bottom, b_right, acc_br, cd_regclass=acc_regclass)
+    epilogue_shared: gl.constexpr = gl.PaddedSharedLayout(
+        [[512, 16]],
+        [
+            [1, 0],
+            [2, 0],
+            [4, 0],
+            [8, 0],
+            [16, 0],
+            [32, 0],
+            [64, 0],
+            [0, 1],
+            [0, 2],
+            [0, 4],
+            [0, 8],
+            [0, 16],
+            [0, 32],
+            [0, 64],
+        ],
+        [],
+        [block_m // 2, block_n // 2],
+    )
+    epilogue = smem_a_top.reinterpret(
+        shape=[block_m // 2, block_n // 2],
+        layout=epilogue_shared,
+    )
+    epilogue_store: gl.constexpr = gl.BlockedLayout(
+        [1, 8], [4, 16], [8, 1], [1, 0]
+    )
+    store_m = gl.arange(
+        0, block_m // 2, gl.SliceLayout(1, epilogue_store)
+    )
+    store_n = gl.arange(
+        0, block_n // 2, gl.SliceLayout(0, epilogue_store)
+    )
+    if tile_major:
+      store_offsets = (
+          block_n * store_m[:, None] + store_n[None, :]
+      )
+    else:
+      store_offsets = n * store_m[:, None] + store_n[None, :]
+
+    epilogue.store(acc_tl.to(c_ptr.dtype.element_ty))
+    gl.barrier()
+    buffer_store(
+        ptr=base,
+        offsets=store_offsets,
+        stored_value=epilogue.load(epilogue_store),
+    )
+    gl.barrier()
+    epilogue.store(acc_bl.to(c_ptr.dtype.element_ty))
+    gl.barrier()
+    buffer_store(
+        ptr=bottom,
+        offsets=store_offsets,
+        stored_value=epilogue.load(epilogue_store),
+    )
+    gl.barrier()
+    epilogue.store(acc_tr.to(c_ptr.dtype.element_ty))
+    gl.barrier()
+    buffer_store(
+        ptr=base + right,
+        offsets=store_offsets,
+        stored_value=epilogue.load(epilogue_store),
+    )
+    gl.barrier()
+    epilogue.store(acc_br.to(c_ptr.dtype.element_ty))
+    gl.barrier()
+    buffer_store(
+        ptr=bottom + right,
+        offsets=store_offsets,
+        stored_value=epilogue.load(epilogue_store),
+    )
+  else:
+    c_tl = gl.convert_layout(
+        acc_tl.to(c_ptr.dtype.element_ty), layout=store_layout
+    )
+    buffer_store(ptr=base, offsets=offsets, stored_value=c_tl)
+    acc_tr = mfma(a_top, b_right, acc_tr, cd_regclass=acc_regclass)
+    c_bl = gl.convert_layout(
+        acc_bl.to(c_ptr.dtype.element_ty), layout=store_layout
+    )
+    buffer_store(ptr=bottom, offsets=offsets, stored_value=c_bl)
+    acc_br = mfma(a_bottom, b_right, acc_br, cd_regclass=acc_regclass)
+    c_tr = gl.convert_layout(
+        acc_tr.to(c_ptr.dtype.element_ty), layout=store_layout
+    )
+    buffer_store(ptr=base + right, offsets=offsets, stored_value=c_tr)
+    c_br = gl.convert_layout(
+        acc_br.to(c_ptr.dtype.element_ty), layout=store_layout
+    )
+    buffer_store(ptr=bottom + right, offsets=offsets, stored_value=c_br)
   if publish:
     gl.barrier()
     publish_m, publish_n = get_pids(

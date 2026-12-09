@@ -299,6 +299,21 @@ p50 is 1.6013 ms versus 0.8453 ms for full v9, an 89% regression. The variant
 is retained as a source-only register/layout result and is not embedded into
 the mega-kernel.
 
+### Eight-wave full-panel v9 control
+
+An eight-wave specialization keeps the full `256x256x64` tile, K pipeline and
+physical KM/KN panels while changing global-load ownership and MFMA topology
+from `2x2` to `2x4`. Reusing a dead 32 KiB A-panel allocation as a quadrant
+epilogue buffer recovers vectorized b128 stores. The flat kernel is bit-exact,
+spill-free and uses 128 AGPR, 256 VGPR and 44 SGPR.
+
+It does not preserve throughput. P50 is 1.0954 ms versus 0.8443 ms for
+four-wave v9, a 29.7% regression. Dynamic MFMA work and vectorized global
+stores are equal, but the eight-wave layout executes 1.5x as many transposed
+LDS reads, and two waves share each SIMD's MFMA issue slots. It clears the
+register gate but fails the 5% compute gate, so it remains source-only and is
+not embedded into the mega-kernel.
+
 Historical numbers from patched Triton are not accepted as candidate
 evidence.
 

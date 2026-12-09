@@ -119,6 +119,7 @@ def test_mori_tile_stream_contract():
   from jax_titan.ops.kernels.gluon_mori.experimental import b2_intra_v9  # pylint: disable=g-import-not-at-top
   from jax_titan.ops.kernels.gluon_mori.experimental import mega_v9  # pylint: disable=g-import-not-at-top
   from jax_titan.ops.kernels.gluon_mori.experimental import native_v9_n128  # pylint: disable=g-import-not-at-top
+  from jax_titan.ops.kernels.gluon_mori.experimental import native_v9_w8  # pylint: disable=g-import-not-at-top
 
   assert b2_intra_v9.STREAM_GROUP_BYTES >= 512 * 1024
   assert (
@@ -144,6 +145,9 @@ def test_mori_tile_stream_contract():
   assert native_v9_n128.BLOCK_M == 256
   assert native_v9_n128.BLOCK_N == 128
   assert native_v9_n128.GRID_MN == 1792
+  assert native_v9_w8.NUM_WARPS == 8
+  assert native_v9_w8.BLOCK_M == native_v9_w8.BLOCK_N == 256
+  assert native_v9_w8.GRID_MN == 896
 
 
 def test_mori_production_swiglu_vjp_routes_only_gate(monkeypatch):

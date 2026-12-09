@@ -15,6 +15,7 @@ from jax_titan.ops.providers import _mori_gluon
 from jax_titan.ops.kernels.gluon_mori import wgrad
 from jax_titan.ops.kernels.gluon_mori.experimental import km_kn_v1
 from jax_titan.ops.kernels.gluon_mori.experimental import native_v9_n128
+from jax_titan.ops.kernels.gluon_mori.experimental import native_v9_w8
 
 
 def main() -> int:
@@ -34,6 +35,8 @@ def main() -> int:
           "intra-persistent",
           "intra-n128",
           "intra-highlevel",
+          "intra-w8",
+          "intra-w8-flat",
           "compare-async",
           "compare-persistent",
           "compare-intra-async",
@@ -43,6 +46,7 @@ def main() -> int:
           "compare-full-persistent",
           "compare-n128-full",
           "compare-n128-highlevel",
+          "compare-w8-highlevel",
           "gluon",
           "persistent",
           "native",
@@ -70,6 +74,8 @@ def main() -> int:
       "intra-persistent",
       "intra-n128",
       "intra-highlevel",
+      "intra-w8",
+      "intra-w8-flat",
       "compare-async",
       "compare-persistent",
       "compare-intra-async",
@@ -79,6 +85,7 @@ def main() -> int:
       "compare-full-persistent",
       "compare-n128-full",
       "compare-n128-highlevel",
+      "compare-w8-highlevel",
   ):
     jax.config.update("jax_enable_compilation_cache", False)
   if args.random:
@@ -134,6 +141,8 @@ def main() -> int:
       ),
       "intra-n128": native_v9_n128.local,
       "intra-highlevel": km_kn_v1.highlevel_v9_persistent_local,
+      "intra-w8": native_v9_w8.local,
+      "intra-w8-flat": native_v9_w8.local_flat,
       "gluon": _mori_gluon._dw_partial,
       "persistent": functools.partial(
           _mori_gluon._dw_partial_persistent, workers=args.workers
@@ -158,6 +167,8 @@ def main() -> int:
     candidates = ("intra-n128", "intra-full-persistent")
   elif args.backend == "compare-n128-highlevel":
     candidates = ("intra-n128", "intra-highlevel")
+  elif args.backend == "compare-w8-highlevel":
+    candidates = ("intra-w8-flat", "intra-highlevel")
   elif args.backend == "both":
     candidates = ("production",)
   elif args.backend in (
@@ -171,6 +182,8 @@ def main() -> int:
       "intra-persistent",
       "intra-n128",
       "intra-highlevel",
+      "intra-w8",
+      "intra-w8-flat",
   ):
     candidates = (args.backend,)
   else:

@@ -274,6 +274,26 @@
     },
     "decision": "Rejected for mega-kernel integration. It frees ample registers but is 89% slower because joining top/bottom A panels requires 3.5x more permutation work; a direct full-A copy cannot satisfy CDNA4 direct-to-LDS coalescing."
   },
+  "v9_w8_control": {
+    "architecture": "full-panel 256x256x64 v9 with eight waves, 2x4 MFMA ownership, and a reused-LDS vectorized epilogue",
+    "source_only": true,
+    "resources": {
+      "agpr": 128,
+      "vgpr": 256,
+      "sgpr": 44,
+      "scratch_bytes_per_thread": 0
+    },
+    "isolated_p50_ms": 1.0954,
+    "four_wave_v9_p50_ms": 0.8443,
+    "relative_l2": 0.0,
+    "max_absolute_error": 0.0,
+    "dynamic_instruction_ratios_vs_four_wave": {
+      "mfma": 1.0,
+      "transposed_lds_reads": 1.5,
+      "global_store_dwordx4": 1.0
+    },
+    "decision": "Rejected for mega-kernel integration. Register headroom and correctness pass, but two waves per SIMD plus 50% more transposed LDS reads make it 29.7% slower than four-wave v9."
+  },
   "numerics": {
     "non_finite_steps": 0,
     "eco_max_relative_loss_difference_vs_native": 0.0000563,
