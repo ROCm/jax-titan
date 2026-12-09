@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-09",
+  "hardware": "8x AMD Instinct MI355X",
+  "workload": {
+    "model": "llama3.1-8b",
+    "parallel": "fsdp",
+    "microbatches": 8,
+    "microbatch_size": 4,
+    "sequence_length": 2048,
+    "tokens_per_step": 65536,
+    "steps_per_repeat": 10,
+    "steady_steps_per_repeat": 5,
+    "repeats": 3
+  },
+  "stack": {
+    "jax": "0.12.1.dev0+selfbuilt",
+    "triton_tag": "gfx950-tutorial-v3.0",
+    "triton_commit": "3b0c7f081"
+  },
+  "native": {
+    "runs": [
+      "/home/jianli12/.jax_titan/runs/publish-native-1-20261209",
+      "/home/jianli12/.jax_titan/runs/publish-native-2-20261209",
+      "/home/jianli12/.jax_titan/runs/publish-native-3-20261209"
+    ],
+    "p50_seconds": [0.8064919, 0.8082259, 0.8092797],
+    "median_p50_seconds": 0.8082259,
+    "median_p95_seconds": 0.8100909,
+    "median_tokens_per_second": 81086.24,
+    "median_energy_per_token_joules": 0.1136671,
+    "median_power_watts": 9198.27,
+    "median_peak_hbm_gib": 26.2870
+  },
+  "b4_eco": {
+    "plan": "eco",
+    "runs": [
+      "/home/jianli12/.jax_titan/runs/publish-eco-1-20261209",
+      "/home/jianli12/.jax_titan/runs/publish-eco-2-20261209",
+      "/home/jianli12/.jax_titan/runs/publish-eco-3-20261209"
+    ],
+    "p50_seconds": [0.8563023, 0.8561344, 0.8575683],
+    "median_p50_seconds": 0.8563023,
+    "median_p95_seconds": 0.8696860,
+    "median_tokens_per_second": 76533.72,
+    "median_energy_per_token_joules": 0.1162387,
+    "median_power_watts": 8844.58,
+    "median_peak_hbm_gib": 26.4120,
+    "speedup_vs_native": 0.9438558,
+    "energy_change_vs_native_percent": 2.2625,
+    "power_change_vs_native_percent": -3.8452
+  },
+  "v9_fused": {
+    "plan": "v9_fused",
+    "runs": [
+      "/home/jianli12/.jax_titan/runs/publish-v9-fused-1-20261209",
+      "/home/jianli12/.jax_titan/runs/publish-v9-fused-2-20261209",
+      "/home/jianli12/.jax_titan/runs/publish-v9-fused-3-20261209"
+    ],
+    "p50_seconds": [0.8376586, 0.8379452, 0.8317716],
+    "median_p50_seconds": 0.8376586,
+    "median_p95_seconds": 0.8488906,
+    "median_tokens_per_second": 78237.12,
+    "median_energy_per_token_joules": 0.1162815,
+    "median_power_watts": 9076.00,
+    "median_peak_hbm_gib": 26.3495,
+    "speedup_vs_native": 0.9648630,
+    "speedup_vs_b4_eco": 1.0222568,
+    "energy_change_vs_native_percent": 2.3001,
+    "power_change_vs_native_percent": -1.3293
+  },
+  "numerics": {
+    "non_finite_steps": 0,
+    "eco_max_relative_loss_difference_vs_native": 0.0000563,
+    "v9_fused_max_relative_loss_difference_vs_native": 0.0000570,
+    "gate0_rtol": 0.002,
+    "gate0": "pass"
+  },
+  "decision": "v9_fused is 1.0223x faster than B4 eco, but remains 0.9649x native and consumes 2.30% more energy per token; keep both MORI plans opt-in."
+}

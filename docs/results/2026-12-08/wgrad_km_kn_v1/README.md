@@ -181,6 +181,26 @@ reduction therefore do not remove the approximately 120 us native gap and are
 slightly slower than the retained one-launch baseline. The experiment remains
 source-only and is not exposed as a trainer plan.
 
+## Three-repeat FSDP training comparison
+
+The publishable comparison uses 8x MI355X, 65,536 tokens/step and three
+10-step repeats per variant. Each run reports the last five steps; the order is
+interleaved across native, legacy B4 eco and current v9 one-launch.
+
+- Native: 0.8065, 0.8082 and 0.8093 s p50; median 0.8082 s,
+  81,086 tokens/s, 0.11367 J/token and 9.20 kW.
+- B4 eco: 0.8563, 0.8561 and 0.8576 s p50; median 0.8563 s,
+  `0.9439x` native, 76,534 tokens/s, 0.11624 J/token and 8.84 kW.
+- v9 one-launch: 0.8377, 0.8379 and 0.8318 s p50; median 0.8377 s,
+  `0.9649x` native, 78,237 tokens/s, 0.11628 J/token and 9.08 kW.
+
+The v9 one-launch plan is `1.0223x` faster than B4 eco and uses 64 MiB less
+HBM per GPU, but remains 3.64% slower than native and consumes 2.30% more
+energy per token. Both MORI plans reduce average power; the longer step makes
+their energy/token worse. Gate 0 passes with maximum relative loss differences
+of `5.63e-5` for eco and `5.70e-5` for v9 one-launch, with no non-finite
+steps. Both plans remain opt-in.
+
 Historical numbers from patched Triton are not accepted as candidate
 evidence.
 
