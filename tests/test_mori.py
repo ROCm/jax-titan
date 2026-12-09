@@ -117,6 +117,7 @@ def test_mori_production_path_does_not_load_tutorial_modules():
 
 def test_mori_tile_stream_contract():
   from jax_titan.ops.kernels.gluon_mori.experimental import b2_intra_v9  # pylint: disable=g-import-not-at-top
+  from jax_titan.ops.kernels.gluon_mori.experimental import mega_v9  # pylint: disable=g-import-not-at-top
 
   assert b2_intra_v9.STREAM_GROUP_BYTES >= 512 * 1024
   assert (
@@ -135,6 +136,10 @@ def test_mori_tile_stream_contract():
       b2_intra_v9.EPILOGUE_LOCK_OFFSET + 8 * 4
       <= b2_intra_v9.PROBLEM.arena_bytes
   )
+  assert mega_v9.WORKERS == mega_v9.REDUCE_TASKS == 224
+  assert mega_v9.REDUCERS == 224
+  assert mega_v9.GRID == 448
+  assert mega_v9.LOCK_OFFSET + 8 * 4 <= mega_v9.ARENA_BYTES
 
 
 def test_mori_production_swiglu_vjp_routes_only_gate(monkeypatch):

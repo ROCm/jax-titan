@@ -228,6 +228,33 @@
     "max_relative_loss_difference_vs_native": 0.0000478,
     "decision": "Rejected: the full gate was unstable and stalled in the asynchronous drain path."
   },
+  "mega_gluon_control": {
+    "architecture": "one persistent launch with compute and reducer CTA roles, in-kernel epochs, epilogue SDMA, and final FP32 reduction",
+    "source_only": true,
+    "custom_calls": 1,
+    "arena_bytes": 268435456,
+    "final_resources": {
+      "compute_ctas": 224,
+      "reducer_ctas": 224,
+      "vgpr": 254,
+      "sgpr": 63,
+      "scratch_bytes_per_thread": 0
+    },
+    "intra_wave_compile_controls": {
+      "inline_spills": 61,
+      "inline_scratch_bytes_per_thread": 200,
+      "noinline_scratch_bytes_per_thread": 1636
+    },
+    "isolated_p50_ms": {
+      "reducers_32": 1.9913,
+      "reducers_112": 1.9036,
+      "reducers_224": 1.8484,
+      "native": 1.3941
+    },
+    "relative_l2": 0.0040133,
+    "max_absolute_error": 0.0004883,
+    "decision": "Retain as a source-only architecture prototype. Gluon cannot keep intra-wave v9 spill-free across communication roles, while the spill-free inter-wave fallback misses the isolated performance gate by 32.6%."
+  },
   "numerics": {
     "non_finite_steps": 0,
     "eco_max_relative_loss_difference_vs_native": 0.0000563,

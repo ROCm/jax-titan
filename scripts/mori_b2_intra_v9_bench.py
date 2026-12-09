@@ -15,6 +15,7 @@ from jax_titan import parallel
 from jax_titan.ops.kernels.gluon_mori import wgrad
 from jax_titan.ops.kernels.gluon_mori.experimental import b2_intra_v9
 from jax_titan.ops.kernels.gluon_mori.experimental import km_kn_v1
+from jax_titan.ops.kernels.gluon_mori.experimental import mega_v9
 from jax_titan.ops.providers import mori
 
 
@@ -38,6 +39,7 @@ def main() -> int:
           "epilogue-r128-v9",
           "epilogue-r64-v9",
           "epilogue-r32-v9",
+          "mega-gluon",
           "split-stream-v9",
           "one-launch-v9",
           "tile-stream-v9",
@@ -72,7 +74,8 @@ def main() -> int:
       mesh,
       arena_bytes=(
           b2_intra_v9.ONE_ARENA_BYTES
-          if args.candidate in ("one-launch-v9", "tile-stream-v9")
+          if args.candidate
+          in ("one-launch-v9", "tile-stream-v9", "mega-gluon")
           else b2_intra_v9.PROBLEM.arena_bytes
       ),
   )
@@ -108,6 +111,7 @@ def main() -> int:
         "epilogue-r128-v9",
         "epilogue-r64-v9",
         "epilogue-r32-v9",
+        "mega-gluon",
         "split-stream-v9",
         "tile-stream-v9",
         "oracle-v9",
@@ -154,6 +158,8 @@ def main() -> int:
         candidate_function = b2_intra_v9.reduce_scatter_epilogue_r64
       elif args.candidate == "epilogue-r32-v9":
         candidate_function = b2_intra_v9.reduce_scatter_epilogue_r32
+      elif args.candidate == "mega-gluon":
+        candidate_function = mega_v9.reduce_scatter
       elif args.candidate == "split-stream-v9":
         candidate_function = b2_intra_v9.reduce_scatter_split_stream
       elif args.candidate == "tile-stream-v9":
@@ -308,6 +314,7 @@ def main() -> int:
           "epilogue-r32-v9": (
               b2_intra_v9.EPILOGUE_REDUCER_FINGERPRINTS[32]
           ),
+          "mega-gluon": mega_v9.FINGERPRINT,
           "split-stream-v9": b2_intra_v9.SPLIT_FINGERPRINT,
           "tile-stream-v9": b2_intra_v9.STREAM_FINGERPRINT,
       }

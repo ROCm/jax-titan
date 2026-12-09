@@ -266,6 +266,24 @@ difference. Grids of 64 and 32 CTAs measure 1.4976 and 1.5768 ms in isolation
 and are rejected without training. The 128-CTA plan is the fastest measured
 MORI path, with 1.11% remaining to native.
 
+### MegaMoE-inspired one-launch control
+
+A source-only Gluon control applies AITER MegaMoE's persistent role model to
+this FSDP wgrad: compute CTAs write a symmetric source region and submit SDMA,
+resident reducer CTAs wait on monotonic epochs and write the final shard, and
+the complete operation is one custom call with no intermediate JAX partial.
+The 256 MiB arena holds separate 112 MiB source and receive regions.
+
+Inlining intra-wave v9 with the communication roles compiles at 61 spills and
+200 bytes scratch/thread. No-inline phase boundaries remove explicit spill
+counts but create a 1.6 KiB call frame. The retained prototype therefore uses
+the lower-pressure eight-wave inter-wave tile: 224 compute CTAs, 224 reducer
+CTAs, 254 VGPR, 63 SGPR and zero scratch. It is correct and deadlock-free, but
+isolated p50 is 1.8484 ms versus 1.3941 ms native. Controls with 112 and 32
+reducers measure 1.9036 and 1.9913 ms. The architecture is retained for
+reference without a training gate; `v9_epilogue_r128` remains the production
+baseline.
+
 Historical numbers from patched Triton are not accepted as candidate
 evidence.
 
