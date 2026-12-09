@@ -284,6 +284,21 @@ reducers measure 1.9036 and 1.9913 ms. The architecture is retained for
 reference without a training gate; `v9_epilogue_r128` remains the production
 baseline.
 
+### Half-N v9 register-pressure control
+
+A standalone `256x128x64` intra-wave variant tests whether a smaller v9 tile
+can make the mega-kernel spill-free at a small compute cost. A `4x1` MFMA
+topology and two `256x64` accumulator chains reduce the kernel to 128 AGPR,
+348 VGPR, 60 SGPR and zero scratch. It is bit-identical to full v9.
+
+The direct full-A LDS layout cannot satisfy CDNA4's coalesced direct-copy rule,
+even at the legal 32-bit vector width. The compiler-clean fallback keeps the
+proven top/bottom copies and joins them before each MFMA step. That conversion
+raises whole-workload `v_perm` instructions from 229,376 to 795,648. Measured
+p50 is 1.6013 ms versus 0.8453 ms for full v9, an 89% regression. The variant
+is retained as a source-only register/layout result and is not embedded into
+the mega-kernel.
+
 Historical numbers from patched Triton are not accepted as candidate
 evidence.
 

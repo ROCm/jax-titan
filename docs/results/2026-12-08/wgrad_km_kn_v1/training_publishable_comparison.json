@@ -255,6 +255,25 @@
     "max_absolute_error": 0.0004883,
     "decision": "Retain as a source-only architecture prototype. Gluon cannot keep intra-wave v9 spill-free across communication roles, while the spill-free inter-wave fallback misses the isolated performance gate by 32.6%."
   },
+  "v9_n128_control": {
+    "architecture": "intra-wave v9-lite with a 256x128x64 tile and two 256x64 accumulator chains",
+    "source_only": true,
+    "resources": {
+      "agpr": 128,
+      "vgpr": 348,
+      "sgpr": 60,
+      "scratch_bytes_per_thread": 0
+    },
+    "isolated_p50_ms": 1.6013,
+    "full_v9_p50_ms": 0.8453,
+    "relative_l2": 0.0,
+    "max_absolute_error": 0.0,
+    "assembly_workload": {
+      "n128_v_perm": 795648,
+      "full_v9_v_perm": 229376
+    },
+    "decision": "Rejected for mega-kernel integration. It frees ample registers but is 89% slower because joining top/bottom A panels requires 3.5x more permutation work; a direct full-A copy cannot satisfy CDNA4 direct-to-LDS coalescing."
+  },
   "numerics": {
     "non_finite_steps": 0,
     "eco_max_relative_loss_difference_vs_native": 0.0000563,
