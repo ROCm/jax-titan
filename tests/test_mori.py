@@ -77,6 +77,10 @@ def test_mori_production_wgrad_category():
       mori.runtime_arena_bytes(mori.PLANS["v9_fused"])
       == 256 * 1024 * 1024
   )
+  assert (
+      mori.runtime_arena_bytes(mori.PLANS["v9_async"])
+      == 256 * 1024 * 1024
+  )
   assert mori.runtime_arena_bytes(mori.PLANS["fixed"]) == 256 * 1024 * 1024
 
 

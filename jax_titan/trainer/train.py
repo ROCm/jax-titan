@@ -65,6 +65,7 @@ def parse_args(argv=None):
           "auto",
           "b2",
           "v9_fused",
+          "v9_async",
           "aggressive",
           "balanced",
           "eco",
@@ -504,8 +505,13 @@ def _build_spmd(args, cfg, devices, optimizer) -> Layout:
           flush=True,
       )
     elif mori_plan.implementation == "v9_fused":
+      mode = (
+          "v9_async, stream 1"
+          if mori_plan.name == "v9_async"
+          else "v9_fused"
+      )
       print(
-          "mori_gluon plan: v9_fused (248 compute, 8 in-kernel SDMA "
+          f"mori_gluon plan: {mode} (248 compute, 8 in-kernel SDMA "
           "movers, queued in-kernel reducers)",
           flush=True,
       )

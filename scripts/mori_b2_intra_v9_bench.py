@@ -118,6 +118,17 @@ def main() -> int:
         candidate_function = b2_intra_v9.reduce_scatter_tile_stream
       else:
         candidate_function = intra_function
+      if (
+          args.candidate == "one-launch-v9"
+          and (stream := os.environ.get("JAX_TITAN_MORI_STREAM"))
+      ):
+        from jax.experimental.compute_on import compute_on  # pylint: disable=g-import-not-at-top
+
+        candidate_function = compute_on(
+            candidate_function,
+            compute_type=f"gpu_stream:{stream}",
+            out_memory_spaces=jax.memory.Space.Device,
+        )
       candidate_functions = {"candidate": candidate_function}
     candidates = {
         name: jax.jit(

@@ -68,12 +68,33 @@
     "energy_change_vs_native_percent": 2.3001,
     "power_change_vs_native_percent": -1.3293
   },
+  "v9_async": {
+    "plan": "v9_async",
+    "runs": [
+      "/home/jianli12/.jax_titan/runs/publish-v9-fused-async-1-20261209",
+      "/home/jianli12/.jax_titan/runs/publish-v9-fused-async-2-20261209",
+      "/home/jianli12/.jax_titan/runs/publish-v9-fused-async-3-20261209"
+    ],
+    "p50_seconds": [0.8274748, 0.8311641, 0.8294396],
+    "median_p50_seconds": 0.8294396,
+    "median_p95_seconds": 0.8316628,
+    "median_tokens_per_second": 79012.38,
+    "median_energy_per_token_joules": 0.1168593,
+    "median_power_watts": 9219.15,
+    "median_peak_hbm_gib": 26.2557,
+    "speedup_vs_native": 0.9744240,
+    "speedup_vs_v9_fused": 1.0099091,
+    "speedup_vs_b4_eco": 1.0323865,
+    "energy_change_vs_native_percent": 2.8084,
+    "power_change_vs_native_percent": 0.2270
+  },
   "numerics": {
     "non_finite_steps": 0,
     "eco_max_relative_loss_difference_vs_native": 0.0000563,
     "v9_fused_max_relative_loss_difference_vs_native": 0.0000570,
+    "v9_async_max_relative_loss_difference_vs_native": 0.000179,
     "gate0_rtol": 0.002,
     "gate0": "pass"
   },
-  "decision": "v9_fused is 1.0223x faster than B4 eco, but remains 0.9649x native and consumes 2.30% more energy per token; keep both MORI plans opt-in."
+  "decision": "v9_async is 1.0099x faster than synchronous v9_fused and 1.0324x faster than B4 eco, but remains 0.9744x native and consumes 2.81% more energy per token; keep all MORI plans opt-in."
 }
