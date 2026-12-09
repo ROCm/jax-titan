@@ -47,6 +47,10 @@ ONE_FINGERPRINT = (
     f"mv{ONE_MOVERS}:r{ONE_REDUCERS}:gm{ONE_GROUP_SIZE_M}:"
     f"chunks{CHUNKS_PER_BAND}:rr{ONE_REDUCE_ROWS}"
 )
+TWO_LAUNCH_FINGERPRINT = (
+    f"{PROBLEM.fingerprint}:two-launch-v9:w{PLAN.workers}:"
+    f"mv{PLAN.movers}:gm{ONE_GROUP_SIZE_M}:wait-reduce"
+)
 STREAM_BUILDERS = 240
 STREAM_MOVERS = 8
 STREAM_RESIDENT_REDUCERS = 8
@@ -153,6 +157,54 @@ def _oracle_wait_kernel(
     if source != rank:
       cco.wait_sdma_acquire(dev_comm, source, expected)
   tl.store(ready_out, expected.to(tl.uint32))
+
+
+@triton.jit
+def _wait_reduce_kernel(
+    packet,
+    partial,
+    output,
+    world: tl.constexpr,
+    epoch_offset: tl.constexpr,
+    band_elements: tl.constexpr,
+    band_bytes: tl.constexpr,
+    block: tl.constexpr,
+    num_programs: tl.constexpr,
+):
+  pid = tl.program_id(0)
+  dev_comm = cco.packet_u64(packet, 0)
+  window = cco.packet_u64(packet, 2)
+  local_ptr = cco.packet_u64(packet, 4)
+  rank = tl.load(packet + 6).to(tl.int32)
+  epochs = (local_ptr + epoch_offset).to(
+      tl.pointer_type(tl.uint32), bitcast=True
+  )
+  expected = tl.load(epochs + rank).to(tl.uint64)
+  for source in tl.static_range(0, world):
+    if source != rank:
+      cco.wait_sdma_acquire(dev_comm, source, expected)
+  local_base = cco.window_lsa_ptr(window, rank, 0)
+  tiles = tl.cdiv(band_elements, num_programs * block)
+  for tile_id in tl.range(0, tiles):
+    offsets = (
+        (tile_id * num_programs + pid) * block
+        + tl.arange(0, block)
+    )
+    mask = offsets < band_elements
+    own_offsets = rank * band_elements + offsets
+    acc = tl.load(
+        partial + own_offsets, mask=mask, other=0.0
+    ).to(tl.float32)
+    for source in tl.static_range(0, world):
+      remote_base = local_base + source * band_bytes
+      source_ptr = remote_base.to(
+          tl.pointer_type(tl.bfloat16), bitcast=True
+      )
+      value = tl.load(
+          source_ptr + offsets, mask=mask, other=0.0
+      ).to(tl.float32)
+      acc += tl.where(source == rank, 0.0, value)
+    tl.store(output + offsets, acc.to(tl.bfloat16), mask=mask)
 
 
 @gluon.jit
@@ -891,6 +943,54 @@ def _local_reduce_scatter(a, b, packet):
   )
 
 
+def _local_reduce_scatter_two_launch(a, b, packet):
+  partial = jt.triton_call(
+      a,
+      b,
+      packet,
+      kernel=_persistent_sdma_kernel,
+      m=PROBLEM.m,
+      n=PROBLEM.n,
+      k=PROBLEM.local_k,
+      block_m=PROBLEM.block_m,
+      block_n=PROBLEM.block_n,
+      block_k=PROBLEM.block_k,
+      num_xcds=native_v9_highlevel.NUM_XCDS,
+      grid_mn=PROBLEM.grid_mn,
+      group_size_m=ONE_GROUP_SIZE_M,
+      workers=PLAN.workers,
+      movers=PLAN.movers,
+      done_offset=PROBLEM.done_offset,
+      epoch_offset=PROBLEM.epoch_offset,
+      tiles_per_band=PROBLEM.tiles_per_band,
+      m_tiles_per_band=PROBLEM.m_tiles_per_band,
+      band_elements=PROBLEM.band_elements,
+      band_bytes=PROBLEM.band_bytes,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      grid=(PLAN.workers + PLAN.movers,),
+      out_type=jax.ShapeDtypeStruct((PROBLEM.m, PROBLEM.n), a.dtype),
+      num_warps=native_v9_highlevel.NUM_WARPS,
+      backend_options={"schedule_hint": "mfma-schedule"},
+  )
+  return jt.triton_call(
+      packet,
+      partial,
+      kernel=_wait_reduce_kernel,
+      world=PROBLEM.world,
+      epoch_offset=PROBLEM.epoch_offset,
+      band_elements=PROBLEM.band_elements,
+      band_bytes=PROBLEM.band_bytes,
+      block=PLAN.reduce_block,
+      num_programs=PLAN.reduce_programs,
+      extern_libs=cco.extern_libs(),
+      has_side_effect=True,
+      num_warps=4,
+      grid=(PLAN.reduce_programs,),
+      out_type=jax.ShapeDtypeStruct(PROBLEM.output_shape, a.dtype),
+  )
+
+
 def _local_reduce_scatter_flat(a, b, packet):
   partial = jt.triton_call(
       a,
@@ -1125,6 +1225,34 @@ _candidate.def_partition(
 
 
 @custom_partitioning
+def _candidate_two_launch(a, b, packet):
+  marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
+  return (a.T @ b + marker).astype(a.dtype)
+
+
+def _partition_two_launch(mesh, arg_shapes, result_shapes):
+  base_mesh, _, output, shardings = _partition(
+      mesh, arg_shapes, result_shapes
+  )
+  return base_mesh, _local_reduce_scatter_two_launch, output, shardings
+
+
+_candidate_two_launch.def_partition(
+    _partition_two_launch,
+    infer_sharding_from_operands=wgrad._infer_sharding,
+    sharding_rule=(
+        "(device local_rows) input_feature, "
+        "(device local_rows) output_feature, device word -> "
+        "(device local_feature) output_feature"
+    ),
+    reduction_factors=("local_rows",),
+    need_replication_factors=("input_feature", "word"),
+    local_rows=PROBLEM.local_k,
+    local_feature=PROBLEM.rows_per_rank,
+)
+
+
+@custom_partitioning
 def _candidate_flat(a, b, packet):
   marker = packet[0, 0].astype(a.dtype) * jnp.asarray(0, a.dtype)
   return (a.T @ b + marker).astype(a.dtype)
@@ -1247,6 +1375,19 @@ def reduce_scatter(a, b, packet):
   if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
     raise ValueError(f"unsupported CCO packet {packet.shape}")
   return _candidate(a, b, packet)
+
+
+def reduce_scatter_two_launch(a, b, packet):
+  """Returns v9 compute/SDMA followed by one wait/reduce launch."""
+  if a.dtype != jnp.bfloat16 or b.dtype != jnp.bfloat16:
+    raise ValueError("B2 intra-v9 operands must be BF16")
+  if a.shape != (PROBLEM.global_k, PROBLEM.m):
+    raise ValueError(f"unsupported A shape {a.shape}")
+  if b.shape != (PROBLEM.global_k, PROBLEM.n):
+    raise ValueError(f"unsupported B shape {b.shape}")
+  if packet.shape != (PROBLEM.world, cco.PACKET_WORDS):
+    raise ValueError(f"unsupported CCO packet {packet.shape}")
+  return _candidate_two_launch(a, b, packet)
 
 
 def reduce_scatter_flat(a, b, packet):

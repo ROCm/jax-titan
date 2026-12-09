@@ -29,6 +29,7 @@ def main() -> int:
       "--candidate",
       choices=(
           "intra-v9",
+          "two-launch-v9",
           "one-launch-v9",
           "tile-stream-v9",
           "oracle-v9",
@@ -87,6 +88,7 @@ def main() -> int:
     )()
     if args.candidate in (
         "one-launch-v9",
+        "two-launch-v9",
         "tile-stream-v9",
         "oracle-v9",
         "production",
@@ -114,12 +116,14 @@ def main() -> int:
         candidate_function = b2_intra_v9.reduce_scatter_oracle
       elif args.candidate == "one-launch-v9":
         candidate_function = b2_intra_v9.reduce_scatter_one_launch
+      elif args.candidate == "two-launch-v9":
+        candidate_function = b2_intra_v9.reduce_scatter_two_launch
       elif args.candidate == "tile-stream-v9":
         candidate_function = b2_intra_v9.reduce_scatter_tile_stream
       else:
         candidate_function = intra_function
       if (
-          args.candidate == "one-launch-v9"
+          args.candidate in ("one-launch-v9", "two-launch-v9")
           and (stream := os.environ.get("JAX_TITAN_MORI_STREAM"))
       ):
         from jax.experimental.compute_on import compute_on  # pylint: disable=g-import-not-at-top
@@ -235,10 +239,18 @@ def main() -> int:
                   (
                       b2_intra_v9.ONE_FINGERPRINT
                       if args.candidate == "one-launch-v9"
-                      else b2_intra_v9.STREAM_FINGERPRINT
+                      else (
+                          b2_intra_v9.TWO_LAUNCH_FINGERPRINT
+                          if args.candidate == "two-launch-v9"
+                          else b2_intra_v9.STREAM_FINGERPRINT
+                      )
                   )
                   if args.candidate
-                  in ("one-launch-v9", "tile-stream-v9")
+                  in (
+                      "one-launch-v9",
+                      "two-launch-v9",
+                      "tile-stream-v9",
+                  )
                   else b2_intra_v9.FINGERPRINT
               )
           )
