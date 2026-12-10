@@ -156,11 +156,14 @@ the FP32 result, since it adds the eight partial products in FP32 where RCCL
 adds them in BF16. In training it is 1.7% slower than native, with 0.9% more
 energy per token. The second receive slot costs nothing measurable: the
 single-slot protocol it replaced ran at 0.8081 s in the same interleaved
-session. Gate 0 passes against the native run of each pair, with largest
-relative loss differences of 5.6e-5, 1.7e-4 and 4.4e-5, while two native runs
-differ by up to 1.8e-4. The first launch uses 504 of the 512 VGPRs, 256 of
-them accumulation registers, 94 SGPRs and 135,040 bytes of LDS, without
-spills or scratch.
+session. An earlier session measured the single-slot protocol, with machine
+code identical to the development branch's, at 0.8061 s against 0.7975 s
+native (0.989x) and at 1.330 against 1.377 ms for the operator alone
+([results/2026-12-09](results/2026-12-09)). Gate 0 passes against the native
+run of each pair, with largest relative loss differences of 5.6e-5, 1.7e-4
+and 4.4e-5, while two native runs differ by up to 1.8e-4. The first launch
+uses 504 of the 512 VGPRs, 256 of them accumulation registers, 94 SGPRs and
+135,040 bytes of LDS, without spills or scratch.
 
 ```bash
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
