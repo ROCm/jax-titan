@@ -1,0 +1,178 @@
+diff --git a/jax_triton/triton_lib.py b/jax_triton/triton_lib.py
+index 4fd3218..768b9ab 100644
+--- a/jax_triton/triton_lib.py
++++ b/jax_triton/triton_lib.py
+@@ -519,16 +519,88 @@ class CompilationResult:
+ 
+ 
+ def compile_ttir_inplace(
+-    ttir,
++    module,
+     backend: cb.CUDABackend | hb.HIPBackend,
+     options: cb.CUDAOptions | hb.HIPOptions,
+     gpu_target: tc.GPUTarget,
++    language: tc.Language = tc.Language.TRITON,
+ ) -> CompilationResult:
+-  if isinstance(backend, cb.CUDABackend):
+-    return compile_ttir_to_ptx_inplace(ttir, backend, options, gpu_target.arch)
+-  else:
++  """Compiles an AST module through the stages for its source language."""
++  is_cuda = isinstance(backend, cb.CUDABackend)
++  if not is_cuda:
+     assert isinstance(backend, hb.HIPBackend)
+-    return compile_ttir_to_hsaco_inplace(ttir, backend, options)
++
++  metadata: dict[str, Any] = {
++      "target": gpu_target,
++      **options.__dict__,
++  }
++  stages = {}
++  backend.add_stages(stages, options, language)
++  source_ext = "glir" if language == tc.Language.GLUON else "ttir"
++  started = False
++  ttgir = llir = None
++  binary = None
++
++  if options.debug:
++    print(module)
++  for ext, compile_stage in stages.items():
++    if not started:
++      if ext != source_ext:
++        continue
++      started = True
++    try:
++      module = compile_stage(module, metadata)
++    except RuntimeError as e:
++      if hasattr(module, "dump"):
++        module.dump()
++      raise ValueError(f"{ext} compilation stage failed!") from e
++    if options.debug and ext in ("ttgir", "llir", "ptx"):
++      print(module)
++    if ext == "ttgir":
++      ttgir = str(module)
++    elif ext == "llir":
++      llir = str(module)
++    elif is_cuda and ext == "ptx":
++      binary = module
++      break
++    elif not is_cuda and ext == "hsaco":
++      binary = module
++      break
++
++  if ttgir is None or llir is None or binary is None:
++    raise ValueError(
++        f"incomplete Triton compilation for {language}: "
++        f"ttgir={ttgir is not None}, llir={llir is not None}, binary={binary is not None}"
++    )
++  if is_cuda and metadata["tmem_size"] > _TMEM_MAX_SIZE:
++    raise ValueError(
++        f"TMEM size {metadata['tmem_size']} exceeds limit {_TMEM_MAX_SIZE}."
++    )
++
++  if is_cuda:
++    binary_path = binary
++  else:
++    # Triton returns HSACO as bytes, while the jaxlib binding takes its path.
++    fd, binary_path = tempfile.mkstemp(dir=_HSACO_TMPDIR.name)
++    with os.fdopen(fd, "wb") as f:
++      f.write(binary)
++
++  global_scratch_size = metadata.get("global_scratch_size")
++  if global_scratch_size == 0:
++    global_scratch_size = None
++  global_scratch_align = metadata.get("global_scratch_align")
++  if global_scratch_align == 1:
++    global_scratch_align = None
++  return CompilationResult(
++      binary=binary_path,
++      name=metadata["name"],
++      shared_mem_bytes=metadata["shared"],
++      ttgir=ttgir,
++      llir=llir,
++      global_scratch_size=global_scratch_size,
++      global_scratch_align=global_scratch_align,
++      tensordesc_meta=metadata.get("tensordesc_meta", ()),
++  )
+ 
+ 
+ def compile_ttir_to_ptx_inplace(
+@@ -932,8 +1004,10 @@ class TritonFunction:
+ 
+     if isinstance(fn, gl_runtime.GluonJITFunction):
+       ast_source_cls = gl_runtime.GluonASTSource
++      language = tc.Language.GLUON
+     else:
+       ast_source_cls = tc.ASTSource
++      language = tc.Language.TRITON
+     ast_source = ast_source_cls(fn, spec.signature, spec.constants, spec.attrs)
+     module = ast_source.make_ir(
+         gpu_target,
+@@ -945,7 +1019,7 @@ class TritonFunction:
+     ttir = str(module)
+ 
+     compilation_result = compile_ttir_inplace(
+-        module, backend, options, gpu_target
++        module, backend, options, gpu_target, language
+     )
+ 
+     num_warps = backend_options["num_warps"]
+diff --git a/tests/gluon_test.py b/tests/gluon_test.py
+index f7ada66..dd0446c 100644
+--- a/tests/gluon_test.py
++++ b/tests/gluon_test.py
+@@ -14,6 +14,8 @@
+ 
+ """Gluon-specific tests."""
+ 
++from unittest import mock
++
+ from absl.testing import absltest
+ from absl.testing import parameterized
+ import jax
+@@ -23,6 +25,7 @@ from jax._src import test_util as jtu
+ from jax._src.lib import version as jaxlib_version
+ import jax.numpy as jnp
+ import jax_triton as jt
++import jax_triton.triton_lib as triton_lib
+ import numpy as np
+ import triton
+ from triton.experimental import gluon
+@@ -75,6 +78,11 @@ def memcpy_kernel(
+     gl.store(out_ptr + i, value)
+ 
+ 
++@gluon.jit
++def language_probe_kernel(in_ptr, out_ptr):
++  gl.store(out_ptr, gl.load(in_ptr))
++
++
+ def _make_tma_copy_kernel(arch):
+   @gluon.jit
+   def tma_copy_kernel(in_ptr, out_ptr, M: gl.constexpr, N: gl.constexpr):
+@@ -137,6 +145,26 @@ host_desc_tma_copy_blackwell = _make_host_desc_tma_copy_kernel(gl_blackwell)
+ 
+ class GluonTest(parameterized.TestCase):
+ 
++  def test_uses_gluon_compilation_stages(self):
++    languages = []
++    compile_ir = triton_lib.compile_ttir_inplace
++
++    def record_language(*args, **kwargs):
++      languages.append(args[4])
++      return compile_ir(*args, **kwargs)
++
++    with mock.patch.object(
++        triton_lib, "compile_ttir_inplace", side_effect=record_language
++    ):
++      x = jnp.array(42, dtype=jnp.int32)
++      output = jt.triton_call(
++          x, kernel=language_probe_kernel, out_type=jax.typeof(x), grid=1
++      )
++      np.testing.assert_equal(output, x)
++
++    self.assertLen(languages, 1)
++    self.assertEqual(languages[0], triton_lib.tc.Language.GLUON)
++
+   @parameterized.product(dtype=_JAX_DTYPES)
+   def test_copy_scalar(self, dtype):
+     x = jnp.array(42.314, dtype=dtype)

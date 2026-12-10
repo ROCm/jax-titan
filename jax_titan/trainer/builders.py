@@ -54,6 +54,7 @@ from jax_titan.models.config import AdapterConfig
 from jax_titan.trainer.layout import EVAL_STEPS
 from jax_titan.trainer.layout import Layout
 from jax_titan.trainer.layout import make_layout
+from jax_titan.trainer.layout import StepResources
 from jax_titan.trainer.layout import Workload
 
 
@@ -400,6 +401,31 @@ def _flux(args, parallelism, make_optimizer):
   return layout, work
 
 
+def _mori_gluon(args, parallelism) -> StepResources | None:
+  """The CCO runtime of the `mori_gluon` provider as step resources, when the
+  ops policy names the provider and the run is the one it implements: Llama
+  3.1 8B with FSDP over 8 devices, no pipeline and 65,536 tokens per step."""
+  import jax  # pylint: disable=g-import-not-at-top
+  from jax_titan import ops  # pylint: disable=g-import-not-at-top
+
+  policy = ops.current_policy()
+  named = [*policy.prefs.values(), *(p for s in policy.stages.values() for p in s.values())]
+  if not any("mori_gluon" in providers for providers in named):
+    return None
+  if (args.model != "llama3.1-8b" or parallelism.pipeline_parallel != 1
+      or parallelism.fsdp_parallel != 8 or parallelism.tensor_parallel != 1
+      or args.microbatches * args.microbatch_size * args.seq_len != 65536):
+    return None
+  from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
+
+  # custom_partitioning compiles the mori_gluon kernels inside XLA's
+  # partitioner, so JAX's persistent-cache key does not cover them.
+  jax.config.update("jax_enable_compilation_cache", False)
+  runtime = mori.Runtime.create(parallelism.devices, parallelism.meshes[0])
+  print("mori_gluon: CCO runtime on 8 devices, JAX compilation cache off", flush=True)
+  return StepResources((runtime.packet,), mori.bind_resources, runtime.close)
+
+
 def _llama(args, parallelism, make_optimizer):
   """JAX-Titan's Llama on token windows."""
   from jax_titan.models import llama  # pylint: disable=g-import-not-at-top
@@ -426,7 +452,7 @@ def _llama(args, parallelism, make_optimizer):
                      f"not --eval_batch_size={args.eval_batch_size}")
 
   layout = make_layout(args, parallelism, model, make_optimizer(model.decays), tokens, tokens,
-                       split_batch)
+                       split_batch, resources=_mori_gluon(args, parallelism))
   seq = args.seq_len
   tokens_per_step = args.microbatches * args.microbatch_size * seq
   work = Workload(

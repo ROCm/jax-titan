@@ -28,6 +28,9 @@ Create worktrees in `${JAX_TITAN_ROOT}/src` and apply the patches from
 | `jax` | jax-ml/jax main (`6b39d495e5` was tested) | `jaxlib-ifrt-ir-on-pjrt.patch` |
 | `xla` | openxla/xla main at or after `dfca2c9`, which has the ROCm IFRT IR fix ([#52290](https://github.com/openxla/xla/pull/52290); `d23c30982a` was tested) | none |
 | `shardy` | the commit pinned in that XLA's `third_party/shardy/workspace.bzl` (`b6b99997`) | `shardy-mpmd-oss-mlir-import.patch`, `shardy-mpmd-parse-partitioning-options.patch` |
+| `triton` | `gfx950-tutorial-v3.0` (`3b0c7f081`) | none |
+| `mori` | the XLA MORI pin (`994a8c882`) | `mori-local-rdma-headers.patch`, `mori-gluon-cco.patch` |
+| `rdma-core` | v48.0, headers for the MORI build | none |
 
 jax's `MODULE.bazel` can pin an older XLA than the fix; the build script
 overrides it with the `xla` tree, and the Shardy that XLA pins with the
@@ -36,10 +39,15 @@ patched `shardy` tree.
 The operator providers JAX-AITER and JAX-Triton, and the Gluon GEMMs of
 gfx950-gluon-tutorials, are git submodules in `third_party/`, pinned to tested
 commits. JAX-AITER has AITER as its own submodule, which the `triton` provider
-takes AITER's Triton kernels from:
+takes AITER's Triton kernels from. JAX-Triton's pinned commit is its public
+base with `jax-triton-extern-libs.patch` and
+`jax-triton-gluon-language-stages.patch`; while that commit is unpublished,
+`scripts/setup_sources.sh`, which also creates the trees above, checks out the
+base and applies the two patches:
 
 ```bash
-git submodule update --init third_party/jax-triton third_party/gfx950-gluon-tutorials
+scripts/setup_sources.sh
+git submodule update --init third_party/gfx950-gluon-tutorials
 git submodule update --init --recursive third_party/jax-aiter   # with AITER
 ```
 
@@ -78,10 +86,13 @@ pip install --no-deps "https://github.com/ROCm/maxtext/releases/download/te-rocm
 # (prebuilt AITER JIT libraries, about two minutes).
 git submodule update --init --recursive third_party/jax-aiter
 scripts/build_jax_aiter.sh
-# Optional, for the Triton and Gluon operators: Triton from PyPI, which has the
-# AMD backend and Gluon, and JAX-Triton from its submodule.
-pip install "triton==3.9.0"
+# Optional, for the Triton and Gluon operators: the unpatched gfx950 tutorial
+# compiler with its MFMA scheduler, and JAX-Triton from its submodule.
+scripts/build_triton.sh
 pip install --no-deps -e third_party/jax-triton
+# Optional, for the single-node mori_gluon FSDP provider: CCO with SDMA and
+# one-process multi-GPU support. The script uses the pinned rdma-core headers.
+scripts/build_mori.sh
 ```
 
 `--system-site-packages` exposes the container's TheRock `rocm` wheels. In
