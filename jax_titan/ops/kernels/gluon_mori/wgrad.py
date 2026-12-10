@@ -10,6 +10,11 @@ and scattered over M, in two launches on XLA's GPU stream 1:
    without waiting for the copy.
 2. 128 CTAs wait for both chunks from every peer, then add the local band and
    the seven received bands in FP32 into the BF16 output band.
+
+Calls alternate between two slots of receive bands. A peer writes a slot
+again two calls later, only after its own reduction of the call in between,
+which waits for this rank's puts of that call; this rank issues those only
+after its reduction of the earlier call has read the slot.
 """
 
 from __future__ import annotations
@@ -35,9 +40,10 @@ from jax_titan.ops.kernels.gluon_mori import v9
 class Problem:
   """An exact distributed ``A[K,M].T @ B[K,N]`` and its CCO arena layout.
 
-  From offset 0, each rank's arena holds the band of its output rows received
-  from each source rank, then one row counter per M tile, one epoch counter
-  and one SDMA lock per rank.
+  From offset 0, each rank's arena holds two slots, used by alternate calls,
+  of the band of its output rows received from each source rank; then one row
+  counter per M tile, the count of finished calls, one SDMA lock per rank and
+  the count of reduction CTAs that finished the current call.
   """
 
   name: str
@@ -48,7 +54,7 @@ class Problem:
   block_m: int = v9.BLOCK_M
   block_n: int = v9.BLOCK_N
   block_k: int = v9.BLOCK_K
-  arena_bytes: int = 128 * 1024 * 1024
+  arena_bytes: int = 256 * 1024 * 1024
 
   def __post_init__(self):
     values = (
@@ -72,8 +78,8 @@ class Problem:
       raise ValueError(f"{self.name}: local K must divide BLOCK_K")
     if self.rows_per_rank % self.block_m:
       raise ValueError(f"{self.name}: each FSDP band must divide BLOCK_M")
-    if self.m_tiles * 4 > self.epoch_offset - self.done_offset:
-      raise ValueError(f"{self.name}: row counters overlap the epochs")
+    if self.m_tiles * 4 > self.calls_offset - self.done_offset:
+      raise ValueError(f"{self.name}: row counters overlap the call count")
     if self.required_arena_bytes > self.arena_bytes:
       raise ValueError(f"{self.name}: arena layout exceeds its allocation")
 
@@ -122,20 +128,28 @@ class Problem:
     return self.world * self.band_bytes
 
   @property
-  def done_offset(self) -> int:
-    return self.staging_bytes + 256
+  def receive_bytes(self) -> int:
+    return 2 * self.staging_bytes
 
   @property
-  def epoch_offset(self) -> int:
+  def done_offset(self) -> int:
+    return self.receive_bytes + 256
+
+  @property
+  def calls_offset(self) -> int:
     return self.done_offset + 64
 
   @property
   def lock_offset(self) -> int:
-    return self.epoch_offset + 256
+    return self.calls_offset + 256
+
+  @property
+  def reduced_offset(self) -> int:
+    return self.lock_offset + 256
 
   @property
   def required_arena_bytes(self) -> int:
-    return self.lock_offset + self.world * 4
+    return self.reduced_offset + 4
 
   @property
   def output_shape(self) -> tuple[int, int]:
@@ -170,10 +184,9 @@ def _epilogue_sdma_kernel(
     num_xcds: gl.constexpr,
     grid_mn: gl.constexpr,
     group_size_m: gl.constexpr,
-    world: gl.constexpr,
     workers: gl.constexpr,
     row_done_offset: gl.constexpr,
-    epoch_offset: gl.constexpr,
+    calls_offset: gl.constexpr,
     lock_offset: gl.constexpr,
     n_tiles: gl.constexpr,
     chunks_per_band: gl.constexpr,
@@ -181,6 +194,7 @@ def _epilogue_sdma_kernel(
     chunk_bytes: gl.constexpr,
     band_elements: gl.constexpr,
     band_bytes: gl.constexpr,
+    staging_bytes: gl.constexpr,
 ):
   """Submits each row chunk from the CTA that retires its final tile."""
   program = gl.program_id(0)
@@ -191,17 +205,12 @@ def _epilogue_sdma_kernel(
   row_done = (local_ptr + row_done_offset).to(
       gl.pointer_type(gl.uint32), bitcast=True
   )
-  epochs = (local_ptr + epoch_offset).to(
-      gl.pointer_type(gl.uint32), bitcast=True
+  calls = (local_ptr + calls_offset).to(
+      gl.pointer_type(gl.uint64), bitcast=True
   )
   locks = (local_ptr + lock_offset).to(
       gl.pointer_type(gl.uint32), bitcast=True
   )
-
-  if program < world:
-    gl.atomic_add(
-        epochs + program, 1, sem="acq_rel", scope="sys"
-    )
 
   tile_id = program
   while tl.condition(tile_id < grid_mn, disable_licm=True):
@@ -227,13 +236,14 @@ def _epilogue_sdma_kernel(
         )
         + 1
     )
-    if completed % n_tiles == 0:
+    if completed == n_tiles:
       gl.atomic_add(
           row_done + pid_m, 0, sem="acquire", scope="gpu"
       )
       destination_rank = pid_m // chunks_per_band
       chunk = pid_m % chunks_per_band
       if destination_rank != rank:
+        slot = (gl.load(calls) % 2).to(gl.int32)
         while gl.atomic_xchg(
             locks + destination_rank,
             1,
@@ -244,7 +254,7 @@ def _epilogue_sdma_kernel(
         destination = gluon_cco.Window.lsa_ptr(
             window,
             destination_rank,
-            rank * band_bytes + chunk * chunk_bytes,
+            slot * staging_bytes + rank * band_bytes + chunk * chunk_bytes,
         )
         source = (
             output_ptr
@@ -277,29 +287,36 @@ def _wait_reduce_kernel(
     partial,
     output,
     world: tl.constexpr,
-    epoch_offset: tl.constexpr,
-    signals_per_epoch: tl.constexpr,
+    row_done_offset: tl.constexpr,
+    calls_offset: tl.constexpr,
+    reduced_offset: tl.constexpr,
+    m_tiles: tl.constexpr,
+    signals_per_call: tl.constexpr,
     band_elements: tl.constexpr,
     band_bytes: tl.constexpr,
+    staging_bytes: tl.constexpr,
     block: tl.constexpr,
     num_programs: tl.constexpr,
 ):
-  """Waits for every peer's chunks, then sums the eight copies of the band."""
+  """Waits for every peer's chunks and sums the eight copies of the band.
+
+  The last CTA to finish ends the call: it resets the row counters and the
+  CTA count for the next call, then counts the call.
+  """
   pid = tl.program_id(0)
   dev_comm = cco.packet_u64(packet, 0)
   window = cco.packet_u64(packet, 2)
   local_ptr = cco.packet_u64(packet, 4)
   rank = tl.load(packet + 6).to(tl.int32)
-  epochs = (local_ptr + epoch_offset).to(
-      tl.pointer_type(tl.uint32), bitcast=True
+  calls = (local_ptr + calls_offset).to(
+      tl.pointer_type(tl.uint64), bitcast=True
   )
-  expected = (
-      tl.load(epochs + rank).to(tl.uint64) * signals_per_epoch
-  )
+  call = tl.load(calls)
+  expected = (call + 1) * signals_per_call
   for source in tl.static_range(0, world):
     if source != rank:
       cco.wait_sdma_acquire(dev_comm, source, expected)
-  local_base = cco.window_lsa_ptr(window, rank, 0)
+  slot_base = cco.window_lsa_ptr(window, rank, 0) + (call % 2) * staging_bytes
   tiles = tl.cdiv(band_elements, num_programs * block)
   for tile_id in tl.range(0, tiles):
     offsets = (
@@ -312,7 +329,7 @@ def _wait_reduce_kernel(
         partial + own_offsets, mask=mask, other=0.0
     ).to(tl.float32)
     for source in tl.static_range(0, world):
-      remote_base = local_base + source * band_bytes
+      remote_base = slot_base + source * band_bytes
       source_ptr = remote_base.to(
           tl.pointer_type(tl.bfloat16), bitcast=True
       )
@@ -321,6 +338,17 @@ def _wait_reduce_kernel(
       ).to(tl.float32)
       acc += tl.where(source == rank, 0.0, value)
     tl.store(output + offsets, acc.to(tl.bfloat16), mask=mask)
+  reduced = (local_ptr + reduced_offset).to(
+      tl.pointer_type(tl.uint32), bitcast=True
+  )
+  if tl.atomic_add(reduced, 1, sem="acq_rel", scope="gpu") == num_programs - 1:
+    row_done = (local_ptr + row_done_offset).to(
+        tl.pointer_type(tl.uint32), bitcast=True
+    )
+    for row in tl.static_range(0, m_tiles):
+      tl.store(row_done + row, 0)
+    tl.store(reduced, 0)
+    tl.store(calls, call + 1)
 
 
 def _local_partial(a, b, packet):
@@ -338,10 +366,9 @@ def _local_partial(a, b, packet):
       num_xcds=v9.NUM_XCDS,
       grid_mn=GATE_UP.grid_mn,
       group_size_m=GROUP_SIZE_M,
-      world=GATE_UP.world,
       workers=WORKERS,
       row_done_offset=GATE_UP.done_offset,
-      epoch_offset=GATE_UP.epoch_offset,
+      calls_offset=GATE_UP.calls_offset,
       lock_offset=GATE_UP.lock_offset,
       n_tiles=GATE_UP.n_tiles,
       chunks_per_band=GATE_UP.chunks_per_band,
@@ -349,6 +376,7 @@ def _local_partial(a, b, packet):
       chunk_bytes=GATE_UP.chunk_bytes,
       band_elements=GATE_UP.band_elements,
       band_bytes=GATE_UP.band_bytes,
+      staging_bytes=GATE_UP.staging_bytes,
       extern_libs=cco.extern_libs(),
       has_side_effect=True,
       grid=(WORKERS,),
@@ -364,10 +392,14 @@ def _local_wait_reduce(partial, packet):
       partial,
       kernel=_wait_reduce_kernel,
       world=GATE_UP.world,
-      epoch_offset=GATE_UP.epoch_offset,
-      signals_per_epoch=GATE_UP.chunks_per_band,
+      row_done_offset=GATE_UP.done_offset,
+      calls_offset=GATE_UP.calls_offset,
+      reduced_offset=GATE_UP.reduced_offset,
+      m_tiles=GATE_UP.m_tiles,
+      signals_per_call=GATE_UP.chunks_per_band,
       band_elements=GATE_UP.band_elements,
       band_bytes=GATE_UP.band_bytes,
+      staging_bytes=GATE_UP.staging_bytes,
       block=REDUCE_BLOCK,
       num_programs=REDUCERS,
       extern_libs=cco.extern_libs(),

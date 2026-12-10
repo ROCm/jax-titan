@@ -103,6 +103,13 @@ partial products with MORI CCO's SDMA engines instead of RCCL:
    arrived, then add the GPU's own band and the seven received ones in FP32
    and write its BF16 shard of the gradient.
 
+Calls alternate between two slots of received bands in the arena. A GPU
+writes a peer's slot again only two calls later, and before that its own
+reduction of the call in between must have received the peer's chunks of
+that call, which the peer sends only after its reduction of the earlier call
+has read the slot. No chunk can therefore overwrite a band that is still
+being read, with no acknowledgment and no added wait.
+
 Both launches run in one `compute_on("gpu_stream:1")` region, so XLA overlaps
 them with the rest of the backward pass, and `custom_partitioning` gives the
 result the row sharding that XLA's reduce-scatter gives. The gradients of the
@@ -112,21 +119,15 @@ Train with `--ops=swiglu=mori_gluon` on `llama3.1-8b` at 65,536 tokens per
 step, with FSDP over the 8 GPUs of one node with 256 CUs each, which a run on
 8 GPUs gets without flags of parallelism, after `scripts/build_triton.sh` and
 `scripts/build_mori.sh` ([getting_started.md](getting_started.md#4-python-environment)).
-The trainer then creates one CCO communicator, SDMA queue and 128 MiB
+The trainer then creates one CCO communicator, SDMA queue and 256 MiB
 symmetric arena per GPU (`jax_titan.ops.providers.mori.Runtime`), passes
 their device packet to each step, and turns off JAX's persistent compilation
 cache, whose key does not cover the kernels that `custom_partitioning`
 compiles. Any other run, and any other call of `swiglu`, stays native.
 
-Limits:
-
-- One node and one shape. Another shape needs its own tile grid and arena
-  layout (`wgrad.Problem`); more nodes need CCO's network transport.
-- No reader acknowledges a band before a peer's next call overwrites it. A
-  GPU starts its next call only after its own reduction, which waits for
-  every peer's chunks, and writes a peer's band again only after computing a
-  whole chunk, which takes longer than the reduction that reads the band.
-  That ordering is a timing margin, not a protocol.
+The operator covers one node and one shape. Another shape needs its own tile
+grid and arena layout (`wgrad.Problem`), and more nodes need CCO's network
+transport.
 
 ## Results
 
@@ -136,28 +137,30 @@ to be filled in from `compare_gemm_backends.sh`.
 On 8 MI355X, `mori_gluon` against native XLA for Llama 3.1 8B with FSDP at
 65,536 tokens per step: three interleaved 10-step runs of each, each reported
 over its last five steps (per-step records in
-[results/2026-12-09](results/2026-12-09)), and the operator alone with
-`scripts/mori_wgrad_bench.py --iters=40 --correctness_repeats=5`. The stack is
-jax 0.12.1 built from the pinned sources, the unpatched gfx950 tutorial Triton
-`3b0c7f081`, JAX-Triton `4002f98` and MORI `994a8c882` with its two patches.
+[results/2026-12-10](results/2026-12-10)), and the operator alone with
+`scripts/mori_wgrad_bench.py --iters=40 --correctness_repeats=5`, the median
+of three runs. The stack is jax 0.12.1 built from the pinned sources, the
+unpatched gfx950 tutorial Triton `3b0c7f081`, JAX-Triton `4002f98` and MORI
+`994a8c882` with its two patches.
 
 | | Native (hipBLASLt and RCCL) | `mori_gluon` |
 |---|---|---|
-| Training step, median of the three p50s | 0.7975 s | 0.8061 s (0.989x) |
-| Tokens per second | 82,176 | 81,301 |
-| GPU energy per token | 0.1133 J | 0.1142 J |
-| Gate-weight gradient alone, p50 | 1.377 ms | 1.330 ms (1.04x) |
+| Training step, median of the three p50s | 0.7939 s | 0.8076 s (0.983x) |
+| Tokens per second | 82,549 | 81,146 |
+| GPU energy per token | 0.1135 J | 0.1145 J |
+| Gate-weight gradient alone, p50 | 1.394 ms | 1.336 ms (1.04x) |
 | Its relative L2 error against FP32 | 4.0e-3 | 2.3e-3 |
 
 The operator alone is 1.04x faster than hipBLASLt with RCCL, and closer to
 the FP32 result, since it adds the eight partial products in FP32 where RCCL
-adds them in BF16. In training it is 1.1% slower than native, with 0.8% more
-energy per token; the same kernels measured the same ratio on the development
-branch (0.8172 against 0.8082 s). Gate 0 passes against the native run of
-each pair, with largest relative loss differences of 1.3e-4, 1.5e-4 and
-5.5e-5, while two native runs differ by up to 1.9e-4. The first launch uses
-504 of the 512 VGPRs, 256 of them accumulation registers, 91 SGPRs and
-135,040 bytes of LDS, without spills or scratch.
+adds them in BF16. In training it is 1.7% slower than native, with 0.9% more
+energy per token. The second receive slot costs nothing measurable: the
+single-slot protocol it replaced ran at 0.8081 s in the same interleaved
+session. Gate 0 passes against the native run of each pair, with largest
+relative loss differences of 5.6e-5, 1.7e-4 and 4.4e-5, while two native runs
+differ by up to 1.8e-4. The first launch uses 504 of the 512 VGPRs, 256 of
+them accumulation registers, 94 SGPRs and 135,040 bytes of LDS, without
+spills or scratch.
 
 ```bash
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \

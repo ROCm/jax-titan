@@ -27,6 +27,55 @@ def _wgrad():
   return wgrad
 
 
+_ROWS = jax.sharding.PartitionSpec(parallel.DATA_AXIS, None)
+
+
+def _gpu_mesh():
+  devices = jax.devices()[:8]
+  mesh = jax.sharding.Mesh(
+      np.asarray(devices).reshape(8, 1),
+      (parallel.DATA_AXIS, parallel.TENSOR_AXIS),
+  )
+  return devices, mesh, jax.sharding.NamedSharding(mesh, _ROWS)
+
+
+def _pattern(sharding, columns, row_period, column_period):
+  return jax.jit(
+      lambda: (
+          1.0
+          + (jnp.arange(65536, dtype=jnp.float32)[:, None] % row_period) * 0.01
+          + (jnp.arange(columns, dtype=jnp.float32)[None, :] % column_period) * 0.005
+      ).astype(jnp.bfloat16) * jnp.asarray(0.001, jnp.bfloat16),
+      out_shardings=sharding,
+  )()
+
+
+def _fp32_reduce_scatter(mesh, sharding):
+  return jax.jit(
+      jax.shard_map(
+          lambda local_x, local_dy: jax.lax.psum_scatter(
+              local_x.astype(jnp.float32).T @ local_dy.astype(jnp.float32),
+              parallel.DATA_AXIS,
+              scatter_dimension=0,
+              tiled=True,
+          ),
+          mesh=mesh,
+          in_specs=(_ROWS, _ROWS),
+          out_specs=_ROWS,
+          check_vma=False,
+      ),
+      out_shardings=sharding,
+  )
+
+
+def _assert_close(actual, expected):
+  actual = actual.astype(jnp.float32)
+  rel_l2 = jnp.linalg.norm(actual - expected) / jnp.linalg.norm(expected)
+  max_rel = jnp.max(jnp.abs(actual - expected) / jnp.abs(expected))
+  assert float(rel_l2) < 2.5e-3
+  assert float(max_rel) <= 2**-7
+
+
 def test_mori_gluon_falls_back_without_an_fsdp_runtime():
   ops.set_policy("swiglu=mori_gluon")
   x = jnp.ones((2, 8), jnp.bfloat16)
@@ -52,9 +101,11 @@ def test_gate_up_geometry_and_arena_layout():
   assert problem.chunk_bytes == 7_340_032
   assert problem.band_bytes == 14_680_064
   assert problem.staging_bytes == 117_440_512
-  assert (problem.done_offset, problem.epoch_offset, problem.lock_offset) == (
-      117_440_768, 117_440_832, 117_441_088)
-  assert problem.required_arena_bytes <= problem.arena_bytes == 128 * 1024 * 1024
+  assert problem.receive_bytes == 2 * problem.staging_bytes
+  offsets = (problem.done_offset, problem.calls_offset, problem.lock_offset,
+             problem.reduced_offset)
+  assert offsets == (234_881_280, 234_881_344, 234_881_600, 234_881_856)
+  assert problem.required_arena_bytes <= problem.arena_bytes == 256 * 1024 * 1024
   assert (wgrad.WORKERS, wgrad.REDUCERS, wgrad.REDUCE_BLOCK) == (256, 128, 1024)
   with pytest.raises(ValueError, match="arena layout exceeds"):
     wgrad.Problem("wide", global_k=65536, m=4096, n=28672)
@@ -96,29 +147,12 @@ def test_swiglu_vjp_routes_only_the_gate_gradient(monkeypatch):
 
 
 @pytest.mark.gpu(8)
-def test_mori_gluon_wgrad_matches_fp32_over_reused_epochs():
+def test_mori_gluon_wgrad_matches_fp32_over_repeated_calls():
   wgrad = _wgrad()
   pytest.importorskip("mori.cco")
   from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
 
-  devices = jax.devices()[:8]
-  mesh = jax.sharding.Mesh(
-      np.asarray(devices).reshape(8, 1),
-      (parallel.DATA_AXIS, parallel.TENSOR_AXIS),
-  )
-  rows = jax.sharding.PartitionSpec(parallel.DATA_AXIS, None)
-  sharding = jax.sharding.NamedSharding(mesh, rows)
-
-  def pattern(columns, row_period, column_period):
-    return jax.jit(
-        lambda: (
-            1.0
-            + (jnp.arange(65536, dtype=jnp.float32)[:, None] % row_period) * 0.01
-            + (jnp.arange(columns, dtype=jnp.float32)[None, :] % column_period) * 0.005
-        ).astype(jnp.bfloat16) * jnp.asarray(0.001, jnp.bfloat16),
-        out_shardings=sharding,
-    )()
-
+  devices, mesh, sharding = _gpu_mesh()
   # custom_partitioning compiles the kernels inside XLA's partitioner, so
   # JAX's persistent-cache key does not cover them. JAX decides whether to use
   # the cache once per process unless the cache is reset.
@@ -127,43 +161,67 @@ def test_mori_gluon_wgrad_matches_fp32_over_reused_epochs():
   compilation_cache.reset_cache()
   runtime = mori.Runtime.create(devices, mesh)
   try:
-    x = pattern(4096, 17, 13)
-    dy = pattern(14336, 19, 11)
+    x = _pattern(sharding, 4096, 17, 13)
+    dy = _pattern(sharding, 14336, 19, 11)
     fused = jax.jit(
         wgrad.reduce_scatter, out_shardings=sharding
     ).lower(x, dy, runtime.packet).compile()
     hlo = fused.as_text()
     assert hlo.count('custom_call_target="triton_kernel_call_ffi"') == 2
     assert "reduce-scatter" not in hlo
-    reference = jax.jit(
-        jax.shard_map(
-            lambda local_x, local_dy: jax.lax.psum_scatter(
-                local_x.astype(jnp.float32).T @ local_dy.astype(jnp.float32),
-                parallel.DATA_AXIS,
-                scatter_dimension=0,
-                tiled=True,
-            ),
-            mesh=mesh,
-            in_specs=(rows, rows),
-            out_specs=rows,
-            check_vma=False,
-        ),
-        out_shardings=sharding,
-    )
-    # Each scale is a new epoch on the same arena; a chunk read before its
+    reference = _fp32_reduce_scatter(mesh, sharding)
+    # Each scale is a new call on the same arena; a chunk read before its
     # SDMA lands would be off by far more than one BF16 ulp (2**-7).
     for scale in (1.0, 0.5, -2.0, 1.0):
       scaled = jax.jit(
           lambda value, scale=scale: value * jnp.asarray(scale, value.dtype),
           out_shardings=sharding,
       )(x)
-      expected = reference(scaled, dy)
-      actual = fused(scaled, dy, runtime.packet).astype(jnp.float32)
-      rel_l2 = jnp.linalg.norm(actual - expected) / jnp.linalg.norm(expected)
-      max_rel = jnp.max(jnp.abs(actual - expected) / jnp.abs(expected))
-      assert float(rel_l2) < 2.5e-3
-      assert float(max_rel) <= 2**-7
+      _assert_close(fused(scaled, dy, runtime.packet), reference(scaled, dy))
   finally:
     runtime.close()
     jax.config.update("jax_enable_compilation_cache", cache)
     compilation_cache.reset_cache()
+
+
+@pytest.mark.gpu(8)
+def test_mori_gluon_wgrad_keeps_bands_a_late_rank_still_reads():
+  wgrad = _wgrad()
+  pytest.importorskip("mori.cco")
+  from jax_titan.ops.providers import mori  # pylint: disable=g-import-not-at-top
+
+  devices, mesh, sharding = _gpu_mesh()
+
+  def after(packet, value):
+    # Adds zero, but no launch that takes the result can run before `value`.
+    return packet + jnp.isnan(value[0, 0]).astype(packet.dtype)
+
+  def two_calls(a, b_first, b_second, packet):
+    # pylint: disable=protected-access
+    partial = wgrad._local_partial(a, b_first, packet)
+    # Rank 0 alone reduces late, so its peers start the second call and put
+    # its chunks into rank 0's arena while rank 0 has not yet read the first.
+    spins = jnp.where(jax.lax.axis_index(parallel.DATA_AXIS) == 0, 48, 0)
+    delay = jax.lax.fori_loop(
+        0, spins, lambda _, v: jnp.tanh(v @ v * 1e-3),
+        partial[:, :4096].astype(jnp.float32))
+    first = wgrad._local_wait_reduce(partial, after(packet, delay))
+    second = wgrad._local_reduce_scatter(a, b_second, after(packet, first))
+    return first, second
+
+  runtime = mori.Runtime.create(devices, mesh)
+  try:
+    x = _pattern(sharding, 4096, 17, 13)
+    dy = _pattern(sharding, 14336, 19, 11)
+    dy_twice = jax.jit(
+        lambda value: value * jnp.asarray(2, value.dtype), out_shardings=sharding
+    )(dy)
+    program = jax.jit(jax.shard_map(
+        two_calls, mesh=mesh, in_specs=(_ROWS,) * 4, out_specs=(_ROWS, _ROWS),
+        check_vma=False))
+    first, second = program(x, dy, dy_twice, runtime.packet)
+    reference = _fp32_reduce_scatter(mesh, sharding)
+    _assert_close(first, reference(x, dy))
+    _assert_close(second, reference(x, dy_twice))
+  finally:
+    runtime.close()
