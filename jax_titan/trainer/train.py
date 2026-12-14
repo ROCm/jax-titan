@@ -549,7 +549,8 @@ def main(argv=None, listeners=()):
 
   t0 = time.time()
   ops.reset_selections()
-  lowered = layout.step.lower(params, opt_states, *frozen, layout.input_spec, layout.target_spec)
+  lowered = layout.step.lower(
+      params, opt_states, *frozen, *layout.resources, layout.input_spec, layout.target_spec)
   t1 = time.time()
   compiled = lowered.compile()
   t2 = time.time()
@@ -657,7 +658,8 @@ def main(argv=None, listeners=()):
       return layout.put_batch(rng.integers(0, work.vocab_size, (batch, seq + 1), dtype=np.int32))
 
     for _ in range(args.synthetic_warmup):
-      params, opt_states, _, _ = compiled(params, opt_states, *frozen, *synthetic(num_mb * mb))
+      params, opt_states, _, _ = compiled(
+          params, opt_states, *frozen, *layout.resources, *synthetic(num_mb * mb))
     if load_eval or eval_batches:
       placed = synthetic(eval_batch)
       compiled_eval = layout.eval_step.lower(params, *frozen, *placed).compile()
@@ -686,7 +688,7 @@ def main(argv=None, listeners=()):
         watchdog.start(step)
       with jax.profiler.StepTraceAnnotation("train_step", step_num=step):
         params, opt_states, loss, grad_norm = compiled(
-            params, opt_states, *frozen, tokens, targets)
+            params, opt_states, *frozen, *layout.resources, tokens, targets)
         loss, grad_norm = float(loss), float(grad_norm)
       if watchdog:
         watchdog.stop()
@@ -777,6 +779,8 @@ def main(argv=None, listeners=()):
   finally:
     if power_sampler:
       power_sampler.stop()
+    if layout.close:
+      layout.close()
     log.event("end", status=status, steps_done=done - start,
               **({"target_reached": reached} if args.target_eval_loss else {}))
     log.close()

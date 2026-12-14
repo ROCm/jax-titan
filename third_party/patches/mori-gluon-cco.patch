@@ -1,0 +1,304 @@
+diff --git a/python/mori/ir/gluon/__init__.py b/python/mori/ir/gluon/__init__.py
+new file mode 100644
+index 00000000..1d1d123b
+--- /dev/null
++++ b/python/mori/ir/gluon/__init__.py
+@@ -0,0 +1,4 @@
++# Copyright © Advanced Micro Devices, Inc. All rights reserved.
++# MIT License
++"""MORI device bindings for Triton Gluon kernels."""
++
+diff --git a/python/mori/ir/gluon/cco/__init__.py b/python/mori/ir/gluon/cco/__init__.py
+new file mode 100644
+index 00000000..e4828d22
+--- /dev/null
++++ b/python/mori/ir/gluon/cco/__init__.py
+@@ -0,0 +1,16 @@
++# Copyright © Advanced Micro Devices, Inc. All rights reserved.
++# MIT License
++"""Gluon bindings for MORI CCO LSA and SDMA device calls."""
++
++from .ops import *  # noqa: F401,F403
++from .ops import __all__ as _ops_all
++from .handles import DevComm, Sdma, Window
++from .runtime import get_cco_extern_libs, get_extern_libs
++
++__all__ = _ops_all + [
++    "DevComm",
++    "Window",
++    "Sdma",
++    "get_extern_libs",
++    "get_cco_extern_libs",
++]
+diff --git a/python/mori/ir/gluon/cco/handles.py b/python/mori/ir/gluon/cco/handles.py
+new file mode 100644
+index 00000000..024eb8e6
+--- /dev/null
++++ b/python/mori/ir/gluon/cco/handles.py
+@@ -0,0 +1,133 @@
++# Copyright © Advanced Micro Devices, Inc. All rights reserved.
++# MIT License
++"""Method-group facades for MORI CCO calls inside Gluon kernels."""
++
++from triton.experimental import gluon
++from triton.experimental.gluon import language as gl
++
++from mori.cco.device.ops import CoopScope, SdmaFlags
++
++from . import ops as raw
++
++_COOP_THREAD = gl.constexpr(CoopScope.THREAD)
++_COOP_WARP = gl.constexpr(CoopScope.WARP)
++_COOP_BLOCK = gl.constexpr(CoopScope.BLOCK)
++_FLAG_AGGREGATE = gl.constexpr(SdmaFlags.AGGREGATE)
++_FLAG_SIGNAL_PER_COPY = gl.constexpr(SdmaFlags.SIGNAL_PER_COPY)
++_FLAG_LOCAL_SIGNAL = gl.constexpr(SdmaFlags.LOCAL_SIGNAL)
++_FLAG_REMOTE_SIGNAL = gl.constexpr(SdmaFlags.REMOTE_SIGNAL)
++_FLAG_SAME_QUEUE = gl.constexpr(SdmaFlags.SAME_QUEUE)
++
++
++@gluon.jit
++def _sdma_put_ptr(
++    dev_comm,
++    peer,
++    dst,
++    src,
++    nbytes,
++    qid=0,
++    coop: gl.constexpr = _COOP_THREAD,
++    local_signal: gl.constexpr = False,
++    remote_signal: gl.constexpr = False,
++    aggregate: gl.constexpr = False,
++    signal_per_copy: gl.constexpr = False,
++    same_queue: gl.constexpr = False,
++):
++    gl.static_assert(
++        coop == _COOP_THREAD or coop == _COOP_WARP or coop == _COOP_BLOCK,
++        "SDMA coop must be CoopScope.THREAD, WARP, or BLOCK",
++    )
++    gl.static_assert(
++        not same_queue or coop == _COOP_THREAD,
++        "SDMA same_queue requires CoopScope.THREAD",
++    )
++    flags: gl.constexpr = (
++        (_FLAG_LOCAL_SIGNAL if local_signal else 0)
++        | (_FLAG_REMOTE_SIGNAL if remote_signal else 0)
++        | (_FLAG_AGGREGATE if aggregate else 0)
++        | (_FLAG_SIGNAL_PER_COPY if signal_per_copy else 0)
++        | (_FLAG_SAME_QUEUE if same_queue else 0)
++    )
++    if coop == _COOP_THREAD:
++        raw.sdma_put_ptr_thread(
++            dev_comm, peer, dst, src, nbytes, qid, flags
++        )
++    elif coop == _COOP_WARP:
++        raw.sdma_put_ptr_warp(
++            dev_comm, peer, dst, src, nbytes, qid, flags
++        )
++    else:
++        raw.sdma_put_ptr_block(
++            dev_comm, peer, dst, src, nbytes, qid, flags
++        )
++
++
++@gluon.jit
++def _sdma_put(
++    dev_comm,
++    peer,
++    dst_win,
++    dst_off,
++    src_win,
++    src_off,
++    nbytes,
++    qid=0,
++    coop: gl.constexpr = _COOP_THREAD,
++    local_signal: gl.constexpr = False,
++    remote_signal: gl.constexpr = False,
++    aggregate: gl.constexpr = False,
++    signal_per_copy: gl.constexpr = False,
++    same_queue: gl.constexpr = False,
++):
++    _sdma_put_ptr(
++        dev_comm,
++        peer,
++        raw.lsa_ptr(dst_win, peer, dst_off),
++        raw.local_ptr(src_win, src_off),
++        nbytes,
++        qid,
++        coop,
++        local_signal,
++        remote_signal,
++        aggregate,
++        signal_per_copy,
++        same_queue,
++    )
++
++
++@gluon.jit
++def _sdma_quiet(dev_comm, peer, coop: gl.constexpr = _COOP_THREAD):
++    if coop == _COOP_THREAD:
++        raw.sdma_quiet_thread(dev_comm, peer)
++    elif coop == _COOP_WARP:
++        raw.sdma_quiet_warp(dev_comm, peer)
++    else:
++        raw.sdma_quiet_block(dev_comm, peer)
++
++
++class Window:
++    lsa_ptr = staticmethod(raw.lsa_ptr)
++    local_ptr = staticmethod(raw.local_ptr)
++
++
++class DevComm:
++    rank = staticmethod(raw.devcomm_rank)
++    world_size = staticmethod(raw.devcomm_world_size)
++    lsa_rank = staticmethod(raw.devcomm_lsa_rank)
++    lsa_size = staticmethod(raw.devcomm_lsa_size)
++
++
++class Sdma:
++    put = staticmethod(_sdma_put)
++    put_ptr = staticmethod(_sdma_put_ptr)
++    quiet = staticmethod(_sdma_quiet)
++    quiet_queue = staticmethod(raw.sdma_quiet_queue)
++    commit_thread = staticmethod(raw.sdma_commit_thread)
++    commit_warp = staticmethod(raw.sdma_commit_warp)
++    commit_block = staticmethod(raw.sdma_commit_block)
++    wait_signal = staticmethod(raw.sdma_wait_signal)
++    signal_slot = staticmethod(raw.sdma_signal_slot)
++
++
++__all__ = ["DevComm", "Window", "Sdma", "CoopScope", "SdmaFlags"]
+diff --git a/python/mori/ir/gluon/cco/ops.py b/python/mori/ir/gluon/cco/ops.py
+new file mode 100644
+index 00000000..42ec1592
+--- /dev/null
++++ b/python/mori/ir/gluon/cco/ops.py
+@@ -0,0 +1,103 @@
++# Copyright © Advanced Micro Devices, Inc. All rights reserved.
++# MIT License
++"""Gluon builtins for the scalar MORI CCO device ABI."""
++
++from triton.experimental.gluon import language as gl
++from triton.experimental.gluon.language import _core as gl_core
++from triton.language import core as tl_core
++
++from mori.cco.device.ops import (
++    CCO_DEVICE_FUNCTIONS,
++    CoopScope,
++    SdmaFlags,
++    SdmaOptFlags,
++    SignalOp,
++    ThreadMode,
++)
++
++_LIB_NAME = "libmori_cco_device"
++_TYPE_MAP = {
++    "int32": gl.int32,
++    "uint64": gl.uint64,
++}
++
++
++def _set_name(fn, name: str, meta: dict) -> None:
++    fn.__name__ = name
++    fn.__qualname__ = name
++    fn.__doc__ = f"Gluon extern for ``{meta['symbol']}``."
++    if hasattr(fn, "fn"):
++        fn.fn.__name__ = name
++        fn.fn.__qualname__ = name
++        fn.fn.__doc__ = fn.__doc__
++
++
++def _make_extern(name: str, meta: dict):
++    symbol = meta["symbol"]
++    arg_types = tuple(_TYPE_MAP[arg] for arg in meta["args"])
++    ret_type = _TYPE_MAP[meta["ret"]]
++    is_pure = meta.get("pure", False)
++
++    @gl_core.builtin
++    def _fn(
++        *args,
++        _semantic=None,
++        _sym=symbol,
++        _at=arg_types,
++        _rt=ret_type,
++        _pure=is_pure,
++    ):
++        cast_args = [
++            gl.cast(arg, typ, _semantic=_semantic)
++            for arg, typ in zip(args, _at)
++        ]
++        return tl_core.extern_elementwise(
++            _LIB_NAME,
++            "",
++            cast_args,
++            {_at: (_sym, _rt)},
++            is_pure=_pure,
++            _semantic=_semantic,
++        )
++
++    _set_name(_fn, name, meta)
++    return _fn
++
++
++def _make_extern_noargs(name: str, meta: dict):
++    symbol = meta["symbol"]
++    ret_type = _TYPE_MAP[meta["ret"]]
++    is_pure = meta.get("pure", False)
++
++    @gl_core.builtin
++    def _fn(_semantic=None, _sym=symbol, _rt=ret_type, _pure=is_pure):
++        return tl_core.extern_elementwise(
++            _LIB_NAME,
++            "",
++            [],
++            {(): (_sym, _rt)},
++            is_pure=_pure,
++            _semantic=_semantic,
++        )
++
++    _set_name(_fn, name, meta)
++    return _fn
++
++
++_all_ops = {
++    name: (
++        _make_extern_noargs(name, meta)
++        if not meta["args"]
++        else _make_extern(name, meta)
++    )
++    for name, meta in CCO_DEVICE_FUNCTIONS.items()
++}
++globals().update(_all_ops)
++
++__all__ = list(_all_ops) + [
++    "CoopScope",
++    "SignalOp",
++    "ThreadMode",
++    "SdmaOptFlags",
++    "SdmaFlags",
++]
+diff --git a/python/mori/ir/gluon/cco/runtime.py b/python/mori/ir/gluon/cco/runtime.py
+new file mode 100644
+index 00000000..8979ad57
+--- /dev/null
++++ b/python/mori/ir/gluon/cco/runtime.py
+@@ -0,0 +1,18 @@
++# Copyright © Advanced Micro Devices, Inc. All rights reserved.
++# MIT License
++"""Runtime helpers for linking CCO device bitcode into Gluon kernels."""
++
++from mori.cco.device.bitcode import find_cco_bitcode
++
++_LIB_KEY = "cco"
++_TRITON_COV = 5
++
++
++def get_extern_libs() -> dict[str, str]:
++    """Return the CCO bitcode mapping accepted by Triton's AMD backend."""
++    return {_LIB_KEY: find_cco_bitcode(cov=_TRITON_COV)}
++
++
++get_cco_extern_libs = get_extern_libs
++
++__all__ = ["get_extern_libs", "get_cco_extern_libs"]

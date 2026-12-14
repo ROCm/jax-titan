@@ -1,0 +1,17 @@
+diff --git a/setup.py b/setup.py
+index 3ac641a..45bdd24 100644
+--- a/setup.py
++++ b/setup.py
+@@ -57,7 +57,11 @@ _MPI_SYSTEM_DEPS = [
+
+ _REQUIRED_HEADERS = [
+     (
+-        ["/usr/include/infiniband/verbs.h"],
++        [
++            os.path.join(os.environ["MORI_IBVERBS_INCLUDE"], "infiniband/verbs.h")
++            if os.environ.get("MORI_IBVERBS_INCLUDE") else "",
++            "/usr/include/infiniband/verbs.h",
++        ],
+         ("libibverbs-dev", "rdma-core-devel"),
+         "InfiniBand verbs headers (needed for RDMA transport)",
+     ),
