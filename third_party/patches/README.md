@@ -8,8 +8,7 @@ land upstream.
 | `jaxlib-ifrt-ir-on-pjrt.patch` | jax-ml/jax | Compile IFRT IR MPMD programs on PJRT-backed IFRT clients | |
 | `shardy-mpmd-oss-mlir-import.patch` | openxla/shardy | Import MLIR from JAX in the MPMD JAX API | |
 | `shardy-mpmd-parse-partitioning-options.patch` | openxla/shardy | Pass every boolean MPMD partitioning option to the partitioner. jaxlib dropped five of them silently, including `mpmd_merge_inferred_after_scheduling` | |
-| `jax-triton-extern-libs.patch` | jax-ml/jax-triton | Make external LLVM bitcode libraries content-addressed, hashable compiler options | |
-| `jax-triton-gluon-language-stages.patch` | jax-ml/jax-triton | Compile Gluon IR through Triton's Gluon-specific stage sequence instead of treating it as Triton IR | |
+| `jax-triton-gluon-language-stages.patch` | jax-ml/jax-triton | Compile Gluon kernels through Triton's stages for Gluon, as `triton.compile` does, instead of the stages for Triton IR, and report the TTGIR before it is lowered to LLVM | |
 | `mori-gluon-cco.patch` | ROCm/mori | Generate Gluon builtins for every CCO device symbol and add LSA/SDMA method facades | |
 | `mori-local-rdma-headers.patch` | ROCm/mori | Accept a pinned local rdma-core include tree when the container has no system libibverbs development package | |
 | `maxdiffusion-optional-torch.patch` | AI-Hypercomputer/maxdiffusion | Import the PyTorch weight converter only when loading PyTorch weights, so Flax models import without PyTorch | |

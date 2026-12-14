@@ -15,8 +15,12 @@ WORLD = 8
 
 @functools.cache
 def extern_libs():
-  """Returns content-addressed device bitcode used by JAX-Triton."""
-  return gluon_cco.get_extern_libs()
+  """Returns the CCO device bitcode as Triton's ``extern_libs`` option.
+
+  JAX-Triton's backend options must be hashable, so the mapping is given as
+  (name, path) pairs, which Triton turns back into a mapping.
+  """
+  return tuple(sorted(gluon_cco.get_extern_libs().items()))
 
 
 @gluon.jit

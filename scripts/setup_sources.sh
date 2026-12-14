@@ -112,6 +112,5 @@ if $CREATED; then
 fi
 tree triton "$TRITON_REPO" https://github.com/triton-lang/triton "$TRITON_REV"
 submodule_with_fallback third_party/jax-triton \
-  0020412f3e69e9a6e57a56e416e4a58e38f5fc70 \
-  jax-triton-extern-libs.patch jax-triton-gluon-language-stages.patch
+  0020412f3e69e9a6e57a56e416e4a58e38f5fc70 jax-triton-gluon-language-stages.patch
 echo "sources ready in $SRC"

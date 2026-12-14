@@ -140,8 +140,8 @@ over its last five steps (per-step records in
 [results/2026-12-10](results/2026-12-10)), and the operator alone with
 `scripts/mori_wgrad_bench.py --iters=40 --correctness_repeats=5`, the median
 of three runs. The stack is jax 0.12.1 built from the pinned sources, the
-unpatched gfx950 tutorial Triton `3b0c7f081`, JAX-Triton `4002f98` and MORI
-`994a8c882` with its two patches.
+unpatched gfx950 tutorial Triton `3b0c7f081`, JAX-Triton 0.5.0 with its Gluon
+stages patch and MORI `994a8c882` with its two patches.
 
 | | Native (hipBLASLt and RCCL) | `mori_gluon` |
 |---|---|---|

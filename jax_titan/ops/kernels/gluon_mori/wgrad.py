@@ -377,12 +377,14 @@ def _local_partial(a, b, packet):
       band_elements=GATE_UP.band_elements,
       band_bytes=GATE_UP.band_bytes,
       staging_bytes=GATE_UP.staging_bytes,
-      extern_libs=cco.extern_libs(),
       has_side_effect=True,
       grid=(WORKERS,),
       out_type=jax.ShapeDtypeStruct((GATE_UP.m, GATE_UP.n), a.dtype),
       num_warps=v9.NUM_WARPS,
-      backend_options={"schedule_hint": "mfma-schedule"},
+      backend_options={
+          "extern_libs": cco.extern_libs(),
+          "schedule_hint": "mfma-schedule",
+      },
   )
 
 
@@ -402,11 +404,11 @@ def _local_wait_reduce(partial, packet):
       staging_bytes=GATE_UP.staging_bytes,
       block=REDUCE_BLOCK,
       num_programs=REDUCERS,
-      extern_libs=cco.extern_libs(),
       has_side_effect=True,
       num_warps=4,
       grid=(REDUCERS,),
       out_type=jax.ShapeDtypeStruct(GATE_UP.output_shape, partial.dtype),
+      backend_options={"extern_libs": cco.extern_libs()},
   )
 
 
