@@ -2,7 +2,7 @@
 
 How a training run computes the GEMMs of its linear layers in 8 or 4 bits: the formats and scales
 that a recipe fixes, the linear layers it applies to, and the kernel library that runs them. On
-`main` quantization is six operator providers that `--ops` names, such as `xla_mxfp8` (3.5). Every
+`main` quantization is six operator providers that `--ops` names, such as `xla_mxfp8` (3.6). Every
 section is a proposal, and no code implements it yet.
 
 ## Contents
@@ -19,13 +19,13 @@ section is a proposal, and no code implements it yet.
     - [2.2.2 Quantization of a linear layer](#222-quantization-of-a-linear-layer)
     - [2.2.3 The default region](#223-the-default-region)
     - [2.2.4 Includes and excludes](#224-includes-and-excludes)
-    - [2.2.5 A linear layer the recipe cannot run on](#225-a-linear-layer-the-recipe-cannot-run-on)
 - [3. Backends](#3-backends)
   - [3.1 The flag](#31-the-flag)
   - [3.2 From the flags to the program](#32-from-the-flags-to-the-program)
-  - [3.3 A backend's part](#33-a-backends-part)
-  - [3.4 One recipe on several backends](#34-one-recipe-on-several-backends)
-  - [3.5 Today's provider names](#35-todays-provider-names)
+  - [3.3 A linear layer the recipe cannot run on](#33-a-linear-layer-the-recipe-cannot-run-on)
+  - [3.4 A backend's part](#34-a-backends-part)
+  - [3.5 One recipe on several backends](#35-one-recipe-on-several-backends)
+  - [3.6 Today's provider names](#36-todays-provider-names)
 - [4. Quantization and parallelism](#4-quantization-and-parallelism)
   - [4.1 SPMD: DP, FSDP and TP](#41-spmd-dp-fsdp-and-tp)
   - [4.2 MPMD: PP](#42-mpmd-pp)
@@ -198,7 +198,7 @@ takes the recipe or computes in BF16. Three parts make that decision:
 | Who | Does what | Code |
 |---|---|---|
 | **The policy** | decides for each name whether the recipe applies | `Policy.quantizes` (2.2.1) |
-| **The model** | gives each linear layer a name where it calls the op, and lists the names that a recipe covers by default | `name=` of `ops.linear` and `ops.swiglu`; `quantized` (2.2.3) |
+| **The model** | gives each linear layer a name where it calls the op, and lists the names that a recipe covers by default | `name=` of `ops.linear` and `ops.swiglu`; `default_region` (2.2.3) |
 | **The dispatch** | asks the policy, and runs the call on a backend's implementation of that recipe, or of BF16 | `registry.dispatch` (2.2.2, 3.2) |
 
 One command, down to the program:
@@ -210,7 +210,7 @@ region       attn.q  attn.k  attn.v  mlp                 the default, plus inclu
 calls        ops.linear(x, p["wq"], name="attn.q")       in the region: mxfp8
              ops.linear(attn, p["wo"], name="attn.o")    excluded: BF16
 backend      xla for mxfp8, native for BF16              --ops names none (3.1)
-program      attn.q   a scaled dot on E4M3 blocks of 32 with E8M0 scales, on the kernel XLA picks (3.4)
+program      attn.q   a scaled dot on E4M3 blocks of 32 with E8M0 scales, on the kernel XLA picks (3.5)
              attn.o   a BF16 GEMM
 ```
 
@@ -227,12 +227,12 @@ backend runs it (3.2).
 class Policy:
   ...                                       # prefs and stages of --ops, as today
   recipe: str | None = None                 # --quantization
-  default: tuple[str, ...] = ()             # the model's `quantized` (2.2.3)
+  default_region: tuple[str, ...] = ()      # of the model (2.2.3)
   include: tuple[str, ...] = ()             # --quantization_include, as it reads in this stage (2.2.4)
   exclude: tuple[str, ...] = ()             # --quantization_exclude, the same
 
   def quantizes(self, name: str | None) -> bool:
-    """Whether the recipe applies to this name: the default, plus include, minus exclude."""
+    """Whether the recipe applies to this name: default region, plus include, minus exclude."""
 ```
 
 Each stage has a policy of its own, as it has today, and the trainer traces the function of a stage
@@ -245,7 +245,7 @@ linear layer of the region, and the BF16 GEMM for any other. The call gives only
 
 ```python
 # what --quantization=mxfp8 --quantization_exclude=attn.o sets for Llama
-policy = ops.Policy(recipe="mxfp8", default=("attn", "mlp"), exclude=("attn.o",))
+policy = ops.Policy(recipe="mxfp8", default_region=("attn", "mlp"), exclude=("attn.o",))
 
 with ops.policy(policy):
   q = ops.linear(x, p["wq"], name="attn.q")      # mxfp8: in the default region
@@ -260,11 +260,15 @@ The choice is made in the dispatch, which every op goes through:
 def dispatch(op, *args, name=None):
   policy = current_policy()
   if policy.quantizes(name):
-    impl = implementation(op, policy.recipe)   # the quantized GEMM
+    impl = implementation(op, policy.recipe)   # the GEMM of "fp8", "mxfp8" or "mxfp4"
   else:
     impl = implementation(op, None)            # the BF16 GEMM
   return impl(*args)
 ```
+
+`policy.recipe` is the value of `--quantization`. Every backend registers an implementation for
+each recipe it has, and the formats and scales are in that implementation (3.2). A linear layer
+that no backend can run under the recipe stops the run (3.3).
 
 In a training run the trainer fills the policy from the flags. The choice is made while the model
 is traced, so it is fixed in the compiled program. A run prints under `ops:` what every linear
@@ -273,72 +277,71 @@ layer ran on, so a call that a model forgot to name shows there.
 #### 2.2.3 The default region
 
 The default region is the set of linear layers that a recipe covers when neither region flag is
-written. The model declares it, and a model changes in two places for it: each call of a linear
-layer gets a name, and the class lists in `quantized` the names that a recipe covers. The model
-names no recipe and no backend. Llama, with both:
+written. It goes from the model to the dispatch in three steps, here for Llama with
+`--quantization=mxfp8`.
+
+**1. The model defines it.** A linear layer gets its name at the call (5), and `default_region`
+lists the names that a recipe covers, or prefixes of them:
 
 ```python
-# jax_titan/models/llama.py (proposed)
-def _decoder_layer(cfg: LlamaConfig, h: jax.Array, p: dict) -> jax.Array:
-  b, s, _ = h.shape
-  x = ops.rms_norm(h, p["attn_norm"], cfg.norm_eps)
-  q = ops.linear(x, p["wq"], name="attn.q").reshape(b, s, cfg.num_query_heads, cfg.head_dim)
-  k = ops.linear(x, p["wk"], name="attn.k").reshape(b, s, cfg.num_kv_heads, cfg.head_dim)
-  v = ops.linear(x, p["wv"], name="attn.v").reshape(b, s, cfg.num_kv_heads, cfg.head_dim)
-  cos, sin = _rope_tables(cfg, s)
-  q, k = ops.rope(q, cos, sin), ops.rope(k, cos, sin)
-  attn = ops.attention(q, k, v).reshape(b, s, cfg.num_query_heads * cfg.head_dim)
-  h = h + ops.linear(attn, p["wo"], name="attn.o")
-  x = ops.rms_norm(h, p["mlp_norm"], cfg.norm_eps)
-  return h + ops.swiglu(x, p["w_gate"], p["w_up"], p["w_down"], name="mlp")
-
+# jax_titan/models/llama.py (proposed), shortened
+def _decoder_layer(cfg, h, p):
+  q = ops.linear(x, p["wq"], name="attn.q")      # and attn.k, attn.v, attn.o
+  ...
+  y = ops.swiglu(x, p["w_gate"], p["w_up"], p["w_down"], name="mlp")   # names three linear layers
 
 class Model:
-  quantized = ("attn", "mlp")      # the linear layers that a recipe covers by default
+  default_region = ("attn", "mlp")
 ```
 
-- **A call without a name is never quantized.** The calls of today keep working, and a model
-  names only what a recipe may reach.
-- **`ops.swiglu` takes one name** for its three linear layers, which are quantized together.
-- **The names are the model's.** The usual ones are shared: `attn.q`, `attn.k`, `attn.v`,
-  `attn.o`, `mlp`, `lm_head` and `router`. Section 5 has the names of each model.
-- **`quantized` is an optional member** of the model contract, like `merge` or `is_frozen`. It
-  holds names and prefixes, written as in the flags.
+**2. The trainer puts it into the policy.** The model writes no policy, since a recipe belongs to a
+run:
 
-Once the model is built, the trainer puts `quantized` into the policy of every stage, as `default`.
+```python
+# the trainer (proposed), shortened: once the model is built
+policy = ops.Policy(
+    recipe=args.quantization,                    # "mxfp8"
+    default_region=model.default_region,         # ("attn", "mlp")
+)
+```
+
+**3. The dispatch asks the policy,** with the name of each call (2.2.2):
+
+```python
+policy.quantizes("attn.q")                       # True: "attn" covers it
+policy.quantizes("mlp")                          # True
+policy.quantizes(None)                           # False: a call without a name
+```
 
 #### 2.2.4 Includes and excludes
 
-The trainer gives the policy the names of `--quantization_include` and `--quantization_exclude` as
-two lists. The policy of a stage keeps of the two lists what reaches that stage: `stage0.attn.o`
-reads `attn.o` in stage 0 and is dropped in the others, and `stage0` alone reaches every name of
-stage 0. An entry for a stage that the run does not have is refused when the run starts.
+The two flags fill two more fields of the policy. The model and its `default_region` stay as they
+are. For Llama with `--quantization=mxfp8 --quantization_exclude=attn.o`:
 
-#### 2.2.5 A linear layer the recipe cannot run on
+```python
+# the trainer (proposed), shortened
+policy = ops.Policy(
+    recipe=args.quantization,                    # "mxfp8"
+    default_region=model.default_region,         # ("attn", "mlp")
+    include=args.quantization_include,           # ()
+    exclude=args.quantization_exclude,           # ("attn.o",)
+)
 
-A linear layer of the region that no backend can run under the recipe stops the run. The dispatch
-raises the error at that call, with the name of the linear layer, the reason of each backend and
-the flag that leaves it in BF16. The trainer traces the training step and the evaluation step
-before it compiles either, so such a run compiles neither. Command A+ trained on images, with
-`--quantization=mxfp8` and `--quantization_include=vision`, whose vision tower has an MLP of 4,304
-columns:
-
-```
-ValueError: --quantization=mxfp8 cannot run on vision.mlp.1:
-  xla: 4096 rows and a weight of [1152, 4304] are not all multiples of 32
-Leave it in BF16 with --quantization_exclude=vision.mlp.1.
+policy.quantizes("attn.q")                       # True: in the default region
+policy.quantizes("attn.o")                       # False: excluded
 ```
 
-- **One error names one linear layer,** the first that is traced. Here `vision.mlp.2` would stop
-  the next run, and `--quantization_exclude=vision.mlp` leaves both in BF16.
-- **A run that finishes has the numbers of the recipe on every linear layer of its region.** Today
-  a provider that declines a call leaves it to the next one, down to `native`, and the GEMM
-  computes in BF16 with one line under `ops:` to show it.
-- **Another backend under the same recipe is no error.** A backend that declines, or that has no
-  such recipe, leaves the call to the next one (3.2), and the numbers stay the recipe's.
-- **A name that no call carries is an error too,** raised once both steps are traced, with the
-  names that the model has in the stage it was written for. So is a run in which no linear layer
-  takes the recipe.
+An entry may name a stage. Each stage has a policy of its own (2.2.1), which keeps what reaches it:
+
+| Entry | Policy of stage 0 | Policy of the other stages |
+|---|---|---|
+| `attn.o` | `attn.o` | `attn.o` |
+| `stage0.attn.o` | `attn.o` | dropped |
+| `stage0` | every name | dropped |
+
+An entry for a stage that the run does not have is refused when the run starts. A name that no call
+carries is an error, raised once the model is traced, with the names that the model has. So is a run
+in which no linear layer takes the recipe.
 
 ## 3. Backends
 
@@ -358,7 +361,7 @@ become backends. A linear layer of the region runs on `xla` unless the flag name
 | Backend | BF16 `linear` | `fp8` | `mxfp8` | `mxfp4` | Quantizes and runs the GEMM |
 |---|---|---|---|---|---|
 | `native` | yes | | | | plain JAX, which XLA compiles |
-| `xla` | | yes | yes | yes | JAX ops for the cast; the GEMM on hipBLASLt, on XLA's Triton GEMMs or, in an MX recipe, in BF16 on operands that XLA widens again (3.4) |
+| `xla` | | yes | yes | yes | JAX ops for the cast; the GEMM on hipBLASLt, on XLA's Triton GEMMs or, in an MX recipe, in BF16 on operands that XLA widens again (3.5) |
 | `te` | yes | yes | yes | | Transformer Engine, on hipBLASLt |
 | `aiter` | yes | | | not registered | JAX-AITER's ASM GEMM |
 | `triton`, `gluon`, `flydsl` | yes | | | | their BF16 GEMMs |
@@ -367,7 +370,7 @@ become backends. A linear layer of the region runs on `xla` unless the flag name
   `xla` the quantized ones. Neither has the other's.
 - **`aiter` has an `mxfp4` GEMM whose output is wrong** at JAX-AITER's pinned revision
   ([../pipelines.md](../pipelines.md), 2026-11-06). It is not registered until it passes
-  `ops.conformance` (3.3). Today `--ops=linear=aiter_mxfp4` trains on it without an error.
+  `ops.conformance` (3.4). Today `--ops=linear=aiter_mxfp4` trains on it without an error.
 - **What the MX recipes need on `xla`,** the GPU, XLA's flags and a long first step, is in
   [../mx_quantization.md](../mx_quantization.md).
 
@@ -416,7 +419,7 @@ def dispatch(op: str, *args, name: str | None = None, **kwargs):
       return impl.fn(*args, **kwargs)
     skipped.append((backend, reason))
   # Only a quantized call comes here: native takes every BF16 call, as today.
-  raise ValueError(_cannot_run(name, recipe, skipped))          # the error of 2.2.5
+  raise ValueError(_cannot_run(name, recipe, skipped))          # the error of 3.3
 ```
 
 - **The order is the user's backends, then `xla`.** A backend that has no such recipe, or whose
@@ -432,7 +435,24 @@ def dispatch(op: str, *args, name: str | None = None, **kwargs):
   `xla`.
 - **`attention`, `rms_norm` and `rope` have no quantized implementation** and take no name.
 
-### 3.3 A backend's part
+### 3.3 A linear layer the recipe cannot run on
+
+The policy may say yes to a linear layer that no backend can run under the recipe. When no backend
+of the order can run the call, the last line of the dispatch stops the run. Today such a call
+computes in BF16 instead. Command A+ trained on images, with `--quantization=mxfp8` and
+`--quantization_include=vision`, whose vision tower has an MLP of 4,304 columns:
+
+```
+ValueError: --quantization=mxfp8 cannot run on vision.mlp.1:
+  xla: 4096 rows and a weight of [1152, 4304] are not all multiples of 32
+Leave it in BF16 with --quantization_exclude=vision.mlp.1.
+```
+
+The error comes while the model is traced, before the training or the evaluation step is compiled.
+It names the first such linear layer. Here `vision.mlp.2` is the next one, and
+`--quantization_exclude=vision.mlp` leaves both in BF16.
+
+### 3.4 A backend's part
 
 A backend gives one set of implementations for each recipe it has, each with the `supports()` that
 declines what it cannot run. The provider modules have this form today, a function for each
@@ -450,7 +470,7 @@ A recipe asks three things of a backend:
   for `fp8` and `mxfp8`, and 25% for `mxfp4`. The tolerance belongs to the recipe, where today it
   is written once for each provider name. An implementation that fails is not registered.
 
-### 3.4 One recipe on several backends
+### 3.5 One recipe on several backends
 
 Two backends under one recipe cast to the same formats, with one scale for a tensor or for a block
 as the recipe says, and both stay within the recipe's tolerance. Their results differ in the last
@@ -460,7 +480,7 @@ what one scale of `fp8` covers (4).
 Two statements about a run are kept apart:
 
 - **The numbers of the recipe took effect.** This holds for every linear layer of the region of a
-  run that started (2.2.5).
+  run that started (3.3).
 - **A kernel for the narrow format ran.** For each GEMM of `mxfp8` and `mxfp4`, XLA picks the
   fastest of hipBLASLt's MX GEMM, its own Triton kernel and a BF16 GEMM on operands it widens
   again. The last keeps the error of the recipe and runs no narrow kernel: in the FSDP step of
@@ -468,7 +488,7 @@ Two statements about a run are kept apart:
   ([../mx_quantization.md](../mx_quantization.md)). `observability.gemms` lists what ran
   ([../metrics.md](../metrics.md#gemms-in-the-compiled-program)).
 
-### 3.5 Today's provider names
+### 3.6 Today's provider names
 
 The six names of quantized providers go, with no alias, and a run that still writes one is refused
 with the new form in its message. A command of today and its new form:
@@ -618,13 +638,13 @@ Six limits of the evidence:
 - **`te` in `fp8` has not run with the weights sharded,** as FSDP has them: its recorded runs gave
   every device a copy of the parameters. Whether the shards of a weight then share a scale was
   not established.
-- **TE's MXFP8 with a gradient in E4M3** has not been run through `ops.conformance` (3.3).
+- **TE's MXFP8 with a gradient in E4M3** has not been run through `ops.conformance` (3.4).
 
 ### 6.2 Open choices
 
 Each is held one way in the design, and a reviewer may want it the other way:
 
-- **A linear layer that the recipe cannot run on stops the run** (2.2.5). A warning would keep the
+- **A linear layer that the recipe cannot run on stops the run** (3.3). A warning would keep the
   run alive, and leave a run whose flags say more than it computed.
 - **A backend that declines a call leaves it to the next one, without an error** (3.2), since the
   formats stay the recipe's. Primus-Turbo raises when a backend that a user names cannot take a
