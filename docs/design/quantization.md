@@ -185,7 +185,7 @@ After `python -m jax_titan.trainer.train --model=llama3.1-8b`:
 --quantization=mxfp8 --quantization_exclude=attn.o      the output projection of attention stays BF16
 --quantization=mxfp8 --quantization_exclude=mlp         the projections of attention alone
 --quantization=mxfp4 --num_stages=3 --stage_layers=2,22,8 --quantization_exclude=stage0,stage2
-                                                        the first 2 and the last 8 layers stay BF16 (4.1)
+                                                        the first 2 and the last 8 layers stay BF16 (2.2.4)
 ```
 
 ### 2.2 From the flags to the program
@@ -337,6 +337,16 @@ An entry may name a stage. Each stage has a policy of its own (2.2.1), which kee
 | `stage0.attn.o` | `attn.o` | dropped |
 | `stage0` | every name | dropped |
 
+This is how a run leaves some layers in BF16, since a name reaches every layer of a stage. The first
+2 and the last 8 of Llama 3.1 8B's 32 layers:
+
+```
+--quantization=mxfp4 --num_stages=3 --stage_layers=2,22,8 --quantization_exclude=stage0,stage2
+```
+
+A checkpoint is tied to the cut, so a run resumes with the same one. A model of one stage cannot do
+this: FLUX.1, and Command A+ unless its embedding is frozen.
+
 An entry for a stage that the run does not have is refused when the run starts. A name that no call
 carries is an error, raised once the model is traced, with the names that the model has. So is a run
 in which no linear layer takes the recipe.
@@ -438,44 +448,36 @@ with the new form in its message:
 
 ## 4. Quantization and parallelism
 
-Quantization adds no flag of parallelism. Two things depend on the layout of a run: the tensor
-that one scale of `fp8` covers, and the way a layer is named by its position. A scale is computed
-over a tensor as the traced program holds it. For `fp8` on `xla`, whose scale covers a whole
-tensor, that tensor depends on the pipeline and on nothing else.
+Quantization adds no flag of parallelism. One thing depends on the layout of a run: the tensor that
+one scale of `fp8` covers. A scale is computed over a tensor as the traced program holds it. For
+`fp8` on `xla`, whose scale covers a whole tensor, that tensor depends on the pipeline and on
+nothing else.
 
 ### 4.1 SPMD: DP, FSDP and TP
 
-Without a pipeline a run is one `jax.jit` program over the logical tensor: the SPMD form. One
-scale of `fp8` covers the batch of the step, on the whole device mesh.
+Without a pipeline a run is one `jax.jit` program, and every device holds a slice of a sharded
+tensor: the SPMD form. A scale comes from the largest magnitude of the values it covers, the amax,
+so the question is whether those values are on one device:
 
-- **The device mesh changes no scale.** The result of the program is the same under DP and under
-  FSDP, of any degree.
-- **It costs reductions across the devices.** In the FSDP step of Llama 3.1 8B over 8 GPUs, every
-  scale is a maximum reduced over the data axis, which XLA batches into 13 reductions for one
-  layer in one step. A weight is cast shard by shard and gathered in E4M3, half the bytes of BF16.
-- **On `te` a scale covers one device's part of a tensor, in every layout.** TE reduces a maximum
-  only along an axis of the device mesh whose name it is given, and JAX-Titan gives it none.
-- **`mxfp8` and `mxfp4` are not affected by the layout.** Their scale covers a block of 32 values,
-  and wherever the recipe can run, a slice of the batch holds whole blocks.
-- **A recipe with TP is refused** until a run has shown it: `--quantization has not run with TP`.
-  On `xla` the recipes have trained on one GPU and with FSDP over 8, and on `te` in a pipeline of
-  two stages.
+| Recipe | One scale covers | The amax across the devices |
+|---|---|---|
+| `fp8` | a whole tensor | reduced, by a maximum over the devices |
+| `mxfp8`, `mxfp4` | a block of 32 values, on one device | nothing to reduce |
 
-The layers of a stage are one traced function inside a `jax.lax.scan`, so a name reaches every
-layer of the stage and cannot tell the third from the fourth. A stage is the unit by which a
-position is named, where Megatron-Core and TorchTitan name a layer by its index. To keep the first
-2 and the last 8 of Llama 3.1 8B's 32 layers in BF16, as Megatron-Core's `first_last_layers_bf16`
-does:
+Both are automatic, and the user sets nothing:
 
-```
---quantization=mxfp4 --num_stages=3 --stage_layers=2,22,8 --quantization_exclude=stage0,stage2
-```
+- **On `xla`** the compiler adds the reduction, since the program is written over the whole tensor.
+  It adds 13 for one layer in one step of Llama 3.1 8B with FSDP over 8 GPUs.
+- **On `te`** JAX-Titan names the axis of FSDP, and TE reduces the amax of a weight along it. X and
+  G keep a scale for each device, as TE designs it: each is decoded with the scale it was cast with.
+- **Today `fp8` on `te` is wrong with FSDP.** JAX-Titan names no axis, so every shard of a weight is
+  cast with a scale of its own, and after the gather a device decodes the whole weight with the
+  scale of its own shard. This design fixes it, with a case of a sharded weight in
+  `ops.conformance`.
 
-- **Without a pipeline any cut works.** The stages run in one `jax.jit` program.
-- **A checkpoint is tied to the cut,** so a run resumes with the same `--num_stages` and
-  `--stage_layers`.
-- **A model of one stage has no such handle:** FLUX.1, and Command A+ unless its embedding is
-  frozen.
+**A recipe with TP is refused** until a run has shown it: `--quantization has not run with TP`. On
+`xla` the recipes have trained on one GPU and with FSDP over 8, and on `te` in a pipeline of two
+stages.
 
 ### 4.2 MPMD: PP
 
@@ -489,7 +491,7 @@ stage, and with `--reduce_grads=step` one device's share of a microbatch.
   `--reduce_grads=microbatch`, and the same stages without a pipeline are a reference for a
   pipeline up to the error of the recipe, not to the last bits.
 - **The stages are also what the device meshes run,** and `--num_stages` is a multiple of
-  `--pipeline_parallel`. The cut of 4.1 takes three device meshes; with two, the layers that stay
+  `--pipeline_parallel`. The cut of 2.2.4 takes three device meshes; with two, the layers that stay
   in BF16 follow the cut of the pipeline.
 
 ## 5. The linear layers of each model
@@ -541,7 +543,7 @@ Left out of this design:
 - **Other recipes,** NVFP4 among them.
 - **A recipe that a user defines,** such as MXFP4 weights with MXFP8 activations.
 - **Two recipes in one run,** such as an MXFP8 head on an NVFP4 model, which Megatron-Core has.
-- **A layer by its index inside a stage** (4.1).
+- **A layer by its index inside a stage** (2.2.4).
 - **A GEMM that is no call of `ops.linear` or `ops.swiglu`:** Llama's output head and the routed
   experts of Command A+ (5).
 - **Wildcards in a name** (2.1).
@@ -559,9 +561,8 @@ Six limits of the evidence:
 - **No recipe has run with TP** (4.1).
 - **Only Llama has trained with a recipe** (5).
 - **`aiter` in `mxfp4` has not been run** since its wrong output of 2026-11-06 (3.1).
-- **`te` in `fp8` has not run with the weights sharded,** as FSDP has them: its recorded runs gave
-  every device a copy of the parameters. Whether the shards of a weight then share a scale was
-  not established.
+- **`te` in `fp8` has not run with the axis of FSDP named** (4.1). Its recorded runs gave every
+  device a copy of the parameters. That it is wrong with FSDP today was read in the source, not run.
 - **TE's MXFP8 with a gradient in E4M3** (1.1) has not been run through `ops.conformance`. Today
   its provider asks TE for E5M2.
 
@@ -580,10 +581,10 @@ Each is held one way in the design, and a reviewer may want it the other way:
   (5).
 - **One scale of `fp8` covers the tensor that a program holds** (4): the whole device mesh
   without a pipeline, at the cost of reductions across it, and one device with
-  `--reduce_grads=step` or on `te`. A scale for each device in every layout, as the PyTorch
-  frameworks have it, would cost no reduction, and a run without a pipeline would then depend on
-  the number of its devices.
-- **A layer's position is named by its stage** (4.1). A scan cut into segments at the edges of the
+  `--reduce_grads=step`, or for X and G on `te`. A scale for each device in every layout, as the
+  PyTorch frameworks have it, would cost no reduction, and a run without a pipeline would then
+  depend on the number of its devices.
+- **A layer's position is named by its stage** (2.2.4). A scan cut into segments at the edges of the
   region would name a layer by its index, and leave the stages and the checkpoint as they are.
 - **`mxfp4` has its gradient in E2M1,** as today and as MaxText's default. Megatron-Core's 4-bit
   recipes keep a gradient in 8 bits or round it stochastically, and MaxText can take an MXFP8
