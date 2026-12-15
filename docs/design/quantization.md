@@ -40,6 +40,10 @@ A run that quantizes says three things, and each has a flag of its own. The reci
 numbers of a quantized GEMM are, the region which linear layers of the model take it, and the
 backend which kernel library quantizes and runs them.
 
+<p align="center">
+  <img src="../images/quantization.png" width="760" alt="Overview of the design. The JAX-Titan trainer takes a model's name and the flags of quantization. Quantization is what a run says, each with a flag of its own: the recipe, which is the numbers; the region, which is the linear layers; and the backend, which is the library. The operators run, for every linear layer, a quantized GEMM or the BF16 one. The step is one program of JAX JIT or Shardy MPMD, which XLA, Transformer Engine and AITER run on ROCm.">
+</p>
+
 | | What it says | Who says it | Flag |
 |---|---|---|---|
 | **Recipe** | the format each operand of a GEMM is cast to, and the scale it is divided by first | the user | `--quantization` (1) |
