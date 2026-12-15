@@ -74,18 +74,22 @@ result is multiplied by the scales and returned in BF16.
 | `--quantization=` | X and W | G | One scale covers | Megatron-Core, `fp8_recipe` | MaxText, `quantization` |
 |---|---|---|---|---|---|
 | not written | BF16 | BF16 | | | |
-| `fp8` | E4M3 | E5M2 | the whole tensor | `tensorwise` | `te_fp8_currentscaling` |
-| `mxfp8` | E4M3 | E4M3 | a block of 32 values along the contracted dimension | `mxfp8` | `jax_mxfp8`, `te_mxfp8` |
+| `fp8` | E4M3 | E5M2 | the whole tensor | `tensorwise`, format `hybrid` | `te_fp8_currentscaling` |
+| `mxfp8` | E4M3 | E4M3 | a block of 32 values along the contracted dimension | `mxfp8`, format `e4m3` | `jax_mxfp8`, `te_mxfp8` |
 | `mxfp4` | E2M1 | E2M1 | the same | none | `jax_mxfp4` |
 
 - **The scale comes from the tensor being cast,** in all three: its largest magnitude divided by
   the largest value of the format. In `fp8` it is one FP32 number. In `mxfp8` and `mxfp4` it is
   rounded up to a power of two and stored in 8 bits (E8M0), one for every block.
-- **One recipe for a run.** Every linear layer of the region takes it (2).
+- **One recipe for a run.** Every linear layer of the region takes it (2), in the training step
+  and in the evaluation step. The generation commands take none.
 - **Nothing quantized is kept.** Parameters and optimizer state stay FP32, and every step
   quantizes the current values again. A checkpoint is the same under every recipe, so a run
   resumes under another one.
 - **The recipes are fixed.** A user chooses among the three and defines none (6.1).
+- **What a recipe costs in loss** was measured on Llama 3.1 8B over 500 steps
+  ([../quantization_vs_maxtext.md](../quantization_vs_maxtext.md)): `fp8` ends 2.36% above BF16,
+  `mxfp8` 0.86% and `mxfp4` 1.05%, where a second BF16 seed ends 1.27% from the first.
 - **MaxText's names are those of its v0.2.7.** The release that JAX-Titan pins, v0.2.5, has neither
   `jax_mxfp8` nor `jax_mxfp4`. MaxText's own `fp8` takes its scale from earlier steps.
 
@@ -158,8 +162,8 @@ Both flags take names of linear layers, which a model gives (2.3).
 
 | Flag | Default | What it sets | Megatron-Core | MaxText |
 |---|---|---|---|---|
-| `--quantization_include=NAMES` | none | linear layers added to the model's default region, such as the output head of Command A+ | `fp8_output_proj`, an MXFP8 output head | `quantize_logits_proj`, the output head |
-| `--quantization_exclude=NAMES` | none | linear layers taken out of the region, which compute in BF16 | a rule for a module with no recipe; `first_last_layers_bf16` | `quantize_router_proj`, the router; `unquantized_modules` |
+| `--quantization_include=NAMES` | none | linear layers added to the model's default region, such as the output head of Command A+ | `fp8_output_proj`, an MXFP8 output head | `quantize_logits_proj`, in its Qwix recipes |
+| `--quantization_exclude=NAMES` | none | linear layers taken out of the region, which compute in BF16 | a rule for a module with no recipe; `first_last_layers_bf16` | `unquantized_modules`; `quantize_router_proj`, in its Qwix recipes |
 
 An entry is a name, a prefix of names or a stage:
 
@@ -354,13 +358,14 @@ become backends. A linear layer of the region runs on `xla` unless the flag name
 | `native` | yes | | | | plain JAX, which XLA compiles |
 | `xla` | | yes | yes | yes | JAX ops for the cast; the GEMM on hipBLASLt, on XLA's Triton GEMMs or, in an MX recipe, in BF16 on operands that XLA widens again (3.4) |
 | `te` | yes | yes | yes | | Transformer Engine, on hipBLASLt |
-| `aiter` | yes | | | wrong output | JAX-AITER's ASM GEMM |
+| `aiter` | yes | | | not registered | JAX-AITER's ASM GEMM |
 | `triton`, `gluon`, `flydsl` | yes | | | | their BF16 GEMMs |
 
 - **`native` and `xla` are both compiled by XLA.** `native` is the GEMM of plain JAX in BF16, and
   `xla` the quantized ones. Neither has the other's.
-- **`aiter` returned wrong output in `mxfp4`** at JAX-AITER's pinned revision
-  ([../pipelines.md](../pipelines.md), 2026-11-06).
+- **`aiter` has an `mxfp4` GEMM whose output is wrong** at JAX-AITER's pinned revision
+  ([../pipelines.md](../pipelines.md), 2026-11-06). It is not registered until it passes
+  `ops.conformance` (3.3). Today `--ops=linear=aiter_mxfp4` trains on it without an error.
 - **What the MX recipes need on `xla`,** the GPU, XLA's flags and a long first step, is in
   [../mx_quantization.md](../mx_quantization.md).
 
@@ -376,8 +381,7 @@ for _backend, _recipe, _module, _factory in (
     ("te", None, "jax_titan.ops.providers.te", "bf16"),
     ("te", "mxfp8", "jax_titan.ops.providers.te", "mxfp8"),
     ("te", "fp8", "jax_titan.ops.providers.te", "fp8"),
-    ("aiter", None, "jax_titan.ops.providers.aiter", "bf16"),
-    ("aiter", "mxfp4", "jax_titan.ops.providers.aiter", "mxfp4"),
+    ("aiter", None, "jax_titan.ops.providers.aiter", "bf16"),      # its mxfp4 is left out (3.1)
     ("triton", None, "jax_titan.ops.providers.triton", "aiter"),
     ("gluon", None, "jax_titan.ops.providers.triton", "gluon"),
     ("flydsl", None, "jax_titan.ops.providers.flydsl", "bf16"),
@@ -432,34 +436,26 @@ def dispatch(op: str, *args, name: str | None = None, **kwargs):
 
 A backend gives one set of implementations for each recipe it has, each with the `supports()` that
 declines what it cannot run. The provider modules have this form today, a function for each
-recipe:
-
-```python
-# jax_titan/ops/providers/te.py
-def mxfp8():
-  return _quantized(te_quantize.ScalingMode.MXFP8_1D_SCALING, "TE MXFP8 GEMM (hipBLASLt)", 32)
-
-
-def fp8():
-  return _quantized(te_quantize.ScalingMode.CURRENT_TENSOR_SCALING,
-                    "TE FP8 current-scaling GEMM (hipBLASLt)", 16)
-```
+recipe: `te.bf16()`, `te.fp8()` and `te.mxfp8()`.
 
 A recipe asks three things of a backend:
 
 - **The formats of 1.1 for X, W and G.** One implementation does not meet this today: under
   `mxfp8` the provider of TE asks TE for a gradient in E5M2, as it does under `fp8`. In this design
   it asks for E4M3, which TE's own MXFP8 recipe has for all three by default.
-- **`supports()` that declines** a call it cannot run correctly, as today.
+- **`supports()` that declines** a call it cannot run correctly in any of its three GEMMs, as
+  today. One check is too weak today: TE's MXFP8 GEMM takes a contracted dimension that is a
+  multiple of 128 on gfx950, where the provider checks 32.
 - **`ops.conformance` within the tolerance of the recipe:** 6% of error per GEMM against float32
-  for `fp8` and `mxfp8`, and 25% for `mxfp4`. The tolerance belongs to the recipe. Today it is
-  written once for each provider name.
+  for `fp8` and `mxfp8`, and 25% for `mxfp4`. The tolerance belongs to the recipe, where today it
+  is written once for each provider name. An implementation that fails is not registered.
 
 ### 3.4 One recipe on several backends
 
-Two backends under one recipe cast to the same formats with scales of the same kind, and both stay
-within the recipe's tolerance. Their results differ in the last bits, since each backend computes
-its scales and rounds in its own code.
+Two backends under one recipe cast to the same formats, with one scale for a tensor or for a block
+as the recipe says, and both stay within the recipe's tolerance. Their results differ in the last
+bits, since each backend computes its scales and rounds in its own code, and under parallelism in
+what one scale of `fp8` covers (4.1).
 
 Two statements about a run are kept apart:
 
@@ -484,7 +480,7 @@ with the new form in its message. A command of today and its new form:
 | `--ops=linear=xla_mxfp4,swiglu=xla_mxfp4` | `--quantization=mxfp4` |
 | `--ops=linear=te_fp8,swiglu=te_fp8` | `--quantization=fp8 --ops=linear=te,swiglu=te` |
 | `--ops=linear=te_mxfp8,swiglu=te_mxfp8` | `--quantization=mxfp8 --ops=linear=te,swiglu=te` |
-| `--ops=linear=aiter_mxfp4,swiglu=aiter_mxfp4` | `--quantization=mxfp4 --ops=linear=aiter,swiglu=aiter` |
+| `--ops=linear=aiter_mxfp4,swiglu=aiter_mxfp4` | none: its output is wrong, and it is not registered (3.1) |
 | `--ops=linear=xla_mxfp8`, without `swiglu` | `--quantization=mxfp8 --quantization_exclude=mlp` |
 | `stage1.linear=native,stage1.swiglu=native`, to keep a stage in BF16 | `--quantization_exclude=stage1` |
 
@@ -500,8 +496,8 @@ the tensor that one scale of `fp8` covers, and the way a layer is named by its p
 
 ### 4.1 The tensor a scale covers
 
-A scale is computed over a tensor as the traced program holds it. For `fp8`, whose scale covers a
-whole tensor, that tensor depends on the pipeline and on nothing else:
+A scale is computed over a tensor as the traced program holds it. For `fp8` on `xla`, whose scale
+covers a whole tensor, that tensor depends on the pipeline and on nothing else:
 
 | Run | One scale of `fp8` covers |
 |---|---|
@@ -511,23 +507,30 @@ whole tensor, that tensor depends on the pipeline and on nothing else:
 
 - **Without a pipeline the device mesh changes no scale.** The program is one `jax.jit` over the
   logical tensor, and its result is the same under DP and under FSDP, of any degree.
+- **It costs reductions across the devices.** In the FSDP step of Llama 3.1 8B over 8 GPUs, every
+  scale is a maximum reduced over the data axis, which XLA batches into 13 reductions for one
+  layer in one step. A weight is cast shard by shard and gathered in E4M3, half the bytes of BF16.
 - **In a pipeline a scale depends on the number of microbatches,** since a stage sees one
   microbatch at a time.
 - **With `--reduce_grads=step` it depends on the devices of the data axis too,** since each trains
   a copy of the parameters on its own slice. So `fp8` gives other numbers than it does with
   `--reduce_grads=microbatch`, and the same stages without a pipeline are a reference for a
   pipeline up to the error of the recipe, not to the last bits.
+- **On `te` a scale covers one device's part of a tensor, in every layout.** TE reduces a maximum
+  only along an axis of the device mesh whose name it is given, and JAX-Titan gives it none.
 - **`mxfp8` and `mxfp4` are not affected.** Their scale covers a block of 32 values, and wherever
   the recipe can run, a slice of the batch holds whole blocks.
 - **A recipe with TP is refused** until a run has shown it: `--quantization has not run with TP`.
-  Recipes have trained on one GPU, with FSDP over 8 and in a pipeline of two stages.
+  On `xla` the recipes have trained on one GPU and with FSDP over 8, and on `te` in a pipeline of
+  two stages.
 
 ### 4.2 Layers by stage
 
 The layers of a stage are one traced function inside a `jax.lax.scan`, so a name reaches every
 layer of the stage and cannot tell the third from the fourth. A stage is the unit by which a
-position is named. To keep the first 2 and the last 8 of Llama 3.1 8B's 32 layers in BF16, as
-Megatron-Core's `first_last_layers_bf16` does:
+position is named, where Megatron-Core and TorchTitan name a layer by its index. To keep the first
+2 and the last 8 of Llama 3.1 8B's 32 layers in BF16, as Megatron-Core's `first_last_layers_bf16`
+does:
 
 ```
 --quantization=mxfp4 --num_stages=3 --stage_layers=2,22,8 --quantization_exclude=stage0,stage2
@@ -546,8 +549,9 @@ Megatron-Core's `first_last_layers_bf16` does:
 
 Each JAX-Titan model names its linear layers. A recipe covers the projections of attention and
 the MLP of its transformer layers by default, and the linear layers around them have names and
-stay in BF16 unless a run includes them. Megatron-Core and MaxText have this default too, but
-MaxText also quantizes the router of a mixture of experts by default.
+stay in BF16 unless a run includes them. Megatron-Core and MaxText have this default for a dense
+model. For a mixture of experts both also quantize the routed experts, which no recipe reaches
+here (6.1), and MaxText the router.
 
 | Model | Covered by default | Named, in BF16 by default | Reached by no recipe |
 |---|---|---|---|
@@ -599,8 +603,9 @@ Left out of this design:
 - **Quantized weights that are kept between steps, quantized communication and stochastic
   rounding.**
 - **An FP16 recipe** (1.3).
+- **A GPU other than gfx950,** the MI350 series. No recipe has run on one.
 
-Five limits of the evidence:
+Six limits of the evidence:
 
 - **No compiled step was read** for the collectives of `fp8` under FSDP: whether every scale
   costs a reduction across the devices, and whether a weight is quantized before it is gathered
@@ -608,6 +613,9 @@ Five limits of the evidence:
 - **No recipe has run with TP** (4.1).
 - **Only Llama has trained with a recipe** (5).
 - **`aiter` in `mxfp4` has not been run** since its wrong output of 2026-11-06 (3.1).
+- **`te` in `fp8` has not run with the weights sharded,** as FSDP has them: its recorded runs gave
+  every device a copy of the parameters. Whether the shards of a weight then share a scale was
+  not established.
 - **TE's MXFP8 with a gradient in E4M3** has not been run through `ops.conformance` (3.3).
 
 ### 6.2 Open choices
@@ -617,13 +625,22 @@ Each is held one way in the design, and a reviewer may want it the other way:
 - **A linear layer that the recipe cannot run on stops the run** (2.2.3). A warning would keep the
   run alive, and leave a run whose flags say more than it computed.
 - **A backend that declines a call leaves it to the next one, without an error** (3.2), since the
-  numbers stay the recipe's. A reviewer may want a backend that a run names to be required.
+  formats stay the recipe's. Primus-Turbo raises when a backend that a user names cannot take a
+  call.
 - **`xla` is a backend apart from `native`,** though XLA compiles both (3.1). One name would make
   `native` decline calls, which it never does today.
 - **Command A+'s default region shrinks** to the projections of attention and the shared expert
   (5).
-- **With `--reduce_grads=step` every device has an `fp8` scale of its own** (4.1). One scale for
-  the device mesh of a stage would cost a reduction for every quantized tensor of every
-  microbatch.
-- **`ops.swiglu` has one name** for its three linear layers (2.3).
+- **One scale of `fp8` covers the tensor that a program holds** (4.1): the whole device mesh
+  without a pipeline, at the cost of reductions across it, and one device with
+  `--reduce_grads=step` or on `te`. A scale for each device in every layout, as the PyTorch
+  frameworks have it, would cost no reduction, and a run without a pipeline would then depend on
+  the number of its devices.
+- **A layer's position is named by its stage** (4.2). A scan cut into segments at the edges of the
+  region would name a layer by its index, and leave the stages and the checkpoint as they are.
+- **`mxfp4` has its gradient in E2M1,** as today and as MaxText's default. Megatron-Core's 4-bit
+  recipes keep a gradient in 8 bits or round it stochastically, and MaxText can take an MXFP8
+  gradient.
+- **`ops.swiglu` has one name** for its three linear layers (2.3), so the down projection of an
+  MLP cannot stay in BF16 alone.
 - **The names of the flags and of the linear layers** (2.1, 5).
