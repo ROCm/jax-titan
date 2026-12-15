@@ -481,18 +481,25 @@ stages.
 
 ### 4.2 MPMD: PP
 
-A pipeline runs the stages on their device meshes: the MPMD form. With
-`--reduce_grads=microbatch` one scale of `fp8` covers a microbatch, on the device mesh of the
-stage, and with `--reduce_grads=step` one device's share of a microbatch.
+A pipeline runs the stages on their device meshes: the MPMD form. A stage sees one microbatch at a
+time, so every microbatch takes a scale of its own. For `fp8`:
 
-- **A scale depends on the number of microbatches,** since a stage sees one microbatch at a time.
-- **With `--reduce_grads=step` it depends on the devices of the data axis too,** since each trains
-  a copy of the parameters on its own slice. So `fp8` gives other numbers than it does with
-  `--reduce_grads=microbatch`, and the same stages without a pipeline are a reference for a
-  pipeline up to the error of the recipe, not to the last bits.
-- **The stages are also what the device meshes run,** and `--num_stages` is a multiple of
-  `--pipeline_parallel`. The cut of 2.2.4 takes three device meshes; with two, the layers that stay
-  in BF16 follow the cut of the pipeline.
+| | Without a pipeline | With a pipeline |
+|---|---|---|
+| X and G | one scale for the batch of a step | one scale for each microbatch |
+| W | one scale | the same, since a weight does not change within a step |
+
+This is automatic, and the result is right: a microbatch is cast and decoded with its own scale. It
+differs from a run without a pipeline within the error of the recipe. The MX recipes do not change,
+since their blocks lie inside a microbatch.
+
+Other frameworks do the same. Megatron-Core, with Transformer Engine or Primus-Turbo, and TorchTitan
+take a scale of X and G for each microbatch, and none computes one for the batch.
+
+- **Across the devices of a stage** the amax is reduced as in 4.1. With `--reduce_grads=step` it is
+  not: every device has a whole copy of the weight and its own share of the microbatch.
+- **`--num_stages` is a multiple of `--pipeline_parallel`,** since the stages are what the device
+  meshes run. This limits the cut of 2.2.4.
 
 ## 5. The linear layers of each model
 
