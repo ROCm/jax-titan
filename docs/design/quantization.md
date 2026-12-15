@@ -27,10 +27,8 @@ section is a proposal, and no code implements it yet.
 - [4. Quantization and parallelism](#4-quantization-and-parallelism)
   - [4.1 SPMD: DP, FSDP and TP](#41-spmd-dp-fsdp-and-tp)
   - [4.2 MPMD: PP](#42-mpmd-pp)
-- [5. The linear layers of each model](#5-the-linear-layers-of-each-model)
-- [6. Limits and open choices](#6-limits-and-open-choices)
-  - [6.1 Limits](#61-limits)
-  - [6.2 Open choices](#62-open-choices)
+- [5. The default region of each model](#5-the-default-region-of-each-model)
+- [6. Limits](#6-limits)
 
 ## Overview
 
@@ -57,8 +55,8 @@ attention or the output head. Today one provider name holds the recipe and the b
 (`xla_mxfp8`, `te_fp8`), and the region is whatever a model routes through `ops.linear` and
 `ops.swiglu`. Without `--quantization` a run computes in BF16, as it does today.
 
-Sections 1 to 3 take the three in turn. Section 4 has what parallelism changes, section 5 the linear
-layers of each model, and section 6 what the design leaves out and what is open.
+Sections 1 to 3 take the three in turn. Section 4 has what parallelism changes, section 5 the
+default region of each model, and section 6 the limits.
 
 ## 1. Recipes
 
@@ -87,7 +85,7 @@ result is multiplied by the scales and returned in BF16.
 - **Nothing quantized is kept.** Parameters and optimizer state stay FP32, and every step
   quantizes the current values again. A checkpoint is the same under every recipe, so a run
   resumes under another one.
-- **The recipes are fixed.** A user chooses among the three and defines none (6.1).
+- **The recipes are fixed.** A user chooses among the three and defines none (6).
 - **What a recipe costs in loss** was measured on Llama 3.1 8B over 500 steps
   ([../quantization_vs_maxtext.md](../quantization_vs_maxtext.md)): `fp8` ends 2.36% above BF16,
   `mxfp8` 0.86% and `mxfp4` 1.05%, where a second BF16 seed ends 1.27% from the first.
@@ -501,101 +499,33 @@ take a scale of X and G for each microbatch, and none computes one for the batch
 - **`--num_stages` is a multiple of `--pipeline_parallel`,** since the stages are what the device
   meshes run. This limits the cut of 2.2.4.
 
-## 5. The linear layers of each model
+## 5. The default region of each model
 
-Each JAX-Titan model names its linear layers. A recipe covers the projections of attention and
-the MLP of its transformer layers by default, and the linear layers around them have names and
-stay in BF16 unless a run includes them. Megatron-Core and MaxText have this default for a dense
-model. For a mixture of experts both also quantize the routed experts, which no recipe reaches
-here (6.1), and MaxText the router.
-
-| Model | Covered by default | Named, in BF16 by default | Reached by no recipe |
+| Model | `default_region` | Other names, in BF16 unless included | No recipe reaches |
 |---|---|---|---|
-| Llama | `attn.q`, `attn.k`, `attn.v`, `attn.o`, `mlp` | | the output head, an `einsum` with FP32 logits |
-| Command A+ | the same five; `mlp` is the shared expert | `router`, `lm_head`, and the names under `vision` and `projector` | the routed experts, three `einsum`s |
-| Ideogram 4 | the same five | `mod`, and the names under `embed` and `final` | the text encoder and the autoencoder, which are frozen |
-| FLUX.1 | `attn.q`, `attn.k`, `attn.v`, `attn.o`, `mlp.1`, `mlp.2`, `out` | `mod`, and the names under `embed` and `final` | |
+| Llama | `attn`, `mlp` | | the output head, an `einsum` |
+| Command A+ | `attn`, `mlp` (the shared expert) | `router`, `lm_head`, `vision`, `projector` | the routed experts, three `einsum`s |
+| Ideogram 4 | `attn`, `mlp` | `mod`, `embed`, `final` | the text encoder and the autoencoder, which are frozen |
+| FLUX.1 | `attn`, `mlp`, `out` | `mod`, `embed`, `final` | |
 
-- **Command A+ changes.** Today a quantized provider reaches its router, its output head, its
-  vision tower and its projector, since all of them call `ops.linear`. They leave the default
-  region and take `--quantization_include`.
-- **An adapter model takes no recipe:** `maxtext:llama3.1-8b runs its own operators: no
-  --quantization`. Its linear layers are in its repository's code and call no op of JAX-Titan.
-  Today the adapters of MaxText and of MaxDiffusion's FLUX.1 accept `--ops=linear=xla_mxfp8` and
-  quantize nothing.
-- **Only Llama has trained with a recipe**
-  ([../quantization_vs_maxtext.md](../quantization_vs_maxtext.md)). The names and the default
-  regions of the other three are proposed here, and none has run.
+- **Command A+ changes:** today a recipe reaches its router, output head, vision tower and projector
+  too.
+- **An adapter model takes no recipe,** and `--quantization` with one is refused. Its linear layers
+  are in the code of its own repository and call no op of JAX-Titan.
 
-Six commands on 8 GPUs, after `python -m jax_titan.trainer.train`:
+## 6. Limits
 
-| Command | What runs |
-|---|---|
-| `--model=llama3.1-8b --quantization=mxfp8` | FSDP over the 8 devices, with the projections of attention and the MLP of every layer in MXFP8 on `xla` |
-| `--model=llama3.1-8b --quantization=fp8 --ops=linear=te,swiglu=te` | the same linear layers in FP8 on TE |
-| `--model=command-a-plus --quantization=fp8 --quantization_include=lm_head` | its attention projections, its shared expert and its output head in FP8 |
-| `--model=llama3.1-8b --quantization=mxfp8 --quantization_exclude=attn.x` | refused after tracing: `no linear layer is named attn.x; llama3.1-8b has attn.q, attn.k, attn.v, attn.o, mlp` |
-| `--model=llama3.1-8b --quantization=mxfp8 --tensor_parallel=2` | refused: `--quantization has not run with TP` |
-| `--model=maxtext:llama3.1-8b --quantization=mxfp8` | refused: `maxtext:llama3.1-8b runs its own operators: no --quantization` |
+Not in this design:
 
-## 6. Limits and open choices
+- **Delayed scaling,** whose scale comes from earlier steps. It is the second part of this design.
+- **More than the three recipes:** NVFP4, a recipe that a user defines, two recipes in one run.
+- **A GEMM that does not go through `ops.linear` or `ops.swiglu`,** such as the routed experts of
+  Command A+.
+- **Adapter models** (5).
 
-### 6.1 Limits
+Not yet run:
 
-Left out of this design:
-
-- **A scale taken from earlier steps,** which Transformer Engine calls delayed scaling. It brings
-  state that lives across steps, and it is the second part of this design, to be added to this
-  document.
-- **Other recipes,** NVFP4 among them.
-- **A recipe that a user defines,** such as MXFP4 weights with MXFP8 activations.
-- **Two recipes in one run,** such as an MXFP8 head on an NVFP4 model, which Megatron-Core has.
-- **A layer by its index inside a stage** (2.2.4).
-- **A GEMM that is no call of `ops.linear` or `ops.swiglu`:** Llama's output head and the routed
-  experts of Command A+ (5).
-- **Wildcards in a name** (2.1).
-- **Adapter models** (5). A recipe could be mapped onto the setting of a model's own repository,
-  such as MaxText's `quantization`.
-- **Quantized weights that are kept between steps, quantized communication and stochastic
-  rounding.**
-- **An FP16 recipe** (1.3).
-- **A GPU other than gfx950,** the MI350 series. No recipe has run on one.
-
-Six limits of the evidence:
-
-- **The collectives of `fp8` under FSDP were read in the compiled step of 2026-11-10,** at an
-  earlier commit of JAX-Titan on the same JAX and XLA. No step of `main` was read (4.1).
-- **No recipe has run with TP** (4.1).
-- **Only Llama has trained with a recipe** (5).
-- **`aiter` in `mxfp4` has not been run** since its wrong output of 2026-11-06 (3.1).
-- **`te` in `fp8` has not run with the axis of FSDP named** (4.1). Its recorded runs gave every
-  device a copy of the parameters. That it is wrong with FSDP today was read in the source, not run.
-- **TE's MXFP8 with a gradient in E4M3** (1.1) has not been run through `ops.conformance`. Today
-  its provider asks TE for E5M2.
-
-### 6.2 Open choices
-
-Each is held one way in the design, and a reviewer may want it the other way:
-
-- **A linear layer that the recipe cannot run on stops the run** (3.3). A warning would keep the
-  run alive, and leave a run whose flags say more than it computed.
-- **A quantized GEMM runs on the backends that `--ops` names and on no other** (3.2), as in
-  Primus-Turbo. `xla` could take what they cannot run, since the recipe stays the same, and a run
-  that names `te` would then give the numbers of `xla`.
-- **`xla` is a backend apart from `native`,** though XLA compiles both (3.1). One name would make
-  `native` decline calls, which it never does today.
-- **Command A+'s default region shrinks** to the projections of attention and the shared expert
-  (5).
-- **One scale of `fp8` covers the tensor that a program holds** (4): the whole device mesh
-  without a pipeline, at the cost of reductions across it, and one device with
-  `--reduce_grads=step`, or for X and G on `te`. A scale for each device in every layout, as the
-  PyTorch frameworks have it, would cost no reduction, and a run without a pipeline would then
-  depend on the number of its devices.
-- **A layer's position is named by its stage** (2.2.4). A scan cut into segments at the edges of the
-  region would name a layer by its index, and leave the stages and the checkpoint as they are.
-- **`mxfp4` has its gradient in E2M1,** as today and as MaxText's default. Megatron-Core's 4-bit
-  recipes keep a gradient in 8 bits or round it stochastically, and MaxText can take an MXFP8
-  gradient.
-- **`ops.swiglu` has one name** for its three linear layers (2.2.3), so the down projection of an
-  MLP cannot stay in BF16 alone.
-- **The names of the flags and of the linear layers** (2.1, 5).
+- **A recipe with TP** (4.1).
+- **A recipe on a model other than Llama,** or on a GPU other than gfx950.
+- **`te` after its two fixes:** `fp8` with FSDP (4.1), and `mxfp8` with G in E4M3, where today it
+  takes E5M2.
