@@ -1,8 +1,7 @@
 # RFC: quantization
 
 How a training run computes the GEMMs of its linear layers in 8 or 4 bits: the formats and scales
-that a recipe fixes, the linear layers it applies to, and the kernel library that runs them. On
-`main` quantization is six operator providers that `--ops` names, such as `xla_mxfp8` (3.4). Every
+that a recipe fixes, the linear layers it applies to, and the kernel library that runs them. Every
 section is a proposal, and no code implements it yet.
 
 ## Contents
@@ -11,7 +10,7 @@ section is a proposal, and no code implements it yet.
 - [1. Recipes](#1-recipes)
   - [1.1 The flag](#11-the-flag)
   - [1.2 The three GEMMs of a recipe](#12-the-three-gemms-of-a-recipe)
-  - [1.3 BF16 as the wide format](#13-bf16-as-the-wide-format)
+  - [1.3 BF16 for everything else](#13-bf16-for-everything-else)
 - [2. The region](#2-the-region)
   - [2.1 The flags](#21-the-flags)
   - [2.2 From the flags to the program](#22-from-the-flags-to-the-program)
@@ -19,6 +18,7 @@ section is a proposal, and no code implements it yet.
     - [2.2.2 Quantization of a linear layer](#222-quantization-of-a-linear-layer)
     - [2.2.3 The default region](#223-the-default-region)
     - [2.2.4 Includes and excludes](#224-includes-and-excludes)
+  - [2.3 The default region of each model](#23-the-default-region-of-each-model)
 - [3. Backends](#3-backends)
   - [3.1 The registry](#31-the-registry)
   - [3.2 Choice of a backend](#32-choice-of-a-backend)
@@ -27,8 +27,7 @@ section is a proposal, and no code implements it yet.
 - [4. Quantization and parallelism](#4-quantization-and-parallelism)
   - [4.1 SPMD: DP, FSDP and TP](#41-spmd-dp-fsdp-and-tp)
   - [4.2 MPMD: PP](#42-mpmd-pp)
-- [5. The default region of each model](#5-the-default-region-of-each-model)
-- [6. Limits](#6-limits)
+- [5. Limits](#5-limits)
 
 ## Overview
 
@@ -50,13 +49,9 @@ The table below gives who says each, and with which flag.
 | **Region** | the linear layers of the model that the recipe applies to | the model by default, the user by name | `--quantization_include`, `--quantization_exclude` (2) |
 | **Backend** | the kernel library that quantizes the operands and runs the GEMM | the user; `xla` by default for a quantized GEMM | `--ops` (3) |
 
-A linear layer is one GEMM of a model with a weight of its own, such as the query projection of
-attention or the output head. Today one provider name holds the recipe and the backend together
-(`xla_mxfp8`, `te_fp8`), and the region is whatever a model routes through `ops.linear` and
-`ops.swiglu`. Without `--quantization` a run computes in BF16, as it does today.
-
-Sections 1 to 3 take the three in turn. Section 4 has what parallelism changes, section 5 the
-default region of each model, and section 6 the limits.
+A linear layer is a layer with a weight of its own, such as the query projection of attention or the
+output head. It is one GEMM in the forward pass and three in training (1.2). Without
+`--quantization` a run computes in BF16, as it does today.
 
 ## 1. Recipes
 
@@ -70,7 +65,7 @@ result is multiplied by the scales and returned in BF16.
 
 `--quantization` names the recipe of the run. There are three, the three that `main` has.
 
-| `--quantization=` | X and W | G | One scale covers | Megatron-Core, `fp8_recipe` | MaxText, `quantization` |
+| `--quantization=` | X and W | G | One scale covers | Megatron-Core, `fp8_recipe` | MaxText v0.2.7, `quantization` |
 |---|---|---|---|---|---|
 | not written | BF16 | BF16 | | | |
 | `fp8` | E4M3 | E5M2 | the whole tensor | `tensorwise`, format `hybrid` | `te_fp8_currentscaling` |
@@ -85,12 +80,10 @@ result is multiplied by the scales and returned in BF16.
 - **Nothing quantized is kept.** Parameters and optimizer state stay FP32, and every step
   quantizes the current values again. A checkpoint is the same under every recipe, so a run
   resumes under another one.
-- **The recipes are fixed.** A user chooses among the three and defines none (6).
+- **The recipes are fixed.** A user chooses among the three and defines none (5).
 - **What a recipe costs in loss** was measured on Llama 3.1 8B over 500 steps
   ([../quantization_vs_maxtext.md](../quantization_vs_maxtext.md)): `fp8` ends 2.36% above BF16,
   `mxfp8` 0.86% and `mxfp4` 1.05%, where a second BF16 seed ends 1.27% from the first.
-- **MaxText's names are those of its v0.2.7.** The release that JAX-Titan pins, v0.2.5, has neither
-  `jax_mxfp8` nor `jax_mxfp4`. MaxText's own `fp8` takes its scale from earlier steps.
 
 ### 1.2 The three GEMMs of a recipe
 
@@ -111,31 +104,7 @@ Each of the three GEMMs contracts another dimension. A recipe says what each one
 - **The backward pass ignores the rounding:** a gradient passes through a cast as through the
   identity.
 
-The recipe `fp8` as the backend `xla` computes it. `_dot` is the GEMM on the cast values, times
-the scales:
-
-```python
-# jax_titan/ops/providers/xla.py (unchanged from main)
-def _quantize(x, dtype):
-  fmax = float(jnp.finfo(dtype).max)
-  amax = jnp.max(jnp.abs(x)).astype(jnp.float32)
-  inverse = jnp.where(amax > 0, fmax / amax, 1.0)
-  return jnp.clip(x.astype(jnp.float32) * inverse, -fmax, fmax).astype(dtype), 1 / inverse
-...
-def _fp8_fwd(x, w):
-  xq, sx = _quantize(x, jnp.float8_e4m3fn)
-  wq, sw = _quantize(w, jnp.float8_e4m3fn)
-  return _dot(xq, wq, ((1,), (0,)), sx * sw, x.dtype), (xq, sx, wq, sw)
-
-
-def _fp8_bwd(residuals, g):
-  xq, sx, wq, sw = residuals
-  gq, sg = _quantize(g, jnp.float8_e5m2)
-  return (_dot(gq, wq, ((1,), (1,)), sg * sw, g.dtype),
-          _dot(xq, gq, ((0,), (0,)), sx * sg, g.dtype))
-```
-
-### 1.3 BF16 as the wide format
+### 1.3 BF16 for everything else
 
 A recipe quantizes BF16 values. A quantized GEMM takes X and W in BF16 and returns BF16, and
 whatever is outside the region computes as it does without the flag.
@@ -143,18 +112,15 @@ whatever is outside the region computes as it does without the flag.
 - **BF16 is the default of `--dtype`,** the format a model computes in. Parameters and optimizer
   state are FP32, and a model casts its parameters to BF16 before its layers.
 - **A recipe with another `--dtype` is refused** when the run starts:
-  `--quantization=mxfp8 takes --dtype=bfloat16, not float32`. Today such a run goes on. With
-  `float32` every quantized provider declines and the GEMMs run in FP32, and with `float16` the
-  providers of TE accept the call.
+  `--quantization=mxfp8 takes --dtype=bfloat16, not float32`.
 - **There is no FP16 recipe.** JAX-Titan has no loss scaling, and this design adds none.
 
 ## 2. The region
 
-The region is the set of linear layers that the recipe applies to. A linear layer is three GEMMs
-in training (1.2), which are quantized together or not at all. A model says which of its linear
-layers a recipe covers by default, and two flags add to that and take away from it by name.
-Megatron-Core and MaxText are configured the same way: the framework sets a default, and a user
-names what differs from it.
+The region is the set of linear layers that the recipe applies to. The three GEMMs of a linear layer
+(1.2) are quantized together or not at all. A model says which of its linear layers a recipe covers
+by default, and two flags add to that and take away from it by name. Megatron-Core and MaxText are
+configured the same way: the framework sets a default, and a user names what differs from it.
 
 ### 2.1 The flags
 
@@ -162,7 +128,7 @@ Both flags take names of linear layers, which a model gives (2.2.3).
 
 | Flag | Default | What it sets | Megatron-Core | MaxText |
 |---|---|---|---|---|
-| `--quantization_include=NAMES` | none | linear layers added to the model's default region, such as the output head of Command A+ | `fp8_output_proj`, an MXFP8 output head | `quantize_logits_proj`, in its Qwix recipes |
+| `--quantization_include=NAMES` | none | linear layers added to the model's default region, such as the output head of Command A+ | `fp8_output_proj`, an MXFP8 output head | `quantize_logits_proj`, with `fp8_full` |
 | `--quantization_exclude=NAMES` | none | linear layers taken out of the region, which compute in BF16 | a rule for a module with no recipe; `first_last_layers_bf16` | `unquantized_modules`; `quantize_router_proj`, in its Qwix recipes |
 
 An entry is a name, a prefix of names or a stage:
@@ -179,11 +145,11 @@ names. There are no wildcards. Either flag without `--quantization` is refused.
 After `python -m jax_titan.trainer.train --model=llama3.1-8b`:
 
 ```
---quantization=mxfp8                                    Llama's default region (5)
+--quantization=mxfp8                                    Llama's default region (2.3)
 --quantization=mxfp8 --quantization_exclude=attn.o      the output projection of attention stays BF16
 --quantization=mxfp8 --quantization_exclude=mlp         the projections of attention alone
 --quantization=mxfp4 --num_stages=3 --stage_layers=2,22,8 --quantization_exclude=stage0,stage2
-                                                        the first 2 and the last 8 layers stay BF16 (2.2.4)
+                                                        the first 2 and the last 8 decoder layers stay BF16 (2.2.4)
 ```
 
 ### 2.2 From the flags to the program
@@ -201,7 +167,7 @@ One command, down to the program:
 
 ```
 flags        --model=llama3.1-8b --quantization=mxfp8 --quantization_exclude=attn.o
-the model    covers attn and mlp by default              its linear layers: attn.q attn.k attn.v attn.o mlp
+the model    covers attn and mlp by default              its names: attn.q attn.k attn.v attn.o mlp
 region       attn.q  attn.k  attn.v  mlp                 the default, plus include, minus exclude
 calls        ops.linear(x, p["wq"], name="attn.q")       in the region: mxfp8
              ops.linear(attn, p["wo"], name="attn.o")    excluded: BF16
@@ -276,7 +242,7 @@ The default region is the set of linear layers that a recipe covers when neither
 written. It goes from the model to the dispatch in three steps, here for Llama with
 `--quantization=mxfp8`.
 
-**1. The model defines it.** A linear layer gets its name at the call (5), and `default_region`
+**1. The model defines it.** A linear layer gets its name at the call (2.3), and `default_region`
 lists the names that a recipe covers, or prefixes of them:
 
 ```python
@@ -294,7 +260,7 @@ class Model:
 run:
 
 ```python
-# the trainer (proposed), shortened: once the model is built
+# the trainer (proposed), shortened: once the model is built, before its stages are traced
 policy = ops.Policy(
     recipe=args.quantization,                    # "mxfp8"
     default_region=model.default_region,         # ("attn", "mlp")
@@ -335,8 +301,8 @@ An entry may name a stage. Each stage has a policy of its own (2.2.1), which kee
 | `stage0.attn.o` | `attn.o` | dropped |
 | `stage0` | every name | dropped |
 
-This is how a run leaves some layers in BF16, since a name reaches every layer of a stage. The first
-2 and the last 8 of Llama 3.1 8B's 32 layers:
+This is how a run leaves some decoder layers in BF16, since a name reaches every decoder layer of a
+stage. The first 2 and the last 8 of the 32 in Llama 3.1 8B:
 
 ```
 --quantization=mxfp4 --num_stages=3 --stage_layers=2,22,8 --quantization_exclude=stage0,stage2
@@ -349,11 +315,23 @@ An entry for a stage that the run does not have is refused when the run starts. 
 carries is an error, raised once the model is traced, with the names that the model has. So is a run
 in which no linear layer takes the recipe.
 
+### 2.3 The default region of each model
+
+| Model | `default_region` | Other names, in BF16 unless included | No recipe reaches |
+|---|---|---|---|
+| Llama | `attn`, `mlp` | | the output head, an `einsum` |
+| Command A+ | `attn`, `mlp` (the shared expert) | `router`, `lm_head`, `vision`, `projector` | the routed experts, three `einsum`s |
+| Ideogram 4 | `attn`, `mlp` | `mod`, `embed`, `final` | the text encoder and the autoencoder, which a training step does not run |
+| FLUX.1 | `attn`, `mlp`, `out` | `mod`, `embed`, `final` | |
+
+- **All but Llama change:** today a recipe reaches the other names of this table too.
+- **An adapter model takes no recipe,** and `--quantization` with one is refused. Its linear layers
+  are in the code of its own repository and call no op of JAX-Titan.
+
 ## 3. Backends
 
 Section 2 decides whether a linear layer is quantized. This section says who runs it: a backend,
-the kernel library that quantizes the operands and runs the GEMM. It is a provider of today without
-the recipe in its name.
+the kernel library that quantizes the operands and runs the GEMM.
 
 ### 3.1 The registry
 
@@ -378,8 +356,9 @@ The implementations of `ops.linear`:
 | `aiter`, JAX-AITER | yes | | | |
 | `triton`, `gluon`, `flydsl` | yes | | | |
 
-- **A recipe is the same on every backend:** the formats and scales of 1.1. The results differ in
-  the last bits, and for `fp8` in the tensor that one scale covers (4).
+- **A recipe has the same formats on every backend,** those of 1.1. The results differ in the last
+  bits, and for `fp8` in the values that one scale covers: on `te` X and G take one for each device
+  (4.1).
 - **`aiter` has a GEMM for `mxfp4` whose output is wrong** ([../pipelines.md](../pipelines.md),
   2026-11-06). It is not registered until it passes `ops.conformance`.
 - **What the MX recipes need on `xla`,** and which kernel XLA picks for them, is in
@@ -395,6 +374,9 @@ The implementations of `ops.linear`:
 | not written | `xla` | `native` |
 | `linear=te` | `te` | `te` |
 | `linear=aiter:xla` | `xla`, since `aiter` has no `mxfp8` | `aiter` |
+
+The flag works op by op. Llama's MLP is `ops.swiglu`, so TE for all of its linear layers is
+`--ops=linear=te,swiglu=te`.
 
 The first backend that can run the call takes it:
 
@@ -420,7 +402,7 @@ MLP of 4,304 columns:
 
 ```
 ValueError: --quantization=mxfp8 cannot run on vision.mlp.1:
-  xla: 4096 rows and a weight of [1152, 4304] are not all multiples of 32
+  xla: 16384 rows and a weight of [1152, 4304] are not all multiples of 32
 Leave it in BF16 with --quantization_exclude=vision.mlp.1.
 ```
 
@@ -446,10 +428,13 @@ with the new form in its message:
 
 ## 4. Quantization and parallelism
 
-Quantization adds no flag of parallelism. One thing depends on the layout of a run: the tensor that
-one scale of `fp8` covers. A scale is computed over a tensor as the traced program holds it. For
-`fp8` on `xla`, whose scale covers a whole tensor, that tensor depends on the pipeline and on
-nothing else.
+Quantization adds no flag of parallelism. Whether the layout of a run changes its numbers depends on
+the recipe, and a change stays within the error of the recipe:
+
+- **`fp8` without a pipeline:** on `xla` the number of GPUs changes nothing. On `te` X and G take a
+  scale for each device (4.1).
+- **`fp8` with a pipeline:** X and G take a scale for each microbatch (4.2).
+- **`mxfp8` and `mxfp4`:** nothing changes, since a block of 32 values is the same in every layout.
 
 ### 4.1 SPMD: DP, FSDP and TP
 
@@ -459,19 +444,20 @@ so the question is whether those values are on one device:
 
 | Recipe | One scale covers | The amax across the devices |
 |---|---|---|
-| `fp8` | a whole tensor | reduced, by a maximum over the devices |
-| `mxfp8`, `mxfp4` | a block of 32 values, on one device | nothing to reduce |
+| `fp8` | a whole tensor | reduced by a maximum: W on both backends, X and G on `xla` alone |
+| `mxfp8`, `mxfp4` | a block of 32 values | nothing to reduce: a block is on one device, when the share of each device is a multiple of 32 |
 
 Both are automatic, and the user sets nothing:
 
-- **On `xla`** the compiler adds the reduction, since the program is written over the whole tensor.
-  It adds 13 for one layer in one step of Llama 3.1 8B with FSDP over 8 GPUs.
-- **On `te`** JAX-Titan names the axis of FSDP, and TE reduces the amax of a weight along it. X and
-  G keep a scale for each device, as TE designs it: each is decoded with the scale it was cast with.
-- **Today `fp8` on `te` is wrong with FSDP.** JAX-Titan names no axis, so every shard of a weight is
-  cast with a scale of its own, and after the gather a device decodes the whole weight with the
-  scale of its own shard. This design fixes it, with a case of a sharded weight in
-  `ops.conformance`.
+- **On `xla`** the compiler adds the reduction, since the program is written over the whole tensor:
+  13 all-reduces for one decoder layer in one step of Llama 3.1 8B with FSDP over 8 GPUs.
+- **On `te`** JAX-Titan names the axis of FSDP. TE then reduces the amax of a weight along it, and
+  gathers the weight and never X or G. These keep a scale for each device, as TE designs it, and
+  each is decoded with the scale it was cast with.
+- **Today `fp8` on `te` is wrong with FSDP.** JAX-Titan names no axis, so TE gathers values that
+  every device cast with a scale of its own, and decodes them all with one of these scales: W in
+  `Y = XW`, and G in `dX = GWᵀ`. This design fixes both, and `ops.conformance` gets two cases, a
+  weight sharded along K and one along N.
 
 **A recipe with TP is refused** until a run has shown it: `--quantization has not run with TP`. On
 `xla` the recipes have trained on one GPU and with FSDP over 8, and on `te` in a pipeline of two
@@ -480,11 +466,11 @@ stages.
 ### 4.2 MPMD: PP
 
 A pipeline runs the stages on their device meshes: the MPMD form. A stage sees one microbatch at a
-time, so every microbatch takes a scale of its own. For `fp8`:
+time, so every microbatch takes a scale of its own. For `fp8` on `xla`:
 
 | | Without a pipeline | With a pipeline |
 |---|---|---|
-| X and G | one scale for the batch of a step | one scale for each microbatch |
+| X and G | one scale for the batch of a step | one scale for each microbatch, or for each device's share of it with `--reduce_grads=step`, Llama's default |
 | W | one scale | the same, since a weight does not change within a step |
 
 This is automatic, and the result is right: a microbatch is cast and decoded with its own scale. It
@@ -492,28 +478,16 @@ differs from a run without a pipeline within the error of the recipe. The MX rec
 since their blocks lie inside a microbatch.
 
 Other frameworks do the same. Megatron-Core, with Transformer Engine or Primus-Turbo, and TorchTitan
-take a scale of X and G for each microbatch, and none computes one for the batch.
+take a scale of X and G for each microbatch on each device, and none computes one for the batch.
 
-- **Across the devices of a stage** the amax is reduced as in 4.1. With `--reduce_grads=step` it is
-  not: every device has a whole copy of the weight and its own share of the microbatch.
+- **Across the devices of a stage** the amax is reduced as in 4.1, but not with
+  `--reduce_grads=step`, where every device has a whole copy of the weight.
+- **`te` needs `--per_device=shard_map` with `--reduce_grads=step`.** The default is `jax.vmap`, for
+  which TE has no batching rule, and the run stops (3.3).
 - **`--num_stages` is a multiple of `--pipeline_parallel`,** since the stages are what the device
   meshes run. This limits the cut of 2.2.4.
 
-## 5. The default region of each model
-
-| Model | `default_region` | Other names, in BF16 unless included | No recipe reaches |
-|---|---|---|---|
-| Llama | `attn`, `mlp` | | the output head, an `einsum` |
-| Command A+ | `attn`, `mlp` (the shared expert) | `router`, `lm_head`, `vision`, `projector` | the routed experts, three `einsum`s |
-| Ideogram 4 | `attn`, `mlp` | `mod`, `embed`, `final` | the text encoder and the autoencoder, which are frozen |
-| FLUX.1 | `attn`, `mlp`, `out` | `mod`, `embed`, `final` | |
-
-- **Command A+ changes:** today a recipe reaches its router, output head, vision tower and projector
-  too.
-- **An adapter model takes no recipe,** and `--quantization` with one is refused. Its linear layers
-  are in the code of its own repository and call no op of JAX-Titan.
-
-## 6. Limits
+## 5. Limits
 
 Not in this design:
 
@@ -521,7 +495,7 @@ Not in this design:
 - **More than the three recipes:** NVFP4, a recipe that a user defines, two recipes in one run.
 - **A GEMM that does not go through `ops.linear` or `ops.swiglu`,** such as the routed experts of
   Command A+.
-- **Adapter models** (5).
+- **Adapter models** (2.3).
 
 Not yet run:
 
