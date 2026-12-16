@@ -193,15 +193,15 @@ def _rope_tables(cfg: LlamaConfig, seq: int) -> tuple[jax.Array, jax.Array]:
 def _decoder_layer(cfg: LlamaConfig, h: jax.Array, p: dict) -> jax.Array:
   b, s, _ = h.shape
   x = ops.rms_norm(h, p["attn_norm"], cfg.norm_eps)
-  q = ops.linear(x, p["wq"]).reshape(b, s, cfg.num_query_heads, cfg.head_dim)
-  k = ops.linear(x, p["wk"]).reshape(b, s, cfg.num_kv_heads, cfg.head_dim)
-  v = ops.linear(x, p["wv"]).reshape(b, s, cfg.num_kv_heads, cfg.head_dim)
+  q = ops.linear(x, p["wq"], name="attn.q").reshape(b, s, cfg.num_query_heads, cfg.head_dim)
+  k = ops.linear(x, p["wk"], name="attn.k").reshape(b, s, cfg.num_kv_heads, cfg.head_dim)
+  v = ops.linear(x, p["wv"], name="attn.v").reshape(b, s, cfg.num_kv_heads, cfg.head_dim)
   cos, sin = _rope_tables(cfg, s)
   q, k = ops.rope(q, cos, sin), ops.rope(k, cos, sin)
   attn = ops.attention(q, k, v).reshape(b, s, cfg.num_query_heads * cfg.head_dim)
-  h = h + ops.linear(attn, p["wo"])
+  h = h + ops.linear(attn, p["wo"], name="attn.o")
   x = ops.rms_norm(h, p["mlp_norm"], cfg.norm_eps)
-  return h + ops.swiglu(x, p["w_gate"], p["w_up"], p["w_down"])
+  return h + ops.swiglu(x, p["w_gate"], p["w_up"], p["w_down"], name="mlp")
 
 
 def _run_layers(
@@ -263,6 +263,9 @@ class Model:
 
   logical_axes = staticmethod(logical_axes)
   decays = staticmethod(decays)
+  # The linear layers that a recipe of quantization covers unless the run says otherwise: all
+  # of them; the output head is an einsum, which no recipe reaches.
+  default_region = ("attn", "mlp")
 
   def __init__(self, config: LlamaConfig, *, num_stages: int = 1,
                layers: Sequence[int] | None = None, dtype=jnp.bfloat16, remat: bool = True,

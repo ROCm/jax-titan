@@ -1,5 +1,7 @@
-"""Operator policy, dispatch and fallback, the conformance harness, and --ops."""
+"""Operator policy, dispatch and fallback, recipes and regions, the conformance
+harness, and --ops."""
 
+import dataclasses
 import json
 import pathlib
 import subprocess
@@ -24,14 +26,20 @@ def _fake(supports=None):
   return {"rms_norm": ops.Impl(rms_norm, "fake kernel", supports or registry._always)}
 
 
+def _fake_gemm(factor, supports=None):
+  def linear(x, w):
+    return factor * ops.native.linear(x, w)
+  return lambda: {"linear": ops.Impl(linear, f"fake x{factor}", supports or registry._always)}
+
+
 @pytest.fixture(autouse=True)
 def _clean():
   registry.reset_selections()
   ops.set_policy("")
   yield
   ops.set_policy("")
-  for name in [n for n in registry._PROVIDERS if n.startswith("fake")]:
-    del registry._PROVIDERS[name]
+  for key in [k for k in registry._PROVIDERS if k[0].startswith("fake")]:
+    del registry._PROVIDERS[key]
 
 
 def test_parse_policy():
@@ -47,6 +55,73 @@ def test_parse_policy():
       ops.Policy.parse(bad)
   with pytest.raises(ValueError, match="unknown operator provider"):
     ops.Policy.parse("attention=nope")
+
+
+@pytest.mark.parametrize("old, new", [
+    ("xla_mxfp8", "write --quantization=mxfp8"),
+    ("te_fp8", "write --quantization=fp8 and te for linear and swiglu"),
+    ("aiter_mxfp4", "its output is wrong"),
+])
+def test_old_provider_names_are_refused(old, new):
+  with pytest.raises(ValueError, match=f"operator provider '{old}' is gone: {new}"):
+    ops.Policy.parse(f"linear={old}")
+
+
+def test_region_by_name_prefix_and_flags():
+  p = ops.Policy(recipe="mxfp8", default_region=("attn", "mlp"), include=("router",),
+                 exclude=("attn.o",))
+  assert [p.quantizes(n) for n in ("attn.q", "attn.o", "mlp", "mlp.1", "router", "lm_head")] == [
+      True, False, True, True, True, False]
+  assert not p.quantizes("attnx") and not p.quantizes(None)
+  assert not dataclasses.replace(p, recipe=None).quantizes("attn.q")
+
+
+def test_stage_entries_read_per_stage():
+  p = ops.Policy(recipe="fp8", default_region=("attn",),
+                 exclude=("attn.o", "stage0.attn.k", "stage1"))
+  assert p.for_stage(0).exclude == ("attn.o", "attn.k")
+  assert p.for_stage(1).exclude == ("attn.o", "")
+  assert p.for_stage(2).exclude == ("attn.o",)
+  assert [p.for_stage(s).quantizes("attn.k") for s in range(3)] == [False, False, True]
+  assert p.for_stage(1).stage == 1 and p.for_stage(1).recipe == "fp8"
+
+
+def test_merged_takes_the_recipe_with_its_region():
+  base = ops.Policy(recipe="fp8", default_region=("attn",), exclude=("attn.o",))
+  assert base.merged(ops.Policy.parse("attention=native")).exclude == ("attn.o",)
+  other = base.merged(ops.Policy(recipe="mxfp4", default_region=("mlp",)))
+  assert (other.recipe, other.default_region, other.exclude) == ("mxfp4", ("mlp",), ())
+
+
+def test_dispatch_quantizes_named_calls_on_the_recipes_backends():
+  ops.register(ops.Provider("fake", _fake_gemm(3.0), "fp8"))
+  ops.register(ops.Provider("fake_bf16", _fake_gemm(5.0)))
+  x, w = jnp.ones((2, 4)), jnp.ones((4, 8))
+  with ops.policy(ops.Policy({"linear": ("fake_bf16", "fake")}, recipe="fp8",
+                             default_region=("attn",))):
+    np.testing.assert_allclose(ops.linear(x, w, name="attn.q"), 3 * x @ w)
+    np.testing.assert_allclose(ops.linear(x, w, name="lm_head"), 5 * x @ w)
+    np.testing.assert_allclose(ops.linear(x, w), 5 * x @ w)
+  by_name = {s.name: s for s in ops.selections()}
+  assert (by_name["attn.q"].provider, by_name["attn.q"].recipe) == ("fake", "fp8")
+  assert by_name["attn.q"].skipped == (("fake_bf16", "has no fp8 implementations"),)
+  assert (by_name["lm_head"].provider, by_name["lm_head"].recipe) == ("fake_bf16", None)
+  assert "linear attn.q -> fake fp8 (fake x3.0)" in ops.summary()
+  assert "linear -> fake_bf16 (fake x5.0)" in ops.summary()
+
+
+def test_a_quantized_call_no_named_backend_runs_stops_the_run():
+  ops.register(ops.Provider("fake_picky", _fake_gemm(3.0, lambda x, w: "too picky"), "fp8"))
+  ops.register(ops.Provider("fake", _fake_gemm(7.0), "fp8"))
+  x, w = jnp.ones((2, 4)), jnp.ones((4, 8))
+  region = dict(recipe="fp8", default_region=("attn",))
+  with ops.policy(ops.Policy({"linear": ("fake_picky",)}, **region)):
+    with pytest.raises(ValueError, match="(?s)--quantization=fp8 cannot run on attn.q:\n"
+                       "  fake_picky: too picky\nLeave it in BF16 with "
+                       "--quantization_exclude=attn.q."):
+      ops.linear(x, w, name="attn.q")
+  with ops.policy(ops.Policy({"linear": ("fake_picky", "fake")}, **region)):
+    np.testing.assert_allclose(ops.linear(x, w, name="attn.q"), 7 * x @ w)
 
 
 def test_dispatch_prefers_and_records():
@@ -172,28 +247,30 @@ def test_conformance_native_on_gpu():
   assert rows and all(r["status"] == "pass" for r in rows), rows
 
 
-_QUANTIZED = pytest.mark.parametrize("provider, qtype", [
-    ("xla_fp8", "f8E4M3FN"), ("xla_mxfp8", "f8E4M3FN"), ("xla_mxfp4", "f4E2M1FN")])
+_QUANTIZED = pytest.mark.parametrize("recipe, qtype", [
+    ("fp8", "f8E4M3FN"), ("mxfp8", "f8E4M3FN"), ("mxfp4", "f4E2M1FN")])
 
 
-def _check_quantized(provider, qtype, modes, quick):
-  rows = conformance.run([provider], modes, quick=quick, ops_filter={"linear", "swiglu"})
+def _check_quantized(recipe, qtype, modes, quick):
+  rows = conformance.run(["xla"], modes, quick=quick, ops_filter={"linear", "swiglu"},
+                         recipe=recipe)
   assert rows and all(r["status"] == "pass" for r in rows), rows
   x, w = jnp.ones((64, 256), jnp.bfloat16), jnp.ones((256, 128), jnp.bfloat16)
-  with ops.policy(f"linear={provider}"):
-    assert qtype in jax.jit(lambda x, w: ops.linear(x, w)).lower(x, w).as_text()
+  with ops.policy(ops.Policy(recipe=recipe, default_region=("w",))):
+    assert qtype in jax.jit(lambda x, w: ops.linear(x, w, name="w")).lower(x, w).as_text()
+    assert qtype not in jax.jit(lambda x, w: ops.linear(x, w)).lower(x, w).as_text()
 
 
 @_QUANTIZED
-def test_xla_quantized_on_cpu(provider, qtype):
-  _check_quantized(provider, qtype, ["single", "sharded"], quick=True)
+def test_xla_quantized_on_cpu(recipe, qtype):
+  _check_quantized(recipe, qtype, ["single", "sharded", "fsdp_k", "fsdp_n"], quick=True)
 
 
 @pytest.mark.gpu
 @_QUANTIZED
-def test_xla_quantized_on_gpu(provider, qtype):
+def test_xla_quantized_on_gpu(recipe, qtype):
   # The Llama 3.1 8B sizes of the conformance cases.
-  _check_quantized(provider, qtype, ["single"], quick=False)
+  _check_quantized(recipe, qtype, ["single"], quick=False)
 
 
 def test_trainer_records_ops(tmp_path):

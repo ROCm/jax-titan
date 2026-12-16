@@ -1,11 +1,15 @@
 """Operator providers, the policy that picks one per op, and what it picked.
 
 A provider is a named set of op implementations backed by a kernel library
-(TE, JAX-AITER, ...), imported on first use. The policy lists, per op, the
-providers to try in order; the first one that is installed and supports the
-call wins, and `native` is always the last resort. The choice is made while
-tracing, so it is fixed for a compiled program, and every choice is recorded
-with the kernel library behind it.
+(TE, JAX-AITER, ...), imported on first use, in BF16 or for one recipe of
+quantization; its name is the backend's. The policy lists, per op, the
+backends to try in order, and may hold a recipe with the region it applies
+to. A call that the policy quantizes runs on the first listed backend that has
+the recipe and supports the call, on `xla` when none is listed, and stops the
+run when none can. Any other call runs on the first that supports it, and
+`native` is always the last resort. The choice is made while tracing, so it is
+fixed for a compiled program, and every choice is recorded with the kernel
+library behind it.
 """
 
 from collections.abc import Callable, Mapping
@@ -17,7 +21,18 @@ import importlib.metadata
 import threading
 
 NATIVE = "native"
+# The backend of a quantized call when the policy names none for its op.
+XLA = "xla"
 ENTRY_POINT_GROUP = "jax_titan.ops_providers"
+# Provider names of quantized GEMMs from before recipes were set apart from backends.
+_REPLACED = {
+    "xla_fp8": "write --quantization=fp8",
+    "xla_mxfp8": "write --quantization=mxfp8",
+    "xla_mxfp4": "write --quantization=mxfp4",
+    "te_fp8": "write --quantization=fp8 and te for linear and swiglu",
+    "te_mxfp8": "write --quantization=mxfp8 and te for linear and swiglu",
+    "aiter_mxfp4": "its output is wrong, and it is not registered",
+}
 
 
 def _always(*args, **kwargs):
@@ -53,7 +68,8 @@ class Impl:
 
 @dataclasses.dataclass
 class Provider:
-  """A named set of op implementations.
+  """A named set of op implementations, in BF16 or, with `recipe`, for that
+  recipe of quantization.
 
   `load()` imports the backing library and returns {op name: Impl}. It runs
   once; an exception marks the provider unavailable, with its message.
@@ -61,6 +77,7 @@ class Provider:
 
   name: str
   load: Callable[[], Mapping[str, Impl]]
+  recipe: str | None = None
   _impls: Mapping[str, Impl] | None = dataclasses.field(default=None, repr=False)
   _error: str | None = dataclasses.field(default=None, repr=False)
   _lock: threading.Lock = dataclasses.field(default_factory=threading.Lock, repr=False)
@@ -83,12 +100,12 @@ class Provider:
     return self._impls or {}
 
 
-_PROVIDERS: dict[str, Provider] = {}
+_PROVIDERS: dict[tuple[str, str | None], Provider] = {}
 _discovered = False
 
 
 def register(provider: Provider) -> None:
-  _PROVIDERS[provider.name] = provider
+  _PROVIDERS[(provider.name, provider.recipe)] = provider
 
 
 def _discover():
@@ -97,33 +114,79 @@ def _discover():
     return
   _discovered = True
   for ep in importlib.metadata.entry_points(group=ENTRY_POINT_GROUP):
-    if ep.name not in _PROVIDERS:
+    if (ep.name, None) not in _PROVIDERS:
       register(Provider(ep.name, ep.load()))
 
 
-def provider(name: str) -> Provider:
-  _discover()
-  if name not in _PROVIDERS:
-    raise ValueError(f"unknown operator provider {name!r}; known: {', '.join(names())}")
-  return _PROVIDERS[name]
+def provider(name: str, recipe: str | None = None) -> Provider | None:
+  """The provider of backend `name` for `recipe`, None for BF16; None if the
+  backend has none. Raises for a name that no provider has."""
+  _check_name(name)
+  return _PROVIDERS.get((name, recipe))
 
 
 def names() -> list[str]:
   _discover()
-  return sorted(_PROVIDERS)
+  return sorted({name for name, _ in _PROVIDERS})
+
+
+def _check_name(name: str) -> None:
+  if name in _REPLACED:
+    raise ValueError(f"operator provider {name!r} is gone: {_REPLACED[name]}")
+  if name not in names():
+    raise ValueError(f"unknown operator provider {name!r}; known: {', '.join(names())}")
+
+
+def entry_stage(entry: str) -> int | None:
+  """The stage that an entry of `include` or `exclude` names, None for every stage."""
+  head = entry.partition(".")[0]
+  if head.startswith("stage") and head[5:].isdigit():
+    return int(head[5:])
+  return None
+
+
+def _in_stage(entries: tuple[str, ...], stage: int) -> tuple[str, ...]:
+  """`entries` as they read in `stage`: `stageN.name` is `name` in stage N and
+  nothing elsewhere, `stageN` alone is every name of stage N, written ""."""
+  kept = []
+  for entry in entries:
+    number = entry_stage(entry)
+    if number is None:
+      kept.append(entry)
+    elif number == stage:
+      kept.append(entry.partition(".")[2])
+  return tuple(kept)
+
+
+def _covers(entries: tuple[str, ...], name: str) -> bool:
+  """Whether an entry is `name`, a dotted prefix of it, or "" for every name."""
+  return any(e == "" or name == e or name.startswith(e + ".") for e in entries)
 
 
 @dataclasses.dataclass(frozen=True)
 class Policy:
-  """Providers to try per op, in order, before `native`.
+  """Backends to try per op, in order, and the recipe of quantization with its
+  region.
 
   `stages` holds per-stage preferences, which override `prefs` op by op.
   The spec form is comma-separated `op=provider[:provider...]` entries, with
   a `stageN.` prefix for one stage: `attention=te:aiter,stage1.attention=native`.
+
+  `recipe` names the recipe of the calls in the region, None for none. A call
+  is in the region when its name is in `default_region` or `include` and not
+  in `exclude`. An entry is a name or a dotted prefix of names (`attn` covers
+  `attn.q`); in `include` and `exclude` it may start with `stageN.`, or be
+  `stageN` for every name of that stage, which `for_stage` resolves. `stage` is
+  the stage that `for_stage` made the policy for.
   """
 
   prefs: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
   stages: Mapping[int, Mapping[str, tuple[str, ...]]] = dataclasses.field(default_factory=dict)
+  recipe: str | None = None
+  default_region: tuple[str, ...] = ()
+  include: tuple[str, ...] = ()
+  exclude: tuple[str, ...] = ()
+  stage: int | None = None
 
   @classmethod
   def parse(cls, spec: str) -> "Policy":
@@ -134,7 +197,7 @@ class Policy:
       if not sep or not key or not providers:
         raise ValueError(f"bad ops policy entry {entry!r}; expected op=provider[:provider...]")
       for p in providers:
-        provider(p)
+        _check_name(p)
       stage, dot, op = key.rpartition(".")
       if dot:
         if not stage.startswith("stage") or not stage[5:].isdigit():
@@ -144,14 +207,33 @@ class Policy:
         prefs[op] = providers
     return cls(prefs, stages)
 
+  def quantizes(self, name: str | None) -> bool:
+    """Whether the recipe applies to the call of this name: in the default
+    region or `include`, and not in `exclude`. A call without a name never
+    takes it."""
+    if self.recipe is None or name is None:
+      return False
+    return ((_covers(self.default_region, name) or _covers(self.include, name))
+            and not _covers(self.exclude, name))
+
   def for_stage(self, stage: int) -> "Policy":
-    return Policy({**self.prefs, **self.stages.get(stage, {})})
+    """The policy of stage `stage`: its preferences, and `include` and
+    `exclude` as they read there."""
+    return dataclasses.replace(
+        self, prefs={**self.prefs, **self.stages.get(stage, {})}, stages={},
+        include=_in_stage(self.include, stage), exclude=_in_stage(self.exclude, stage),
+        stage=stage)
 
   def merged(self, other: "Policy") -> "Policy":
-    """This policy with `other`'s preferences taking precedence, op by op."""
+    """This policy with `other`'s preferences taking precedence, op by op, and
+    with its recipe and region when it names a recipe."""
     stages = {s: {**self.stages.get(s, {}), **other.stages.get(s, {})}
               for s in {*self.stages, *other.stages}}
-    return Policy({**self.prefs, **other.prefs}, stages)
+    merged = dataclasses.replace(self, prefs={**self.prefs, **other.prefs}, stages=stages)
+    if other.recipe is None:
+      return merged
+    return dataclasses.replace(merged, recipe=other.recipe, default_region=other.default_region,
+                               include=other.include, exclude=other.exclude)
 
   def __str__(self) -> str:
     entries = [f"{op}={':'.join(p)}" for op, p in sorted(self.prefs.items())]
@@ -188,7 +270,7 @@ def policy(override: Policy | str):
 
 
 def for_stage(fn: Callable, stage: int) -> Callable:
-  """`fn` traced under the current policy's preferences for `stage`."""
+  """`fn` traced under the current policy as it reads in `stage`."""
   stage_policy = current_policy().for_stage(stage)
 
   @functools.wraps(fn)
@@ -207,6 +289,8 @@ class Selection:
   """One dispatch decision: the provider that ran `op` on `signature`.
 
   `skipped` lists the preferred providers passed over, with the reason.
+  `name` is the call's, `recipe` the one it ran in, None for BF16, and
+  `stage` the stage whose policy it was traced under.
   """
 
   op: str
@@ -214,6 +298,9 @@ class Selection:
   kernel_origin: str
   signature: str
   skipped: tuple[tuple[str, str], ...] = ()
+  name: str | None = None
+  recipe: str | None = None
+  stage: int | None = None
 
 
 _selections: dict[Selection, None] = {}
@@ -228,24 +315,69 @@ def _signature(args) -> str:
   return " ".join(parts)
 
 
-def dispatch(op: str, *args, **kwargs):
-  """Runs `op` with the first preferred provider that can, else `native`."""
-  order = current_policy().prefs.get(op, ())
-  if NATIVE not in order:
+def dispatch(op: str, *args, name: str | None = None, **kwargs):
+  """Runs `op` on the first backend of the policy's order that can.
+
+  A call that the policy quantizes runs on a backend of its recipe: one the
+  policy lists for `op`, or `xla` if it lists none; when none can run it, the
+  run stops with the reasons. Any other call runs in BF16 on the first listed
+  backend that supports it, else on `native`.
+  """
+  current = current_policy()
+  recipe = current.recipe if current.quantizes(name) else None
+  order = current.prefs.get(op, ())
+  if recipe is not None:
+    order = order or (XLA,)
+  elif NATIVE not in order:
     order = order + (NATIVE,)
   skipped = []
-  for name in order:
-    p = provider(name)
-    reason = p.unavailable()
+  for backend in order:
+    p = provider(backend, recipe)
     impl = None
+    if p is None:
+      reason = f"has no {recipe or 'BF16'} implementations"
+    else:
+      reason = p.unavailable()
     if reason is None:
       impl = p.impls().get(op)
       reason = f"has no {op}" if impl is None else impl.supports(*args, **kwargs)
     if reason is None:
-      _selections[Selection(op, name, impl.kernel_origin, _signature(args), tuple(skipped))] = None
+      selection = Selection(op, backend, impl.kernel_origin, _signature(args), tuple(skipped),
+                            name, recipe, current.stage)
+      _selections[selection] = None
       return impl.fn(*args, **kwargs)
-    skipped.append((name, reason))
+    skipped.append((backend, reason))
+  if recipe is not None:
+    reasons = "\n".join(f"  {b}: {r}" for b, r in skipped)
+    raise ValueError(f"--quantization={recipe} cannot run on {name}:\n{reasons}\n"
+                     f"Leave it in BF16 with --quantization_exclude={name}.")
   raise RuntimeError(f"no provider ran {op}: {skipped}")
+
+
+def check_region() -> None:
+  """Raises unless the current policy's region is what its entries say, from
+  the selections of the stages' trace: every entry of `include` and `exclude`
+  covers a linear layer of its stage, and some call took the recipe."""
+  current = current_policy()
+  if current.recipe is None:
+    return
+  carried = {}
+  for s in _selections:
+    if s.name is not None:
+      carried.setdefault(s.stage, set()).add(s.name)
+  every = set().union(*carried.values())
+  for flag, entries in (("include", current.include), ("exclude", current.exclude)):
+    for entry in entries:
+      stage = entry_stage(entry)
+      rest = entry.partition(".")[2]
+      names_there = every if stage is None else carried.get(stage, set())
+      if not any(_covers((entry if stage is None else rest,), n) for n in names_there):
+        where = "" if stage is None else f" of stage {stage}"
+        raise ValueError(
+            f"--quantization_{flag}={entry} names no linear layer{where}; the model's linear "
+            f"layers are {', '.join(sorted(every)) or 'none'}")
+  if not any(s.recipe for s in _selections):
+    raise ValueError(f"--quantization={current.recipe} reaches no linear layer of the model")
 
 
 def selections() -> list[Selection]:
@@ -258,10 +390,13 @@ def reset_selections() -> None:
 
 
 def summary() -> str:
-  """One line per op and provider, with the kernels and what was skipped."""
+  """One line per op, name and provider, with the recipe, the kernels and what
+  was skipped."""
   lines = {}
   for s in _selections:
     skipped = "; ".join(f"{p} skipped: {r}" for p, r in s.skipped)
-    line = f"{s.op} -> {s.provider} ({s.kernel_origin})" + (f" [{skipped}]" if skipped else "")
+    call = s.op + (f" {s.name}" if s.name else "")
+    ran = s.provider + (f" {s.recipe}" if s.recipe else "")
+    line = f"{call} -> {ran} ({s.kernel_origin})" + (f" [{skipped}]" if skipped else "")
     lines[line] = None
   return "\n".join(lines) or "(no ops dispatched)"

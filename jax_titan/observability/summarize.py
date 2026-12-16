@@ -52,7 +52,8 @@ from jax_titan.observability import records as rec
 _CONFIG_KEYS = (
     "model", "model_overrides", "dtype", "freeze", "image_tiles", "timestep_mean",
     "timestep_std", "mpmd_options", "microbatches", "microbatch_size", "seq_len", "resolution",
-    "frames", "text_tokens", "ops", "remat", "max_grad_norm", "lr", "warmup_steps", "data",
+    "frames", "text_tokens", "ops", "quantization", "quantization_include",
+    "quantization_exclude", "remat", "max_grad_norm", "lr", "warmup_steps", "data",
     "lr_schedule", "lr_decay_steps", "adam_b1", "adam_b2", "adam_eps", "weight_decay",
 )
 
