@@ -173,9 +173,9 @@ def _divides(model: str, degree: int, **counts: int):
 
 def _quantization(args, parallelism):
   """Refuses what `--quantization` has not run with: a model of another
-  repository, `fp8` on `te` with FSDP, and an entry of
-  `--quantization_include` or `--quantization_exclude` for a stage that the
-  run does not have."""
+  repository, `fp8_delayed` with a pipeline or with a model other than Llama,
+  `fp8` on `te` with FSDP, and an entry of `--quantization_include` or
+  `--quantization_exclude` for a stage that the run does not have."""
   from jax_titan.ops import registry  # pylint: disable=g-import-not-at-top
 
   if not args.quantization:
@@ -183,6 +183,14 @@ def _quantization(args, parallelism):
   if models.module_of(args.model).startswith("adapters."):
     raise NotImplementedError(
         f"{args.model} runs its own linear layers, which no recipe reaches: no --quantization")
+  if args.quantization == "fp8_delayed":
+    # A stage of a pipeline runs once per microbatch, and each run would write the state.
+    if parallelism.pipeline_parallel > 1:
+      raise NotImplementedError(
+          "--quantization=fp8_delayed has not run with a pipeline: use --quantization=fp8")
+    if models.module_of(args.model) != "llama":
+      raise NotImplementedError(
+          f"--quantization=fp8_delayed has not run with {args.model}: use --quantization=fp8")
   # TE decodes the gathered shards of a weight with one device's scale. Naming the FSDP axis to
   # it makes its FP8 linear pass ops.conformance's fsdp_k mode, and not its swiglu.
   policy = registry.Policy.parse(args.ops)

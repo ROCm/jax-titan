@@ -14,6 +14,7 @@ import pytest
 
 from jax_titan import ops
 from jax_titan.ops import conformance
+from jax_titan.ops import delayed
 from jax_titan.ops import registry
 from jax_titan.ops.partitioned import partitioned
 
@@ -248,7 +249,8 @@ def test_conformance_native_on_gpu():
 
 
 _QUANTIZED = pytest.mark.parametrize("recipe, qtype", [
-    ("fp8", "f8E4M3FN"), ("mxfp8", "f8E4M3FN"), ("mxfp4", "f4E2M1FN")])
+    ("fp8", "f8E4M3FN"), ("fp8_delayed", "f8E4M3FN"), ("mxfp8", "f8E4M3FN"),
+    ("mxfp4", "f4E2M1FN")])
 
 
 def _check_quantized(recipe, qtype, modes, quick):
@@ -256,9 +258,55 @@ def _check_quantized(recipe, qtype, modes, quick):
                          recipe=recipe)
   assert rows and all(r["status"] == "pass" for r in rows), rows
   x, w = jnp.ones((64, 256), jnp.bfloat16), jnp.ones((256, 128), jnp.bfloat16)
+  state = {"state": delayed.new()} if recipe in registry.STATEFUL else {}
   with ops.policy(ops.Policy(recipe=recipe, default_region=("w",))):
-    assert qtype in jax.jit(lambda x, w: ops.linear(x, w, name="w")).lower(x, w).as_text()
+    assert qtype in jax.jit(lambda x, w: ops.linear(x, w, name="w", **state)).lower(x, w).as_text()
     assert qtype not in jax.jit(lambda x, w: ops.linear(x, w)).lower(x, w).as_text()
+
+
+def _fp8_vjp(recipe, x, w, g, **state):
+  with ops.policy(ops.Policy(recipe=recipe, default_region=("w",))):
+    def fb(x, w, *s):
+      y, pullback = jax.vjp(lambda x, w, *s: ops.linear(x, w, name="w", **dict(zip(state, s))),
+                            x, w, *s)
+      return y, pullback(g)
+    return jax.jit(fb)(x, w, *state.values())
+
+
+def test_xla_fp8_delayed_scaled_by_the_amaxes_of_the_step_is_fp8():
+  rng = np.random.default_rng(0)
+  x = jnp.asarray(rng.standard_normal((64, 256)), jnp.bfloat16)
+  w = jnp.asarray(rng.standard_normal((256, 128)) * 0.05, jnp.bfloat16)
+  g = jnp.asarray(rng.standard_normal((64, 128)), jnp.bfloat16)
+  amax = [delayed.amax(t) for t in (x, w, g)]
+  fmax = [float(jnp.finfo(f).max) for f in delayed.FORMATS]
+  state = delayed.new()
+  scaled = {**state, "scale": jnp.stack([jnp.where(a > 0, m / a, 1.0) for a, m in zip(amax, fmax)])}
+  y, (dx, dw) = _fp8_vjp("fp8", x, w, g)
+  y2, (dx2, dw2, after) = _fp8_vjp("fp8_delayed", x, w, g, state=scaled)
+  for a, b in ((y, y2), (dx, dx2), (dw, dw2)):
+    np.testing.assert_array_equal(np.asarray(a, np.float32), np.asarray(b, np.float32))
+  # The gradient of the state is the state after the step: Transformer Engine's update.
+  history = np.asarray(after["history"])
+  np.testing.assert_array_equal(history[:, -1], np.float32(amax))
+  assert not history[:, :-1].any()
+  np.testing.assert_allclose(np.asarray(after["scale"]), np.float32(fmax) / np.float32(amax),
+                             rtol=1e-6)
+  # A new state casts with scales of 1 and clips what is above the range.
+  y3, (dx3, dw3, _) = _fp8_vjp("fp8_delayed", 1000 * x, w, g, state=state)
+  assert all(np.isfinite(np.asarray(a, np.float32)).all() for a in (y3, dx3, dw3))
+
+
+def test_fp8_delayed_calls_take_their_state():
+  x, w = jnp.ones((64, 256), jnp.bfloat16), jnp.ones((256, 128), jnp.bfloat16)
+  state = delayed.new()
+  with ops.policy(ops.Policy(recipe="fp8_delayed", default_region=("w",))):
+    with pytest.raises(ValueError, match="quantizes w, which is given no state"):
+      ops.linear(x, w, name="w")
+    with pytest.raises(ValueError, match="is given a state, and no recipe that keeps one"):
+      ops.linear(x, w, name="v", state=state)
+    with pytest.raises(ValueError, match="under jax.vmap its state would be summed"):
+      jax.vmap(lambda x: ops.linear(x, w, name="w", state=state))(jnp.stack([x, x]))
 
 
 @_QUANTIZED

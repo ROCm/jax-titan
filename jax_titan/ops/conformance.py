@@ -6,7 +6,10 @@ the gradient of every input for a random cotangent. The provider passes when
 its error is at most twice native bf16's, or below the tolerance of its
 recipe. With `--recipe`, the calls of `linear` and `swiglu` are quantized by
 that recipe on the providers, and a provider that cannot run a call is
-skipped. Modes:
+skipped. Under `fp8_delayed`, which keeps a state, a first call with a new
+state records the amaxes of its tensors, which must be those of the whole
+tensors on every device; a second call, scaled by them, is compared as above;
+and a third, with scales four times too large, must stay finite. Modes:
 
   single   one device, under jax.jit
   vmap     under jax.vmap over a leading axis, as stages run when gradients
@@ -36,7 +39,7 @@ from collections.abc import Callable
 import numpy as np
 
 # Relative error allowed per quantized GEMM, by recipe; ops multiply it by their GEMM count.
-TOLERANCE = {"fp8": 0.06, "mxfp8": 0.06, "mxfp4": 0.25}
+TOLERANCE = {"fp8": 0.06, "fp8_delayed": 0.06, "mxfp8": 0.06, "mxfp4": 0.25}
 GEMMS = {"swiglu": 2}
 MODES = ("single", "vmap", "sharded", "fsdp_k", "fsdp_n", "manual", "mpmd", "bench")
 # The calls that a recipe quantizes, each named after its op.
@@ -148,10 +151,11 @@ class _Runner:
 
   def _op(self, case, kwargs):
     named = {"name": case.op} if case.op in QUANTIZED else {}
-    return lambda *a: getattr(self.ops, case.op)(*a, **kwargs, **named)
+    return lambda *a, **extra: getattr(self.ops, case.op)(*a, **kwargs, **named, **extra)
 
-  def _forward_backward(self, case, kwargs, args):
-    """fb(arrays, ct) -> (output, gradients of `arrays`).
+  def _forward_backward(self, case, kwargs, args, stateful=False):
+    """fb(arrays, ct) -> (output, gradients of `arrays`), or with `stateful`
+    fb(arrays, ct, state) -> (output, gradients of `arrays`, state after).
 
     `arrays` are the array arguments; the others (such as eps) stay static.
     """
@@ -167,7 +171,12 @@ class _Runner:
     def fb(arrays, ct):
       y, pullback = jax.vjp(lambda *a: fn(*full(a)), *arrays)
       return y, pullback(ct)
-    return fb
+
+    def fb_state(arrays, ct, state):
+      y, pullback = jax.vjp(lambda a, s: fn(*full(a), state=s), arrays, state)
+      grads, after = pullback(ct)
+      return y, grads, after
+    return fb_state if stateful else fb
 
   def traced(self, provider, build, recipe=None):
     """Runs `build()` (which traces) under `provider`, with the calls of
@@ -215,25 +224,34 @@ def _check(errs, native_errs, recipe, op):
 def _compare(runner, case, provider, mode, rng, devices, recipe=None):
   """One case in one mode: a result row."""
   jax, jnp = runner.jax, runner.jnp
+  from jax_titan.ops import delayed  # pylint: disable=g-import-not-at-top
+  from jax_titan.ops import registry  # pylint: disable=g-import-not-at-top
+
   row = {"op": case.op, "case": case.name, "provider": provider, "recipe": recipe, "mode": mode}
+  stateful = recipe in registry.STATEFUL
   batch = 4 if mode in _SPREAD else None
   args, kwargs = runner.inputs(case, rng, batch)
 
   if mode == "mpmd":
+    if stateful:
+      return {**row, "status": "skip", "reason": f"--quantization={recipe} refuses a pipeline"}
     return {**row, **_mpmd(runner, case, provider, args, kwargs, devices, recipe)}
 
   y0 = jax.eval_shape(runner._op(case, kwargs), *args)
   ct = jnp.asarray(rng.standard_normal(y0.shape).astype(np.float32), y0.dtype)
   positions = _array_positions(args)
+  arrays = tuple(args[i] for i in positions)
 
-  def run(p, args, ct, recipe=None):
-    fb = runner._forward_backward(case, kwargs, args)
+  def run(p, args, ct, recipe=None, state=None):
+    fb = runner._forward_backward(case, kwargs, args, stateful=state is not None)
     arrays = tuple(args[i] for i in positions)
+    extra = () if state is None else (state,)
 
     def build():
       if mode == "vmap":
         stacked = tuple(jnp.stack([a, a[::-1]]) for a in arrays)
-        return jax.jit(jax.vmap(fb))(stacked, jnp.stack([ct, ct * 0.5]))
+        axes = (0, 0, None)[:2 + len(extra)]
+        return jax.jit(jax.vmap(fb, in_axes=axes))(stacked, jnp.stack([ct, ct * 0.5]), *extra)
       if mode in ("sharded", "fsdp_k", "fsdp_n", "manual"):
         mesh = jax.sharding.Mesh(np.asarray(devices[:4]), ("data",))
         P = jax.sharding.PartitionSpec  # pylint: disable=invalid-name
@@ -243,51 +261,92 @@ def _compare(runner, case, provider, mode, rng, devices, recipe=None):
         placed = tuple(jax.device_put(a, jax.sharding.NamedSharding(mesh, s))
                        for a, s in zip(arrays, specs))
         ct_placed = jax.device_put(ct, jax.sharding.NamedSharding(mesh, P("data")))
+        extra_placed = tuple(jax.device_put(s, jax.sharding.NamedSharding(mesh, P()))
+                             for s in extra)
         if mode != "manual":
-          return jax.jit(fb)(placed, ct_placed)
+          return jax.jit(fb)(placed, ct_placed, *extra_placed)
 
-        def local(arrays, ct):
-          y, grads = fb(arrays, ct)
+        def local(arrays, ct, *extra):
+          y, grads, *after = fb(arrays, ct, *extra)
           grads = tuple(g if s == P("data") else jax.lax.psum(g, "data")
                         for g, s in zip(grads, specs))
-          return y, grads
+          return (y, grads, *after)
+        state_specs = tuple(jax.tree.map(lambda _: P(), s) for s in extra)
         return jax.jit(jax.shard_map(
             local, mesh=mesh, axis_names={"data"}, check_vma=False,
-            in_specs=(specs, P("data")), out_specs=(P("data"), specs)))(placed, ct_placed)
-      return jax.jit(fb)(arrays, ct)
+            in_specs=(specs, P("data"), *state_specs),
+            out_specs=(P("data"), specs, *state_specs)))(placed, ct_placed, *extra_placed)
+      return jax.jit(fb)(arrays, ct, *extra)
     return runner.traced(p, build, recipe)
 
-  result, sel, reason = run(provider, args, ct, recipe)
+  state = None
+  if stateful:
+    gemms = 1 if case.op == "linear" else 3
+    first = delayed.new() if gemms == 1 else (delayed.new(),) * 3
+    result, sel, reason = run(provider, args, ct, recipe, first)
+    if sel is None:
+      return {**row, "status": "skip", "reason": reason}
+    state = result[2]
+    state_ok = _state_ok(case, arrays, ct, state)
+    # Scales four times too large put values above the range, which are clipped.
+    over = ({**state, "scale": state["scale"] * 4} if gemms == 1 else
+            tuple({**s, "scale": s["scale"] * 4} for s in state))
+    clipped, _, _ = run(provider, args, ct, recipe, over)
+    state_ok = state_ok and all(np.isfinite(np.asarray(a, np.float32)).all()
+                                for a in jax.tree.leaves(clipped[:2]))
+  result, sel, reason = run(provider, args, ct, recipe, state)
   if sel is None:
     return {**row, "status": "skip", "reason": reason}
-  y, g = result
+  y, g = result[:2]
   (yn, gn), _, _ = run("native", args, ct)
   (yr, gr), _, _ = run("native", runner.f32(args), ct.astype(jnp.float32))
   errs = [_rel(y, yr)] + [_rel(a, b) for a, b in zip(g, gr)]
   native_errs = [_rel(yn, yr)] + [_rel(a, b) for a, b in zip(gn, gr)]
   ok = _check(errs, native_errs, recipe, case.op)
+  if stateful:
+    row["state_ok"] = state_ok
+    ok = ok and state_ok
   row.update(status="pass" if ok else "FAIL", kernel_origin=sel.kernel_origin,
              fwd_err=errs[0], native_fwd_err=native_errs[0],
              grad_err=max(errs[1:]), native_grad_err=max(native_errs[1:]))
   if mode == "bench":
-    row.update(_bench(runner, case, provider, args, kwargs, ct, recipe))
+    row.update(_bench(runner, case, provider, args, kwargs, ct, recipe, state))
   return row
 
 
-def _bench(runner, case, provider, args, kwargs, ct, recipe, iters=20):
+def _state_ok(case, arrays, ct, state) -> bool:
+  """Whether the state after a first call is the same on every device and, for `linear`,
+  holds the amaxes of the whole X, W and G in the last entry of its histories, with the
+  rest empty; for `swiglu`, positive, finite amaxes of each of its GEMMs."""
+  states = (state,) if case.op == "linear" else state
+  for s in states:
+    copies = [np.asarray(shard.data) for shard in s["history"].addressable_shards]
+    if not all(np.array_equal(c, copies[0]) for c in copies):
+      return False
+    history = copies[0]
+    if history[:, :-1].any() or not (np.isfinite(history).all() and (history[:, -1] > 0).all()):
+      return False
+  if case.op == "linear":
+    want = [np.abs(np.asarray(a, np.float32)).max() for a in (*arrays, ct)]
+    return bool(np.array_equal(np.asarray(state["history"])[:, -1], np.float32(want)))
+  return True
+
+
+def _bench(runner, case, provider, args, kwargs, ct, recipe, state=None, iters=20):
   jax = runner.jax
   arrays = tuple(args[i] for i in _array_positions(args))
   times = {}
-  for p, r in ((provider, recipe), ("native", None)):
+  for p, r, s in ((provider, recipe, state), ("native", None, None)):
     # A new function per provider: jit caches traces by function object.
-    fb = runner._forward_backward(case, kwargs, args)
-    f, _, _ = runner.traced(p, lambda: jax.jit(fb).lower(arrays, ct).compile(), r)
+    fb = runner._forward_backward(case, kwargs, args, stateful=s is not None)
+    extra = () if s is None else (s,)
+    f, _, _ = runner.traced(p, lambda: jax.jit(fb).lower(arrays, ct, *extra).compile(), r)
     for _ in range(3):
-      jax.block_until_ready(f(arrays, ct))
+      jax.block_until_ready(f(arrays, ct, *extra))
     samples = []
     for _ in range(iters):
       t0 = time.perf_counter()
-      jax.block_until_ready(f(arrays, ct))
+      jax.block_until_ready(f(arrays, ct, *extra))
       samples.append(time.perf_counter() - t0)
     times[p] = float(np.median(samples)) * 1e3
   return {"ms": times[provider], "native_ms": times["native"],
@@ -389,6 +448,8 @@ def _format(row) -> str:
             f"grads within {row['grad_err']:.1e}  [{row['kernel_origin']}]")
   text = (f"{head}  fwd {row['fwd_err']:.1e} (native {row['native_fwd_err']:.1e}), "
           f"grad {row['grad_err']:.1e} (native {row['native_grad_err']:.1e})")
+  if "state_ok" in row:
+    text += ", state " + ("ok" if row["state_ok"] else "WRONG")
   if "ms" in row:
     text += f", {row['ms']:.2f} ms vs native {row['native_ms']:.2f} ms ({row['speedup']:.2f}x)"
   return f"{text}  [{row['kernel_origin']}]"

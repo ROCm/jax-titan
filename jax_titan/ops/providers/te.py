@@ -3,7 +3,9 @@
 `bf16()` gives fused attention and GEMMs. `mxfp8()` and `fp8()` give GEMMs
 (`linear`, and the three in `swiglu`) quantized with TE's stateless recipes:
 MXFP8 block scaling, the gradient in E4M3 too, and per-tensor current scaling,
-the gradient in E5M2. TE's GEMMs and RMSNorm
+the gradient in E5M2. `fp8_delayed()` gives them with TE's delayed scaling,
+from the state of each GEMM (`jax_titan.ops.delayed`), which TE updates and
+returns as its gradient. TE's GEMMs and RMSNorm
 have no working batching rule, so they decline under jax.vmap; with
 gradients reduced per step they need `--per_device=shard_map`.
 """
@@ -167,3 +169,42 @@ def mxfp8():
 def fp8():
   return _quantized(te_quantize.ScalingMode.CURRENT_TENSOR_SCALING,
                     "TE FP8 current-scaling GEMM (hipBLASLt)", 16, jnp.float8_e5m2)
+
+
+def _delayed_meta(state, row):
+  return te_quantize.QuantizeMeta(scale=state["scale"][row:row + 1],
+                                  amax_history=state["history"][row])
+
+
+def _delayed_linear(x, w, *, state):
+  quantizers = te_quantize.QuantizerFactory.create_set(
+      scaling_mode=te_quantize.ScalingMode.DELAYED_TENSOR_SCALING,
+      fwd_dtype=jnp.float8_e4m3fn, bwd_dtype=jnp.float8_e5m2,
+      quantize_meta_set=te_quantize.QuantizeMetaSet(
+          x=_delayed_meta(state, 0), kernel=_delayed_meta(state, 1),
+          grad=_delayed_meta(state, 2)))
+  return te_dense.dense(x, w.astype(x.dtype), contracting_dims=((x.ndim - 1,), (0,)),
+                        quantizer_set=quantizers)
+
+
+def _delayed_swiglu(x, w_gate, w_up, w_down, *, state):
+  gate, up, down = state
+  hidden = jax.nn.silu(_delayed_linear(x, w_gate, state=gate)) * _delayed_linear(x, w_up, state=up)
+  return _delayed_linear(hidden, w_down, state=down)
+
+
+def _delayed_supports(x, *ws):
+  if registry.in_manual_computation():
+    return "inside a manual computation its amax would be one device's"
+  return _gemm_supports(16)(x, *ws)
+
+
+def fp8_delayed():
+  _require_gpu()
+  mode = te_quantize.ScalingMode.DELAYED_TENSOR_SCALING
+  supported, reason = te_quantize.is_scaling_mode_supported(mode)
+  if not supported:
+    raise RuntimeError(f"{mode.name} is not supported here: {reason}")
+  origin = "TE FP8 delayed-scaling GEMM (hipBLASLt)"
+  return {"linear": Impl(_delayed_linear, origin, _delayed_supports),
+          "swiglu": Impl(_delayed_swiglu, origin, _delayed_supports)}
