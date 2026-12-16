@@ -57,7 +57,7 @@ JAX-Titan bug; fix the caller.
 | `is not a axis of the given mesh` from TE fused attention | TE's default `context_parallel_axis=""` with sharded q, k, v | Pass `context_parallel_axis=None`, as `ops/providers/te.py` does |
 | `Global mesh resource is not set` from a TE norm or GEMM | TE partitioners need a `MeshResource` | `ops/providers/te.py` sets an empty one on import |
 | A provider op passes alone but is wrong under vmap or sharded | Kernel batching or partitioning rule (TE and AITER RMSNorm under vmap, TE RMSNorm's weight gradient when sharded) | Run `python -m jax_titan.ops.conformance` in every mode; make `supports()` decline the case |
-| JAX-AITER `gemm_fp4_bf16` output uncorrelated with BF16 (relative error 1.4) | Its MXFP4 path at `c290cdd`, on JAX-Titan's stack; its own tests check finiteness only | Do not use `aiter_mxfp4`; report upstream |
+| JAX-AITER `gemm_fp4_bf16` output uncorrelated with BF16 (relative error 1.4) | Its MXFP4 path at `c290cdd`, on JAX-Titan's stack; its own tests check finiteness only | No recipe takes it; report upstream |
 | `Input signature does not match the signature of the compiled function` at step 1 | Input shardings differ from what the executable returns, e.g. `P(None, None)` against `P()` | Build specs with `jax_titan.parallel.spec`, which drops trailing Nones |
 | `Received incompatible devices` from a sharding constraint | Constraints in one MPMD program name different meshes | Use one stage mesh for every constraint |
 | Step 0 hangs in `Initialize clique` | Another job on the same GPUs | Run on an idle node |

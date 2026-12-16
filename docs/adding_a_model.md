@@ -104,10 +104,25 @@ the loss. Three points beyond the table:
   in. It keeps an activation in the batch's tensor placement, so that under
   FSDP the weights are gathered and not the activations.
 
-A layout uses four more members of a model that has them: `load(path)` for
-`--init_from`, `merge(stage_params)` for `--save_params`, and, for a model
-that trains only part of its parameters, `is_frozen(path)` with `dtype` and
-`place(path, targets)`.
+A layout uses more members of a model that has them: `load(path)` for
+`--init_from`, `merge(stage_params)` for `--save_params`, for a model that
+trains only part of its parameters `is_frozen(path)` with `dtype` and
+`place(path, targets)`, and `default_region` for `--quantization`.
+
+**Quantization asks the model for names.** Every call of `ops.linear` and
+`ops.swiglu` gives its linear layer a name, and `default_region` lists the
+names, or dotted prefixes of names, that a recipe covers unless the run says
+otherwise ([design/quantization.md](design/quantization.md)). A call without
+a name is never quantized.
+
+```python
+# jax_titan/models/llama.py
+q = ops.linear(x, p["wq"], name="attn.q")                           # and attn.k, attn.v, attn.o
+y = ops.swiglu(x, p["w_gate"], p["w_up"], p["w_down"], name="mlp")  # three linear layers, one name
+
+class Model:
+  default_region = ("attn", "mlp")
+```
 
 A model with published weights or with generation is a package,
 `jax_titan/models/<name>/`: `model.py` for the above, `weights.py` for its
@@ -346,7 +361,7 @@ source, with a builder under the adapter's module:
 
 | Added | Tests |
 |---|---|
-| A model | `tests/test_models.py` checks its names, its builder and its imports without a change to the file, and the contract once the model is added to `test_models_meet_the_contract`. The model's own tests set it against its reference implementation, check that every parameter is sharded under FSDP and that only its norms take no weight decay, and train it through the trainer and resume it |
+| A model | `tests/test_models.py` checks its names, its builder and its imports without a change to the file, and the contract once the model is added to `test_models_meet_the_contract`. The model's own tests set it against its reference implementation, check that every parameter is sharded under FSDP and that only its norms take no weight decay, and train it through the trainer and resume it. `tests/test_quantization.py` gets a case with the names of its linear layers and its default region |
 | TP | the degree its builder refuses, in `tests/test_parallelism.py`, and a case with `--tensor_parallel` among the parity tests of the next row |
 | PP | a case in `tests/test_mpmd_parity.py`: four steps of the pipeline give the losses, the gradient norms and the parameters of the same stages in one `jax.jit` program, in fp32 with SGD. In `tests/test_parallelism.py`, a seed gives the same weights for every cut |
 | An adapter | its own test file: the contract (`test_meets_the_contract`), the refusal of TP and of a pipeline, the loss and the gradients of the source's own model, and FSDP against DP |

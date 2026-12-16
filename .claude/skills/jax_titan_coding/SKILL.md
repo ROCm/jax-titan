@@ -52,6 +52,11 @@ for a later comparison: do not import from it or edit it.
   `rms_norm`, `swiglu`, `linear`), never a kernel library directly.
   Providers (`ops/providers/`: TE, JAX-AITER) are picked per op by the
   policy (`--ops`) while tracing, with `native` as the fallback. A provider
+  is registered by backend and recipe: with `--quantization`, a call of
+  `linear` or `swiglu` whose `name` the policy's region covers runs on a
+  backend of the recipe, `xla` unless `--ops` names others, and stops the
+  run when none can run it. A model names every linear layer at its call
+  and declares `default_region` (docs/design/quantization.md). A provider
   op declines, through `supports()`, any call it cannot run correctly:
   wrong dtype or shape, under `jax.vmap` without a working batching rule,
   or JAX-AITER attention next to TE. It never fails or returns wrong values
