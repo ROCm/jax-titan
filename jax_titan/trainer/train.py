@@ -653,6 +653,10 @@ def main(argv=None, listeners=()):
           raise ValueError(f"{eval_path} has token ids beyond the vocabulary")
         eval_batches = [held_out.next(eval_batch) for _ in range(num_eval)]
   log.event("data", seconds=time.time() - t0)
+  if args.quantization and eval_batches:
+    # A validation batch of another size than a step's may hold a linear layer that the recipe
+    # cannot run on: trace the evaluation step before training, not at the first validation.
+    layout.eval_step.lower(params, *frozen, *layout.put_batch(eval_batches[0]))
 
   def meta(step):
     return {

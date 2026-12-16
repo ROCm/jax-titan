@@ -173,8 +173,9 @@ def _divides(model: str, degree: int, **counts: int):
 
 def _quantization(args, parallelism):
   """Refuses what `--quantization` has not run with: a model of another
-  repository, TP, and an entry of `--quantization_include` or
-  `--quantization_exclude` for a stage that the run does not have."""
+  repository, TP, `fp8` on `te` with FSDP, and an entry of
+  `--quantization_include` or `--quantization_exclude` for a stage that the
+  run does not have."""
   from jax_titan.ops import registry  # pylint: disable=g-import-not-at-top
 
   if not args.quantization:
@@ -184,6 +185,15 @@ def _quantization(args, parallelism):
         f"{args.model} runs its own linear layers, which no recipe reaches: no --quantization")
   if parallelism.tensor_parallel > 1:
     raise NotImplementedError("--quantization has not run with TP")
+  # TE decodes the gathered shards of a weight with one device's scale. Naming the FSDP axis to
+  # it makes its FP8 linear pass ops.conformance's fsdp_k mode, and not its swiglu.
+  policy = registry.Policy.parse(args.ops)
+  te = any("te" in prefs.get(op, ())
+           for prefs in (policy.prefs, *policy.stages.values()) for op in ("linear", "swiglu"))
+  if args.quantization == "fp8" and te and parallelism.fsdp_parallel > 1:
+    raise NotImplementedError(
+        "--quantization=fp8 on te is wrong with FSDP (docs/design/quantization.md, 4.1): use "
+        "--data_parallel, or xla for linear and swiglu")
   for flag in ("quantization_include", "quantization_exclude"):
     for entry in region_entries(getattr(args, flag)):
       stage = registry.entry_stage(entry)

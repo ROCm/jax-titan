@@ -423,9 +423,8 @@ class Model:
   logical_axes = staticmethod(logical_axes)
   decays = staticmethod(decays)
   # The linear layers that a recipe of quantization covers unless the run says otherwise:
-  # attention and the shared MLP. The router, the output head, the vision tower and the
-  # projector, router, lm_head, vision and projector, compute in BF16; the routed experts
-  # are einsums, which no recipe reaches.
+  # attention and the shared MLP. router, lm_head, vision and projector compute in BF16; the
+  # routed experts are einsums, which no recipe reaches.
   default_region = ("attn", "mlp")
 
   def __init__(self, config: CommandAConfig, *, num_stages: int = 1,
