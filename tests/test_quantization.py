@@ -127,9 +127,9 @@ def test_a_recipe_takes_bfloat16():
     train.main([*LLAMA, "--quantization=fp8", "--dtype=float32"])
 
 
-def test_tp_is_refused():
-  with pytest.raises(NotImplementedError, match="--quantization has not run with TP"):
-    _layout("--quantization=fp8", "--tensor_parallel=2")
+def test_tp_takes_the_region():
+  _, chosen = _trace("--quantization=mxfp8", "--tensor_parallel=2")
+  assert {(s.name, s.recipe) for s in chosen if s.name} == {(n, "mxfp8") for n in (*ATTENTION, "mlp")}
 
 
 def test_fp8_on_te_is_refused_with_fsdp():
