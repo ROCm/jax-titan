@@ -17,6 +17,10 @@ Ideogram 4, `maxdiffusion:ideogram4` and Command A+ take a pipeline with data
 parallelism inside; FLUX.1 and the models of other repositories run on one
 device mesh, with FSDP or data parallelism (see docs/pipelines.md).
 
+`--quantization` computes the GEMMs of the model's linear layers in 8 or 4
+bits, those of its default region unless `--quantization_include` and
+`--quantization_exclude` say otherwise (docs/design/quantization.md).
+
 With `--checkpoint_dir`, training resumes from the latest checkpoint there.
 """
 
@@ -83,6 +87,23 @@ def parse_args(argv=None):
       help="Operator providers per op, e.g. 'attention=te,rms_norm=aiter:te' "
       "(see jax_titan.ops); 'stageN.op=...' overrides one stage. Default: "
       "native JAX everywhere.",
+  )
+  parser.add_argument(
+      "--quantization", default="", choices=["fp8", "mxfp8", "mxfp4"],
+      help="The recipe of the GEMMs of the linear layers in the region: fp8 (E4M3, the gradient "
+      "in E5M2, a scale for each tensor), mxfp8 (E4M3) or mxfp4 (E2M1), both with an E8M0 "
+      "scale for each block of 32 values. They run on xla unless --ops names other backends "
+      "for linear and swiglu. Default: BF16. JAX-Titan's own models only.",
+  )
+  parser.add_argument(
+      "--quantization_include", default="",
+      help="Comma-separated linear layers added to the model's default region: a name (attn.o), "
+      "a prefix of names (attn), stageN.name for one stage, or stageN for all of a stage.",
+  )
+  parser.add_argument(
+      "--quantization_exclude", default="",
+      help="Comma-separated linear layers taken out of the region, which compute in BF16; "
+      "entries as for --quantization_include.",
   )
   parser.add_argument(
       "--pipeline_parallel", type=int, default=1,
@@ -391,6 +412,11 @@ def main(argv=None, listeners=()):
   """Trains; `listeners` get every step record and event as the log is written."""
   main_start = time.time()
   args = parse_args(argv)
+  if (args.quantization_include or args.quantization_exclude) and not args.quantization:
+    raise ValueError("--quantization_include and --quantization_exclude change the region of "
+                     "--quantization, which the run does not set")
+  if args.quantization and args.dtype not in ("", "bfloat16"):
+    raise ValueError(f"--quantization={args.quantization} takes --dtype=bfloat16, not {args.dtype}")
   if args.platform == "cpu":
     os.environ["JAX_PLATFORMS"] = "cpu"
   if args.run_dir:
@@ -453,6 +479,8 @@ def main(argv=None, listeners=()):
   description = parallelism.describe()
   if args.ops:
     description += f" | ops {args.ops}"
+  if args.quantization:
+    description += f" | quantization {args.quantization}"
   print(
       f"jax {jax.__version__} | {len(devices)} x {devices[0].device_kind} | "
       f"{args.model} ({work.num_params / 1e9:.2f}B params) | {description}",
@@ -550,6 +578,7 @@ def main(argv=None, listeners=()):
   t0 = time.time()
   ops.reset_selections()
   lowered = layout.step.lower(params, opt_states, *frozen, layout.input_spec, layout.target_spec)
+  ops.check_region()
   t1 = time.time()
   compiled = lowered.compile()
   t2 = time.time()

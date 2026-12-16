@@ -245,6 +245,24 @@ def _init_state(args, model: contract.Model, optimizer, meshes, fsdp: bool):
   return init, abstract_state, param_specs, param_sh, opt_sh, frozen_sh, frozen, abstract_frozen
 
 
+def region_entries(spec: str) -> tuple[str, ...]:
+  """The entries of `--quantization_include` or `--quantization_exclude`."""
+  return tuple(filter(None, (e.strip() for e in spec.split(","))))
+
+
+def _quantization(args, model):
+  """Puts the run's recipe into the ops policy with its region, the model's
+  default region with `--quantization_include` and `--quantization_exclude`,
+  or no recipe: before `ops.for_stage` takes the policy of each stage."""
+  from jax_titan import ops  # pylint: disable=g-import-not-at-top
+
+  ops.set_policy(dataclasses.replace(
+      ops.current_policy(), recipe=args.quantization or None,
+      default_region=model.default_region if args.quantization else (),
+      include=region_entries(args.quantization_include),
+      exclude=region_entries(args.quantization_exclude)))
+
+
 def make_layout(args, parallelism, model: contract.Model, optimizer, inputs, targets,
                 split_batch, mesh=None) -> Layout:
   """The layout of `model` under `parallelism`: one `jax.jit` program without
@@ -255,6 +273,7 @@ def make_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
   host batch into the step's inputs and targets. `mesh` is the device mesh of
   an adapter model that brings its own, for a run without a pipeline.
   """
+  _quantization(args, model)
   if parallelism.pipeline_parallel == 1:
     return spmd_layout(args, parallelism, model, optimizer, inputs, targets, split_batch, mesh)
   return mpmd_layout(args, parallelism, model, optimizer, inputs, targets, split_batch)

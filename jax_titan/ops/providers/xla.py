@@ -63,9 +63,11 @@ def _impls(linear, origin, block=1):
       return f"needs bf16 x, not {x.dtype}"
     if any(w.ndim != 2 for w in ws):
       return "needs 2-D weights"
-    sizes = [math.prod(x.shape[:-1]), *(n for w in ws for n in w.shape)]
-    if any(n % block for n in sizes):
-      return f"needs rows and weight dimensions that are multiples of {block}, not {sizes}"
+    rows = math.prod(x.shape[:-1])
+    if any(n % block for n in (rows, *(n for w in ws for n in w.shape))):
+      shapes = ", ".join(str(list(w.shape)) for w in ws)
+      weights = "a weight" if len(ws) == 1 else "weights"
+      return f"{rows} rows and {weights} of {shapes} are not all multiples of {block}"
     return None
 
   return {"linear": Impl(linear, origin, supports), "swiglu": Impl(swiglu, origin, supports)}

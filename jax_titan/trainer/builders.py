@@ -54,6 +54,7 @@ from jax_titan.models.config import AdapterConfig
 from jax_titan.trainer.layout import EVAL_STEPS
 from jax_titan.trainer.layout import Layout
 from jax_titan.trainer.layout import make_layout
+from jax_titan.trainer.layout import region_entries
 from jax_titan.trainer.layout import Workload
 
 
@@ -168,6 +169,27 @@ def _divides(model: str, degree: int, **counts: int):
     if count % degree:
       raise ValueError(
           f"--tensor_parallel={degree} does not divide the {count} {name} of {model}")
+
+
+def _quantization(args, parallelism):
+  """Refuses what `--quantization` has not run with: a model of another
+  repository, TP, and an entry of `--quantization_include` or
+  `--quantization_exclude` for a stage that the run does not have."""
+  from jax_titan.ops import registry  # pylint: disable=g-import-not-at-top
+
+  if not args.quantization:
+    return
+  if models.module_of(args.model).startswith("adapters."):
+    raise NotImplementedError(
+        f"{args.model} runs its own linear layers, which no recipe reaches: no --quantization")
+  if parallelism.tensor_parallel > 1:
+    raise NotImplementedError("--quantization has not run with TP")
+  for flag in ("quantization_include", "quantization_exclude"):
+    for entry in region_entries(getattr(args, flag)):
+      stage = registry.entry_stage(entry)
+      if stage is not None and stage >= parallelism.num_stages:
+        raise ValueError(f"--{flag}={entry} names stage {stage}, and the run has "
+                         f"{parallelism.num_stages} stage(s)")
 
 
 def _ops(args, reached: bool):
@@ -694,4 +716,5 @@ def build(args, devices, make_optimizer) -> tuple[Layout, Workload]:
     raise ValueError(
         f"the {args.microbatches * args.microbatch_size} sequences of a step do not split "
         f"across the {size} devices of the data axis")
+  _quantization(args, parallelism)
   return BUILDERS[models.module_of(args.model)](args, parallelism, make_optimizer)

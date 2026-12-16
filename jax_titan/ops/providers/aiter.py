@@ -1,7 +1,9 @@
 """JAX-AITER ops, from the third_party/jax-aiter submodule.
 
 `bf16()` gives flash attention, RMSNorm, the SiLU-and-mul of `swiglu` and BF16
-GEMMs. `mxfp4()` gives MXFP4 GEMMs for `linear` and the three in `swiglu`.
+GEMMs. `mxfp4()` gives MXFP4 GEMMs for `linear` and the three in `swiglu`,
+whose output is wrong (docs/pipelines.md), so `jax_titan.ops` registers it for
+no recipe.
 AITER GEMMs compute A @ B^T, so weights [in, out] are transposed per call.
 """
 
