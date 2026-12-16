@@ -509,3 +509,40 @@ in [results/2026-12-16](results/2026-12-16).
   pipeline's throughput is not given, since another job used one of its GPUs while it was timed.
   Each device keeps a copy of its stage's parameters, since Llama reduces its gradients once per
   step.
+
+## Quantization support matrix (2026-12-16, 4x MI350X)
+
+Llama 3.1 8B on 4 of the GPUs above, with the same stack, in each layout: in BF16 and with each
+recipe of `--quantization` on each backend, `xla` (the default) and `te`
+(`--ops=linear=te,swiglu=te`, ROCm TE 2.21.0.dev0+b321f313e). The layouts are DP 4
+(`--data_parallel=4`), FSDP 4 (no flag), TP 2 + DP 2 (`--tensor_parallel=2 --data_parallel=2`) and
+PP 2 + DP 2 (`--pipeline_parallel=2 --data_parallel=2`, with `--per_device=shard_map` on `te`,
+which TE needs in a pipeline: [design/quantization.md](design/quantization.md#42-mpmd-pp)). Each
+run takes 40 steps of 32 sequences of 2,048 tokens, in 8 microbatches of 4. One run each; rows are
+in [results/2026-12-16](results/2026-12-16).
+
+Tokens/s per GPU, the median of steps 8 to 27, and against BF16 in the same layout:
+
+| Layout | BF16 | `fp8` on `xla` | `mxfp8` on `xla` | `mxfp4` on `xla` | `fp8` on `te` | `mxfp8` on `te` |
+|---|---|---|---|---|---|---|
+| DP 4 | 9,022 | 10,260 (1.14x) | 8,579 (0.95x) | 8,376 (0.93x) | 10,358 (1.15x) | 10,084 (1.12x) |
+| FSDP 4 | 9,021 | 10,613 (1.18x) | 9,164 (1.02x) | 9,647 (1.07x) | refused | not given (shared GPU) |
+| TP 2 + DP 2 | 6,118 | 5,761 (0.94x) | 5,491 (0.90x) | 5,788 (0.95x) | 6,835 (1.12x) | 6,646 (1.09x) |
+| PP 2 + DP 2 | 5,682 | 5,665 (1.00x) | 5,348 (0.94x) | 3,937 (0.69x) | 5,300 (0.93x) | 5,369 (0.94x) |
+
+Loss at step 39:
+
+| Layout | BF16 | `fp8` on `xla` | `mxfp8` on `xla` | `mxfp4` on `xla` | `fp8` on `te` | `mxfp8` on `te` |
+|---|---|---|---|---|---|---|
+| DP 4 | 7.479 | 7.479 | 7.510 | 7.491 | 7.484 | 7.466 |
+| FSDP 4 | 7.464 | 7.486 | 7.501 | 7.466 | refused | 7.449 |
+| TP 2 + DP 2 | 7.486 | 7.472 | 7.481 | 7.462 | 7.476 | 7.487 |
+| PP 2 + DP 2 | 7.486 | 7.488 | 7.460 | 7.475 | 7.487 | 7.461 |
+
+- **Every layout trains with every recipe on both backends, but `fp8` on `te` with FSDP,** which
+  the trainer refuses at the start, since TE's FP8 GEMMs are wrong with FSDP
+  ([design/quantization.md](design/quantization.md#41-spmd-dp-fsdp-and-tp)). No step is
+  non-finite, and at step 39 every loss is within 0.5% of BF16 in the same layout. The four BF16
+  runs compute the same steps and end within 0.3% of each other.
+- **The throughput of `mxfp8` on `te` with FSDP 4 is not given,** since another job ran on one of
+  its GPUs during the whole run.

@@ -473,7 +473,8 @@ Both are automatic, and the user sets nothing:
 
 **TP needs nothing more.** TP never gathers a weight that it shards, so on both backends every
 shard is decoded with the scale it was cast with. Llama 3.1 8B trains with TP 2 and DP 2 under
-every recipe on `xla` and `te`, within 1% of BF16 in its loss ([../pipelines.md](../pipelines.md)).
+every recipe on `xla` and `te`, within 1% of BF16 in its loss
+([../pipelines.md](../pipelines.md#quantization-support-matrix-2026-12-16-4x-mi350x)).
 
 ### 4.2 MPMD: PP
 
