@@ -471,9 +471,9 @@ Both are automatic, and the user sets nothing:
   row, still exceeds the error of the recipe with the weights sharded along K. Until it does not,
   JAX-Titan names no axis to TE and refuses the run: `--quantization=fp8 on te is wrong with FSDP`.
 
-**A recipe with TP is refused** until a run has shown it: `--quantization has not run with TP`. On
-`xla` the recipes have trained on one GPU and with FSDP over 8, and `fp8` in a pipeline of two
-stages; on `te` in a pipeline of two stages.
+**TP needs nothing more.** TP never gathers a weight that it shards, so on both backends every
+shard is decoded with the scale it was cast with. Llama 3.1 8B trains with TP 2 and DP 2 under
+every recipe on `xla` and `te`, within 1% of BF16 in its loss ([../pipelines.md](../pipelines.md)).
 
 ### 4.2 MPMD: PP
 
@@ -503,7 +503,7 @@ take a scale of X and G for each microbatch on each device, and none computes on
 
 `--quantization=fp8_delayed` is FP8 with the formats, the region and the backends of `fp8`. Its
 scales come from earlier steps, so a run has to keep something from one step to the next. It is
-refused with TP, as every recipe is, and with a pipeline:
+refused with a pipeline:
 `--quantization=fp8_delayed has not run with a pipeline: use --quantization=fp8`.
 
 ### 5.1 Delayed scaling vs current scaling
@@ -571,6 +571,5 @@ Not in this design:
 Not yet run:
 
 - **`fp8_delayed`** (5).
-- **A recipe with TP** (4.1).
 - **A recipe on a model other than Llama,** or on a GPU other than gfx950.
 - **`fp8` on `te` with FSDP,** refused until `swiglu` passes (4.1).
