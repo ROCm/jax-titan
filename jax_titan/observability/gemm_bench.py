@@ -24,8 +24,8 @@ Backends (flags are added to $XLA_FLAGS, so later ones win):
   xla_autotune         level 4, Triton GEMMs off: XLA times hipBLASLt's candidates
   xla_triton           level 4, Triton GEMMs only, with the exhaustive tiling search
   xla_auto             level 4, XLA picks between Triton and hipBLASLt
-  ops:BACKEND[:RECIPE] JAX-Titan's `linear` op on BACKEND, quantized by RECIPE when given
-                       (ops:xla:mxfp8; MK,KN problems only)
+  ops:BACKEND[:RECIPE] JAX-Titan's `linear` op with BACKEND first, quantized by RECIPE
+                       when given (ops:xla:mxfp8; MK,KN problems only)
   triton_gemm          AITER's Triton BF16 GEMM through jax-triton, reading either
                        operand transposed in place, with AITER's tiles for the shape
   jax_aiter            JAX-AITER's BF16 ASM GEMM, a [M,K] times b [N,K] transposed;

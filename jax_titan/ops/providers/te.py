@@ -2,7 +2,8 @@
 
 `bf16()` gives fused attention and GEMMs. `mxfp8()` and `fp8()` give GEMMs
 (`linear`, and the three in `swiglu`) quantized with TE's stateless recipes:
-MXFP8 block scaling and per-tensor current scaling. TE's GEMMs and RMSNorm
+MXFP8 block scaling, the gradient in E4M3 too, and per-tensor current scaling,
+the gradient in E5M2. TE's GEMMs and RMSNorm
 have no working batching rule, so they decline under jax.vmap; with
 gradients reduced per step they need `--per_device=shard_map`.
 """
@@ -88,12 +89,12 @@ def _rms_norm_supports(x, weight, eps):
   return None
 
 
-def _gemm(scaling_mode):
+def _gemm(scaling_mode, bwd_dtype=None):
   def linear(x, w):
     quantizers = (te_quantize.noop_quantizer_set if scaling_mode is None else
                   te_quantize.QuantizerFactory.create_set(
                       scaling_mode=scaling_mode, fwd_dtype=jnp.float8_e4m3fn,
-                      bwd_dtype=jnp.float8_e5m2))
+                      bwd_dtype=bwd_dtype))
     return te_dense.dense(x, w.astype(x.dtype), contracting_dims=((x.ndim - 1,), (0,)),
                           quantizer_set=quantizers)
   return linear
@@ -146,12 +147,12 @@ def bf16():
   }
 
 
-def _quantized(mode, origin, block):
+def _quantized(mode, origin, block, bwd_dtype):
   _require_gpu()
   supported, reason = te_quantize.is_scaling_mode_supported(mode)
   if not supported:
     raise RuntimeError(f"{mode.name} is not supported here: {reason}")
-  linear = _gemm(mode)
+  linear = _gemm(mode, bwd_dtype)
   return {
       "linear": Impl(linear, origin, _gemm_supports(block)),
       "swiglu": Impl(_swiglu(linear), origin, _gemm_supports(block)),
@@ -159,9 +160,10 @@ def _quantized(mode, origin, block):
 
 
 def mxfp8():
-  return _quantized(te_quantize.ScalingMode.MXFP8_1D_SCALING, "TE MXFP8 GEMM (hipBLASLt)", 32)
+  return _quantized(te_quantize.ScalingMode.MXFP8_1D_SCALING, "TE MXFP8 GEMM (hipBLASLt)", 32,
+                    jnp.float8_e4m3fn)
 
 
 def fp8():
   return _quantized(te_quantize.ScalingMode.CURRENT_TENSOR_SCALING,
-                    "TE FP8 current-scaling GEMM (hipBLASLt)", 16)
+                    "TE FP8 current-scaling GEMM (hipBLASLt)", 16, jnp.float8_e5m2)

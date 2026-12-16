@@ -98,6 +98,15 @@ def test_each_stage_takes_its_region():
       (1, "attn.o"): quantized, (1, "mlp"): bf16}
 
 
+def test_a_pipeline_takes_the_region_of_each_stage():
+  _, chosen = _trace("--quantization=fp8", "--pipeline_parallel=2", "--data_parallel=4",
+                     "--quantization_exclude=stage1.mlp,stage0.attn")
+  recipes = {(s.stage, s.name): s.recipe for s in chosen if s.name}
+  assert recipes == {
+      **{(0, n): None for n in ATTENTION}, (0, "mlp"): "fp8",
+      **{(1, n): "fp8" for n in ATTENTION}, (1, "mlp"): None}
+
+
 def test_the_evaluation_step_takes_the_recipe():
   def evaluation(*flags):
     layout = _layout(*flags)
@@ -121,6 +130,15 @@ def test_a_recipe_takes_bfloat16():
 def test_tp_is_refused():
   with pytest.raises(NotImplementedError, match="--quantization has not run with TP"):
     _layout("--quantization=fp8", "--tensor_parallel=2")
+
+
+def test_fp8_on_te_is_refused_with_fsdp():
+  with pytest.raises(NotImplementedError, match="--quantization=fp8 on te is wrong with FSDP"):
+    _layout("--quantization=fp8", "--ops=linear=te,swiglu=te")
+  with pytest.raises(NotImplementedError, match="--quantization=fp8 on te is wrong with FSDP"):
+    _layout("--quantization=fp8", "--ops=stage1.swiglu=te:xla", "--num_stages=2")
+  _layout("--quantization=fp8", "--ops=linear=te,swiglu=te", "--data_parallel=8")
+  _layout("--quantization=mxfp8", "--ops=linear=te,swiglu=te")
 
 
 def test_models_of_other_repositories_are_refused():
@@ -152,6 +170,14 @@ def test_a_linear_layer_the_recipe_cannot_run_on():
                      r"rows and a weight of \[256, 256\] are not all multiples of 32\n"
                      "Leave it in BF16 with --quantization_exclude=attn.q."):
     _trace("--quantization=mxfp8", "--seq_len=33")
+
+
+def test_a_validation_batch_the_recipe_cannot_run_on_stops_the_run_before_training():
+  # 16 sequences of 50 tokens make 800 rows, a multiple of 32; 8 for validation make 400.
+  flags = [f for f in LLAMA if f != "--platform=cpu"]
+  with pytest.raises(ValueError, match="cannot run on attn.q:\n  xla: 400 rows"):
+    train.main([*flags, "--quantization=mxfp4", "--seq_len=50", "--eval_batch_size=8",
+                "--eval_every=1", "--step_timeout=0"])
 
 
 def test_trains_and_resumes_across_recipes(tmp_path):
