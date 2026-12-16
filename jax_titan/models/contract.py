@@ -16,7 +16,10 @@ class Model(Protocol):
   `--quantization`, `default_region`: the names, or prefixes of names, of the
   linear layers that a recipe covers unless the run says otherwise, which the
   calls of `ops.linear` and `ops.swiglu` give as `name`
-  (docs/design/quantization.md). A model of another repository has none.
+  (docs/design/quantization.md); for `--quantization=fp8_delayed`,
+  `delayed_state(quantizes)`, the shapes of the state of each stage, which its
+  stage function finds in `params["delayed_state"]` and hands to its calls as
+  `state`. A model of another repository has none.
 
   The stage parameters of such a model are nested dicts, and `is_frozen(path)`
   tells, for the tuple of dict keys that leads to a parameter in a stage's

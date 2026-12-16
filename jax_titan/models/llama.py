@@ -15,6 +15,7 @@ import numpy as np
 
 from jax_titan import ops
 from jax_titan.models import losses
+from jax_titan.ops import delayed
 
 
 @dataclasses.dataclass(frozen=True)
@@ -190,32 +191,49 @@ def _rope_tables(cfg: LlamaConfig, seq: int) -> tuple[jax.Array, jax.Array]:
   return jnp.cos(angles), jnp.sin(angles)
 
 
-def _decoder_layer(cfg: LlamaConfig, h: jax.Array, p: dict) -> jax.Array:
+# The linear layers of a decoder layer, by weight, with the names their calls carry.
+_LINEAR = {"wq": "attn.q", "wk": "attn.k", "wv": "attn.v", "wo": "attn.o",
+           "w_gate": "mlp", "w_up": "mlp", "w_down": "mlp"}
+
+
+def _decoder_layer(cfg: LlamaConfig, h: jax.Array, p: dict, state: dict | None = None
+                   ) -> jax.Array:
+  """One decoder layer; `state` holds the fp8_delayed state of its linear layers in the
+  region, by weight."""
   b, s, _ = h.shape
+  state = state or {}
   x = ops.rms_norm(h, p["attn_norm"], cfg.norm_eps)
-  q = ops.linear(x, p["wq"], name="attn.q").reshape(b, s, cfg.num_query_heads, cfg.head_dim)
-  k = ops.linear(x, p["wk"], name="attn.k").reshape(b, s, cfg.num_kv_heads, cfg.head_dim)
-  v = ops.linear(x, p["wv"], name="attn.v").reshape(b, s, cfg.num_kv_heads, cfg.head_dim)
+  q = ops.linear(x, p["wq"], name="attn.q", state=state.get("wq")).reshape(
+      b, s, cfg.num_query_heads, cfg.head_dim)
+  k = ops.linear(x, p["wk"], name="attn.k", state=state.get("wk")).reshape(
+      b, s, cfg.num_kv_heads, cfg.head_dim)
+  v = ops.linear(x, p["wv"], name="attn.v", state=state.get("wv")).reshape(
+      b, s, cfg.num_kv_heads, cfg.head_dim)
   cos, sin = _rope_tables(cfg, s)
   q, k = ops.rope(q, cos, sin), ops.rope(k, cos, sin)
   attn = ops.attention(q, k, v).reshape(b, s, cfg.num_query_heads * cfg.head_dim)
-  h = h + ops.linear(attn, p["wo"], name="attn.o")
+  h = h + ops.linear(attn, p["wo"], name="attn.o", state=state.get("wo"))
   x = ops.rms_norm(h, p["mlp_norm"], cfg.norm_eps)
-  return h + ops.swiglu(x, p["w_gate"], p["w_up"], p["w_down"], name="mlp")
+  mlp = (state["w_gate"], state["w_up"], state["w_down"]) if "w_gate" in state else None
+  return h + ops.swiglu(x, p["w_gate"], p["w_up"], p["w_down"], name="mlp", state=mlp)
 
 
 def _run_layers(
-    cfg: LlamaConfig, layers: dict, h: jax.Array, remat: bool, compute_dtype
+    cfg: LlamaConfig, layers: dict, h: jax.Array, remat: bool, compute_dtype,
+    state: dict | None = None,
 ):
-  def body(carry, p):
-    return _decoder_layer(cfg, carry, p), None
+  """The decoder layers, scanned; `state`, stacked like the weights, is scanned with them,
+  so that each decoder layer has its own."""
+  def body(carry, xs):
+    p, s = xs if state else (xs, None)
+    return _decoder_layer(cfg, carry, p, s), None
 
   if remat:
     body = jax.checkpoint(body, policy=jax.checkpoint_policies.nothing_saveable)
   # Casting inside the rematerialized body instead costs a second cast in
   # the backward pass: on MI355X, 2-3% slower and 5-10 GiB more per GPU.
   layers = jax.tree.map(lambda w: w.astype(compute_dtype), layers)
-  h, _ = jax.lax.scan(body, h, layers)
+  h, _ = jax.lax.scan(body, h, (layers, state) if state else layers)
   return h
 
 
@@ -234,6 +252,7 @@ def stage_forward(
   """Runs one stage: token ids in for stage 0, a loss out for the last stage.
 
   `constrain` places a sharding constraint on activations at stage boundaries.
+  Under fp8_delayed, `params["delayed_state"]` is the state of `Model.delayed_state`.
   """
   if stage == 0:
     h = params["embed"][inputs].astype(compute_dtype)
@@ -241,7 +260,7 @@ def stage_forward(
     h = inputs
   if constrain is not None:
     h = constrain(h)
-  h = _run_layers(cfg, params["layers"], h, remat, compute_dtype)
+  h = _run_layers(cfg, params["layers"], h, remat, compute_dtype, params.get("delayed_state"))
   if stage < num_stages - 1:
     return constrain(h) if constrain is not None else h
   h = ops.rms_norm(h, params["final_norm"], cfg.norm_eps)
@@ -300,6 +319,15 @@ class Model:
           remat=self._remat, constrain=self._constrain, compute_dtype=self.dtype)
       fns.append(fn if i == last else functools.partial(_without_targets, fn))
     return fns
+
+  def delayed_state(self, quantizes: Callable[[int, str], bool]) -> tuple[dict, ...]:
+    """ShapeDtypeStructs of the fp8_delayed state of each stage: for each linear layer of a
+    decoder layer whose name `quantizes(stage, name)` covers, a state of
+    `jax_titan.ops.delayed` per decoder layer, by weight. Stage functions find it in
+    `params["delayed_state"]`."""
+    return tuple(
+        {k: delayed.shapes((n,)) for k, name in _LINEAR.items() if quantizes(i, name)}
+        for i, n in enumerate(self.layers))
 
   def merge(self, stage_params: Sequence[dict]) -> dict:
     """The parameters of the one-stage model, on the host, from stage

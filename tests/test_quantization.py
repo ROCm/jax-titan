@@ -9,11 +9,15 @@ import subprocess
 import sys
 
 import jax
+import jax.numpy as jnp
+import numpy as np
 import optax
 import pytest
 
 from jax_titan import ops
+from jax_titan.models import llama
 from jax_titan.observability import records
+from jax_titan.ops import delayed
 from jax_titan.trainer import builders, train
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
@@ -198,3 +202,65 @@ def test_trains_and_resumes_across_recipes(tmp_path):
   [step] = records.steps(log)
   assert step["step"] == 1 and math.isfinite(step["loss"])
   assert all(math.isfinite(e["loss"]) for e in records.events(log, "eval"))
+
+
+def test_fp8_delayed_is_refused_with_a_pipeline_and_with_other_models():
+  with pytest.raises(NotImplementedError, match="--quantization=fp8_delayed has not run with a "
+                     "pipeline: use --quantization=fp8"):
+    _layout("--quantization=fp8_delayed", "--pipeline_parallel=2", "--data_parallel=4")
+  for flags, model in ((FLUX, "flux-dev"), (IDEOGRAM, "ideogram4"), (COMMAND_A, "command-a-plus")):
+    with pytest.raises(NotImplementedError, match=f"fp8_delayed has not run with {model}"):
+      _layout(*flags, "--quantization=fp8_delayed")
+
+
+def test_fp8_delayed_keeps_one_state_for_each_gemm():
+  layout = _layout("--quantization=fp8_delayed", "--quantization_exclude=attn.o")
+  [stage] = layout.abstract_delayed_state
+  weights = ["w_down", "w_gate", "w_up", "wk", "wq", "wv"]
+  assert sorted(stage) == weights
+  layers = layout.abstract_state[0][0]["layers"]["wq"].shape[0]
+  assert stage["wq"]["history"].shape == (layers, 3, delayed.HISTORY)
+  params, opt_states = layout.init()
+  amax = {k: np.abs(np.asarray(params[0]["layers"][k].astype(jnp.bfloat16), np.float32)).max(
+      axis=(1, 2)) for k in weights}
+  vocab = llama.CONFIGS["llama3-test"].vocab_size
+  batch = np.random.default_rng(0).integers(0, vocab, (16, 65), dtype=np.int32)
+  _, _, (state,), loss, _ = layout.step(params, opt_states, layout.delayed_state(),
+                                        *layout.put_batch(batch))
+  assert np.isfinite(float(loss))
+  for k in weights:
+    history, scale = np.asarray(state[k]["history"]), np.asarray(state[k]["scale"])
+    # After one step the amaxes are in the last entry, and nothing else is.
+    assert not history[..., :-1].any() and np.isfinite(history).all()
+    # W's amax is that of its own layer's weight, exactly: no other call added to it.
+    np.testing.assert_array_equal(history[:, 1, -1], amax[k])
+    np.testing.assert_allclose(scale[:, 1], 448 / amax[k], rtol=1e-6)
+    assert (history[:, 2, -1] > 0).all()
+  for a, b in (("wq", "wk"), ("wq", "wv"), ("w_gate", "w_up")):
+    np.testing.assert_array_equal(np.asarray(state[a]["history"][:, 0]),
+                                  np.asarray(state[b]["history"][:, 0]))
+
+
+def test_fp8_delayed_trains_and_resumes_across_recipes(tmp_path):
+  ckpt = tmp_path / "ckpt"
+
+  def run(log, *flags):
+    # os.environ, not the process environment: see conftest's ROCPROFILER note.
+    result = subprocess.run(
+        [sys.executable, "-m", "jax_titan.trainer.train", *LLAMA, "--data_parallel=8",
+         f"--checkpoint_dir={ckpt}", f"--log_file={log}", *flags],
+        capture_output=True, text=True, check=False, cwd=REPO, env=dict(os.environ))
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-4000:]
+    return result.stdout, records.read(log)
+
+  run(tmp_path / "bf16.jsonl", "--steps=1")
+  out, log = run(tmp_path / "delayed.jsonl", "--quantization=fp8_delayed", "--eval_every=2",
+                 "--eval_batches=1")
+  assert "restored step 1" in out
+  assert "linear attn.q -> xla fp8_delayed" in out and "swiglu mlp -> xla fp8_delayed" in out
+  [step] = records.steps(log)
+  assert step["step"] == 1 and math.isfinite(step["loss"])
+  assert all(math.isfinite(e["loss"]) for e in records.events(log, "eval"))
+  assert (ckpt / "2" / "delayed_state").is_dir()
+  out, _ = run(tmp_path / "bf16_again.jsonl", "--steps=3")
+  assert "restored step 2" in out and not (ckpt / "3" / "delayed_state").exists()

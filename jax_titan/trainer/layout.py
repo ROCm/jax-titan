@@ -38,6 +38,12 @@ class Layout:
   `config` is the model's configuration, which a run records, and
   `parallelism` the `Parallelism` the layout was made for. `abstract_frozen`
   is `abstract_state`'s counterpart for the frozen parameters of each stage.
+
+  `delayed_state()`, under `--quantization=fp8_delayed`, gives a new state of
+  the recipe (`jax_titan.ops.delayed`) for each stage, which
+  `abstract_delayed_state` describes: `step` takes it right after the state
+  and returns it updated right after the optimizer state, and `eval_step`
+  takes it right after the parameters.
   """
 
   init: Callable[[], tuple]
@@ -54,6 +60,8 @@ class Layout:
   config: Any = None
   parallelism: Any = None
   abstract_frozen: tuple | None = None
+  delayed_state: Callable[[], tuple] | None = None
+  abstract_delayed_state: tuple | None = None
 
 
 def placement(meshes: dict, stage_meshes) -> dict:
@@ -404,8 +412,7 @@ def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
       x = fn(stage_params[i], x, t) if i == last else fn(stage_params[i], x)
     return x
 
-  def train_step(stage_params, opt_states, *batch):
-    loss, grads = jax.value_and_grad(loss_fn)(stage_params, *batch)
+  def update(stage_params, opt_states, loss, grads):
     norm = jt_mpmd.global_grad_norm(grads)
     updated = [
         jt_mpmd.clipped_update(optimizer, p, g, s, norm, args.max_grad_norm)
@@ -414,22 +421,61 @@ def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
     return (tuple(p for p, _ in updated), tuple(s for _, s in updated),
             jnp.where(jnp.isfinite(norm), loss, jnp.nan), norm)
 
+  def train_step(stage_params, opt_states, *batch):
+    loss, grads = jax.value_and_grad(loss_fn)(stage_params, *batch)
+    return update(stage_params, opt_states, loss, grads)
+
+  def delayed_loss(stage_params, states, *batch):
+    return loss_fn([{**p, "delayed_state": s} for p, s in zip(stage_params, states)], *batch)
+
+  def delayed_step(stage_params, opt_states, states, *batch):
+    # The gradient of the state is the state after the step, which replaces it.
+    loss, (grads, states) = jax.value_and_grad(delayed_loss, argnums=(0, 1))(
+        stage_params, states, *batch)
+    params, opt_states, loss, norm = update(stage_params, opt_states, loss, grads)
+    return params, opt_states, states, loss, norm
+
   scalar = jax.sharding.NamedSharding(mesh, P())
-  jitted = jax.jit(
-      train_step,
-      in_shardings=(param_sh, opt_sh, *extra, in_sh, tgt_sh),
-      out_shardings=(param_sh, opt_sh, scalar, scalar),
-      donate_argnums=(0, 1),
-  )
+  new_state = abstract_delayed = None
+  if args.quantization == "fp8_delayed":
+    policy = ops.current_policy()
+    shapes = model.delayed_state(lambda stage, name: policy.for_stage(stage).quantizes(name))
+    # 12 KiB per GEMM and decoder layer, so every device holds all of it.
+    state_sh = jax.tree.map(lambda _: scalar, shapes)
+    abstract_delayed = tuple(abstract(s, sh) for s, sh in zip(shapes, state_sh))
+
+    def fill(path, leaf):
+      return (jnp.ones if path[-1].key == "scale" else jnp.zeros)(leaf.shape, leaf.dtype)
+
+    def new_state():
+      return jax.jit(lambda: jax.tree_util.tree_map_with_path(fill, shapes),
+                     out_shardings=state_sh)()
+
+    jitted = jax.jit(
+        delayed_step,
+        in_shardings=(param_sh, opt_sh, state_sh, *extra, in_sh, tgt_sh),
+        out_shardings=(param_sh, opt_sh, state_sh, scalar, scalar),
+        donate_argnums=(0, 1, 2),
+    )
+    eval_step = jax.jit(delayed_loss, in_shardings=(param_sh, state_sh, *extra, in_sh, tgt_sh),
+                        out_shardings=scalar)
+  else:
+    jitted = jax.jit(
+        train_step,
+        in_shardings=(param_sh, opt_sh, *extra, in_sh, tgt_sh),
+        out_shardings=(param_sh, opt_sh, scalar, scalar),
+        donate_argnums=(0, 1),
+    )
+    eval_step = jax.jit(
+        loss_fn, in_shardings=(param_sh, *extra, in_sh, tgt_sh), out_shardings=scalar)
 
   def put_batch(batch):
     x, t = split_batch(batch)
     x, t = jax.tree.map(flat_host, x, inputs), jax.tree.map(flat_host, t, targets)
     return jax.device_put(x, in_sh), jax.device_put(t, tgt_sh)
 
-  eval_step = jax.jit(
-      loss_fn, in_shardings=(param_sh, *extra, in_sh, tgt_sh), out_shardings=scalar)
   return Layout(init, abstract_state, jitted, _shapes(flat_inputs), _shapes(flat_targets),
                 put_batch, "spmd", placement=placement({"mesh": mesh}, ["mesh"] * num_stages),
                 eval_step=eval_step, export=getattr(model, "merge", None), frozen=frozen,
-                config=model.config, parallelism=parallelism, abstract_frozen=abstract_frozen)
+                config=model.config, parallelism=parallelism, abstract_frozen=abstract_frozen,
+                delayed_state=new_state, abstract_delayed_state=abstract_delayed)

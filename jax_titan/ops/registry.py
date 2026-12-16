@@ -23,6 +23,8 @@ import threading
 NATIVE = "native"
 # The backend of a quantized call when the policy names none for its op.
 XLA = "xla"
+# Recipes whose calls take a state from one step to the next (`jax_titan.ops.delayed`).
+STATEFUL = ("fp8_delayed",)
 ENTRY_POINT_GROUP = "jax_titan.ops_providers"
 # Provider names of quantized GEMMs from before recipes were set apart from backends.
 _REPLACED = {
@@ -50,6 +52,14 @@ def under_vmap(*args) -> bool:
         return True
       x = getattr(x, "primal", None)
   return False
+
+
+def in_manual_computation() -> bool:
+  """Whether the trace is inside a manual computation, such as jax.shard_map,
+  where an array is one device's share."""
+  import jax  # pylint: disable=g-import-not-at-top
+
+  return bool(jax.sharding.get_abstract_mesh().manual_axes)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -315,16 +325,25 @@ def _signature(args) -> str:
   return " ".join(parts)
 
 
-def dispatch(op: str, *args, name: str | None = None, **kwargs):
+def dispatch(op: str, *args, name: str | None = None, state=None, **kwargs):
   """Runs `op` on the first backend of the policy's order that can.
 
   A call that the policy quantizes runs on a backend of its recipe: one the
   policy lists for `op`, or `xla` if it lists none; when none can run it, the
   run stops with the reasons. Any other call runs in BF16 on the first listed
   backend that supports it, else on `native`.
+
+  `state` is the state of a recipe of `STATEFUL`, which a call that the policy
+  quantizes by that recipe must have, and only such a call; its implementation
+  gets it as `state`.
   """
   current = current_policy()
   recipe = current.recipe if current.quantizes(name) else None
+  if recipe in STATEFUL and state is None:
+    raise ValueError(f"--quantization={recipe} quantizes {name}, which is given no state")
+  if recipe not in STATEFUL and state is not None:
+    raise ValueError(f"{op} {name} is given a state, and no recipe that keeps one quantizes it")
+  stateful = {} if state is None else {"state": state}
   order = current.prefs.get(op, ())
   if recipe is not None:
     order = order or (XLA,)
@@ -345,7 +364,7 @@ def dispatch(op: str, *args, name: str | None = None, **kwargs):
       selection = Selection(op, backend, impl.kernel_origin, _signature(args), tuple(skipped),
                             name, recipe, current.stage)
       _selections[selection] = None
-      return impl.fn(*args, **kwargs)
+      return impl.fn(*args, **kwargs, **stateful)
     skipped.append((backend, reason))
   if recipe is not None:
     reasons = "\n".join(f"  {b}: {r}" for b, r in skipped)

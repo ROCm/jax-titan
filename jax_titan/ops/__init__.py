@@ -12,12 +12,16 @@ unless the policy names another:
   with ops.policy(ops.Policy(recipe="mxfp8", default_region=("attn", "mlp"))):
     ops.linear(x, w, name="attn.q")   # MXFP8 on xla
 
+A call that `fp8_delayed` quantizes also takes the state of its GEMMs
+(`jax_titan.ops.delayed`), which the model passes as `state`.
+
 Built-in providers: `native`; `te` (ROCm Transformer Engine), in BF16 and for
-the recipes `fp8` and `mxfp8`; `aiter` (JAX-AITER); `triton` (AITER's Triton
-kernels) and `gluon` (gfx950 Gluon GEMMs), both through JAX-Triton; `flydsl`
-(FlyDSL GEMMs compiled ahead of time, through XLA's FFI); `xla` (GEMMs that XLA
-compiles from quantized operands) for `fp8`, `mxfp8` and `mxfp4`. Packages can
-add more, in BF16, under the `jax_titan.ops_providers` entry-point group.
+the recipes `fp8`, `fp8_delayed` and `mxfp8`; `aiter` (JAX-AITER); `triton`
+(AITER's Triton kernels) and `gluon` (gfx950 Gluon GEMMs), both through
+JAX-Triton; `flydsl` (FlyDSL GEMMs compiled ahead of time, through XLA's FFI);
+`xla` (GEMMs that XLA compiles from quantized operands) for `fp8`,
+`fp8_delayed`, `mxfp8` and `mxfp4`. Packages can add more, in BF16, under the
+`jax_titan.ops_providers` entry-point group.
 """
 
 import importlib
@@ -57,12 +61,14 @@ register(Provider(registry.NATIVE, _native_impls))
 for _name, _recipe, _module, _factory in (
     ("te", None, "jax_titan.ops.providers.te", "bf16"),
     ("te", "fp8", "jax_titan.ops.providers.te", "fp8"),
+    ("te", "fp8_delayed", "jax_titan.ops.providers.te", "fp8_delayed"),
     ("te", "mxfp8", "jax_titan.ops.providers.te", "mxfp8"),
     ("aiter", None, "jax_titan.ops.providers.aiter", "bf16"),
     ("triton", None, "jax_titan.ops.providers.triton", "aiter"),
     ("gluon", None, "jax_titan.ops.providers.triton", "gluon"),
     ("flydsl", None, "jax_titan.ops.providers.flydsl", "bf16"),
     ("xla", "fp8", "jax_titan.ops.providers.xla", "fp8"),
+    ("xla", "fp8_delayed", "jax_titan.ops.providers.xla", "fp8_delayed"),
     ("xla", "mxfp8", "jax_titan.ops.providers.xla", "mxfp8"),
     ("xla", "mxfp4", "jax_titan.ops.providers.xla", "mxfp4"),
 ):
@@ -83,21 +89,24 @@ def rms_norm(x, weight, eps: float):
   return registry.dispatch("rms_norm", x, weight, eps)
 
 
-def swiglu(x, w_gate, w_up, w_down, *, name: str | None = None):
+def swiglu(x, w_gate, w_up, w_down, *, name: str | None = None, state=None):
   """silu(x @ w_gate) * (x @ w_up), times w_down.
 
-  `name` names the three linear layers in the policy's region, as one.
+  `name` names the three linear layers in the policy's region, as one. `state`
+  is the state of each of the three GEMMs under `fp8_delayed`, as `linear`'s.
   """
-  return registry.dispatch("swiglu", x, w_gate, w_up, w_down, name=name)
+  return registry.dispatch("swiglu", x, w_gate, w_up, w_down, name=name, state=state)
 
 
-def linear(x, w, *, name: str | None = None):
+def linear(x, w, *, name: str | None = None, state=None):
   """x [..., in] times w [in, out].
 
   `name` names the linear layer in the policy's region; a call without one
-  is never quantized.
+  is never quantized. `state` is the state of the GEMM when `fp8_delayed`
+  quantizes the call, and None otherwise; its gradient is the state after the
+  step. Each state belongs to one call, once per step, since gradients add up.
   """
-  return registry.dispatch("linear", x, w, name=name)
+  return registry.dispatch("linear", x, w, name=name, state=state)
 
 
 def rope(x, cos, sin):
