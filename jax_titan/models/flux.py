@@ -142,12 +142,13 @@ def init_params(cfg: FluxConfig, key: jax.Array) -> dict:
   return params
 
 
-def _dense(p: dict, x: jax.Array, w: str = "w", b: str = "b") -> jax.Array:
-  return ops.linear(x, p[w]) + p[b]
+def _dense(p: dict, x: jax.Array, w: str = "w", b: str = "b", *, name: str) -> jax.Array:
+  return ops.linear(x, p[w], name=name) + p[b]
 
 
-def _embedder(p: dict, x: jax.Array) -> jax.Array:
-  return _dense(p, jax.nn.silu(_dense(p, x, "w1", "b1")), "w2", "b2")
+def _embedder(p: dict, x: jax.Array, name: str) -> jax.Array:
+  h = jax.nn.silu(_dense(p, x, "w1", "b1", name=f"{name}.1"))
+  return _dense(p, h, "w2", "b2", name=f"{name}.2")
 
 
 def _sinusoid(t: jax.Array, dtype) -> jax.Array:
@@ -182,9 +183,9 @@ def _modulate(x: jax.Array, shift: jax.Array, scale: jax.Array) -> jax.Array:
 
 def _qkv(cfg: FluxConfig, p: dict, x: jax.Array):
   heads = x.shape[:2] + (cfg.num_attention_heads, cfg.attention_head_dim)
-  q = ops.rms_norm(_dense(p, x, "wq", "bq").reshape(heads), p["q_norm"], 1e-6)
-  k = ops.rms_norm(_dense(p, x, "wk", "bk").reshape(heads), p["k_norm"], 1e-6)
-  return q, k, _dense(p, x, "wv", "bv").reshape(heads)
+  q = ops.rms_norm(_dense(p, x, "wq", "bq", name="attn.q").reshape(heads), p["q_norm"], 1e-6)
+  k = ops.rms_norm(_dense(p, x, "wk", "bk", name="attn.k").reshape(heads), p["k_norm"], 1e-6)
+  return q, k, _dense(p, x, "wv", "bv", name="attn.v").reshape(heads)
 
 
 def _attention(q, k, v, cos, sin) -> jax.Array:
@@ -194,31 +195,33 @@ def _attention(q, k, v, cos, sin) -> jax.Array:
 
 
 def _mlp(p: dict, x: jax.Array) -> jax.Array:
-  h = jax.nn.gelu(_dense(p, x, "mlp_w1", "mlp_b1"), approximate=True)
-  return _dense(p, h, "mlp_w2", "mlp_b2")
+  h = jax.nn.gelu(_dense(p, x, "mlp_w1", "mlp_b1", name="mlp.1"), approximate=True)
+  return _dense(p, h, "mlp_w2", "mlp_b2", name="mlp.2")
 
 
 def _double_block(cfg: FluxConfig, img, txt, p: dict, cond, cos, sin):
   """One double-stream block: each stream with its own weights, attention over both."""
-  mod = {s: jnp.split(_dense(p[s], cond, "mod_w", "mod_b"), 6, axis=-1) for s in ("img", "txt")}
+  mod = {s: jnp.split(_dense(p[s], cond, "mod_w", "mod_b", name="mod"), 6, axis=-1)
+         for s in ("img", "txt")}
   streams = {"img": img, "txt": txt}
   qkv = [_qkv(cfg, p[s], _modulate(streams[s], *mod[s][:2])) for s in ("txt", "img")]
   attn = _attention(*(jnp.concatenate(t, axis=1) for t in zip(*qkv)), cos, sin)
   attn = {"txt": attn[:, :txt.shape[1]], "img": attn[:, txt.shape[1]:]}
   for s in ("img", "txt"):
     _, _, gate, shift, scale, mlp_gate = mod[s]
-    h = streams[s] + gate[:, None] * _dense(p[s], attn[s], "wo", "bo")
+    h = streams[s] + gate[:, None] * _dense(p[s], attn[s], "wo", "bo", name="attn.o")
     streams[s] = h + mlp_gate[:, None] * _mlp(p[s], _modulate(h, shift, scale))
   return streams["img"], streams["txt"]
 
 
 def _single_block(cfg: FluxConfig, h, p: dict, cond, cos, sin):
   """One single-stream block over text and image tokens: attention and MLP side by side."""
-  shift, scale, gate = jnp.split(_dense(p, cond, "mod_w", "mod_b"), 3, axis=-1)
+  shift, scale, gate = jnp.split(_dense(p, cond, "mod_w", "mod_b", name="mod"), 3, axis=-1)
   x = _modulate(h, shift, scale)
   attn = _attention(*_qkv(cfg, p, x), cos, sin)
-  mlp = jax.nn.gelu(_dense(p, x, "mlp_w", "mlp_b"), approximate=True)
-  return h + gate[:, None] * _dense(p, jnp.concatenate([attn, mlp], axis=-1), "out_w", "out_b")
+  mlp = jax.nn.gelu(_dense(p, x, "mlp_w", "mlp_b", name="mlp.1"), approximate=True)
+  return h + gate[:, None] * _dense(
+      p, jnp.concatenate([attn, mlp], axis=-1), "out_w", "out_b", name="out")
 
 
 class Model:
@@ -231,6 +234,10 @@ class Model:
 
   logical_axes = staticmethod(logical_axes)
   decays = staticmethod(decays)
+  # The linear layers that a recipe of quantization covers unless the run says otherwise: those
+  # of the blocks, in attention, the MLP and a single block's output. The modulations, the
+  # embedders and the final layer, mod, embed and final, compute in BF16.
+  default_region = ("attn", "mlp", "out")
 
   def __init__(self, config: FluxConfig, *, dtype=jnp.bfloat16, remat: bool = True,
                constrain: Callable | None = None):
@@ -259,13 +266,14 @@ class Model:
     """
     cfg, dtype, constrain = self.config, self.dtype, self._constrain
     p = jax.tree.map(lambda w: w.astype(dtype), params)
-    temb = _embedder(p["timestep_embedder"], _sinusoid(x["timestep"], dtype))
+    temb = _embedder(p["timestep_embedder"], _sinusoid(x["timestep"], dtype), "embed.time")
     if cfg.guidance_embeds:
-      temb = temb + _embedder(p["guidance_embedder"], _sinusoid(x["guidance"], dtype))
-    temb = temb + _embedder(p["text_embedder"], x["pooled"].astype(dtype))
+      guidance = _sinusoid(x["guidance"], dtype)
+      temb = temb + _embedder(p["guidance_embedder"], guidance, "embed.guidance")
+    temb = temb + _embedder(p["text_embedder"], x["pooled"].astype(dtype), "embed.pooled")
     cond = constrain(jax.nn.silu(temb))
-    img = constrain(_dense(p["x_embedder"], x["img"].astype(dtype)))
-    txt = constrain(_dense(p["context_embedder"], x["txt"].astype(dtype)))
+    img = constrain(_dense(p["x_embedder"], x["img"].astype(dtype), name="embed.image"))
+    txt = constrain(_dense(p["context_embedder"], x["txt"].astype(dtype), name="embed.text"))
     cos, sin = _rope_tables(cfg, jnp.concatenate([x["txt_ids"], x["img_ids"]]))
 
     def double(carry, layer):
@@ -280,8 +288,8 @@ class Model:
                         for f in (double, single))
     (img, txt), _ = jax.lax.scan(double, (img, txt), p["double"])
     h, _ = jax.lax.scan(single, jnp.concatenate([txt, img], axis=1), p["single"])
-    scale, shift = jnp.split(_dense(p["norm_out"], cond), 2, axis=-1)
-    return _dense(p["proj_out"], _modulate(h[:, txt.shape[1]:], shift, scale))
+    scale, shift = jnp.split(_dense(p["norm_out"], cond, name="final.mod"), 2, axis=-1)
+    return _dense(p["proj_out"], _modulate(h[:, txt.shape[1]:], shift, scale), name="final.out")
 
   def stage_fns(self) -> list[Callable[..., jax.Array]]:
     """The one stage function, `fn(params, x, target)`, which returns the mean
