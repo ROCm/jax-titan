@@ -368,8 +368,9 @@ The implementations of `ops.linear`:
   (4.1).
 - **`aiter` has a GEMM for `mxfp4` whose output is wrong** ([../pipelines.md](../pipelines.md),
   2026-11-06). It is not registered until it passes `ops.conformance`.
-- **What the MX recipes need on `xla`,** and which kernel XLA picks for them, is in
-  [../mx_quantization.md](../mx_quantization.md).
+- **What the MX recipes need on `xla`** is in
+  [../quantization.md](../quantization.md#requirements-and-pitfalls), and which kernels XLA picked
+  for them in [../quantization_vs_maxtext.md](../quantization_vs_maxtext.md#gemms).
 
 ### 3.2 Choice of a backend
 
@@ -474,7 +475,7 @@ Both are automatic, and the user sets nothing:
 **TP needs nothing more.** TP never gathers a weight that it shards, so on both backends every
 shard is decoded with the scale it was cast with. Llama 3.1 8B trains with TP 2 and DP 2 under
 every recipe on `xla` and `te`, within 1% of BF16 in its loss
-([../pipelines.md](../pipelines.md#quantization-support-matrix-2026-12-16-4x-mi350x)).
+([../quantization.md](../quantization.md#llama-31-8b-on-4-mi350x-2026-12-16)).
 
 ### 4.2 MPMD: PP
 
