@@ -472,8 +472,8 @@ Both are automatic, and the user sets nothing:
   JAX-Titan names no axis to TE and refuses the run: `--quantization=fp8 on te is wrong with FSDP`.
 
 **A recipe with TP is refused** until a run has shown it: `--quantization has not run with TP`. On
-`xla` the recipes have trained on one GPU and with FSDP over 8, and on `te` in a pipeline of two
-stages.
+`xla` the recipes have trained on one GPU and with FSDP over 8, and `fp8` in a pipeline of two
+stages; on `te` in a pipeline of two stages.
 
 ### 4.2 MPMD: PP
 
