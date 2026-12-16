@@ -1,8 +1,9 @@
 # RFC: quantization
 
 How a training run computes the GEMMs of its linear layers in 8 or 4 bits: the formats and scales
-that a recipe fixes, the linear layers it applies to, and the kernel library that runs them. Every
-section is a proposal, and no code implements it yet.
+that a recipe fixes, the linear layers it applies to, and the kernel library that runs them.
+Sections 1 to 4 are implemented on this branch, but for `fp8` on `te` with FSDP, which is refused
+(4.1). Section 5 is a proposal, and no code implements it yet.
 
 ## Contents
 
@@ -465,6 +466,10 @@ Both are automatic, and the user sets nothing:
   every device cast with a scale of its own, and decodes them all with one of these scales: W in
   `Y = XW`, and G in `dX = GWᵀ`. This design fixes both, and `ops.conformance` gets two cases, a
   weight sharded along K and one along N.
+- **Naming the axis fixes `linear` and not yet `swiglu`.** In both cases of `ops.conformance` on 4
+  GPUs, the FP8 GEMM of `linear` then has the error of one GPU. `swiglu`, three such GEMMs in a
+  row, still exceeds the error of the recipe with the weights sharded along K. Until it does not,
+  JAX-Titan names no axis to TE and refuses the run: `--quantization=fp8 on te is wrong with FSDP`.
 
 **A recipe with TP is refused** until a run has shown it: `--quantization has not run with TP`. On
 `xla` the recipes have trained on one GPU and with FSDP over 8, and on `te` in a pipeline of two
@@ -568,5 +573,4 @@ Not yet run:
 - **`fp8_delayed`** (5).
 - **A recipe with TP** (4.1).
 - **A recipe on a model other than Llama,** or on a GPU other than gfx950.
-- **`te` after its two fixes:** `fp8` with FSDP (4.1), and `mxfp8` with G in E4M3, where today it
-  takes E5M2.
+- **`fp8` on `te` with FSDP,** refused until `swiglu` passes (4.1).
