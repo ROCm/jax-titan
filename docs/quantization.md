@@ -66,58 +66,27 @@ names the model has, and so does a region without a linear layer.
 
 ## Support matrix
 
-### Backends
-
-| Backend | `--ops` | `fp8` | `mxfp8` | `mxfp4` |
-|---|---|---|---|---|
-| XLA, which runs each GEMM on hipBLASLt or on its own Triton GEMMs | `xla`, the default | yes | yes | yes |
-| Transformer Engine | `linear=te,swiglu=te` | yes, but not with FSDP | yes | no |
-
-`--quantization=mxfp4` with `te` stops the run while the step is traced. JAX-AITER's MXFP4 GEMM
-gives wrong output, so no recipe takes it.
-
 ### Models
 
-Llama is the one model that has trained with a recipe on GPUs, in the layouts below. FLUX.1,
-Ideogram 4 and Command A+ name each linear layer and have a default region, but none has trained
-with a recipe on a GPU. An adapter model takes no recipe, since its linear layers are in the code
-of its own repository, and `--quantization` with one is refused.
+| Model | Takes a recipe |
+|---|---|
+| Llama | yes |
+| FLUX.1, Ideogram 4, Command A+ | not verified on GPUs: each names its linear layers and has a default region, but none has trained with a recipe on a GPU |
+| An adapter model | no: its linear layers are in the code of its own repository, and `--quantization` with one is refused |
 
-### Llama 3.1 8B on 4 MI350X (2026-12-16)
+### Parallel strategies and backends
 
-Llama 3.1 8B in four layouts, in BF16 and with each recipe on each backend, on the stack of the
-2026-11-11 runs in [pipelines.md](pipelines.md#quantized-gemms-compiled-by-xla-2026-11-11-8x-mi350x)
-and with ROCm TE 2.21.0.dev0+b321f313e. The layouts are DP 4 (`--data_parallel=4`), FSDP 4 (no
-flag), TP 2 + DP 2 (`--tensor_parallel=2 --data_parallel=2`) and PP 2 + DP 2
-(`--pipeline_parallel=2 --data_parallel=2`, with `--per_device=shard_map` on `te`). Each run takes
-40 steps of 32 sequences of 2,048 tokens, in 8 microbatches of 4. One run each.
+Each recipe on each backend, in the parallel strategies that Llama has trained with on GPUs:
 
-Tokens/s per GPU, the median of steps 8 to 27, and against BF16 in the same layout:
+| Strategy | `fp8` on `xla` | `mxfp8` on `xla` | `mxfp4` on `xla` | `fp8` on `te` | `mxfp8` on `te` |
+|---|---|---|---|---|---|
+| DP (`--data_parallel`) | yes | yes | yes | yes | yes |
+| FSDP (no flag) | yes | yes | yes | no | yes |
+| TP + DP (`--tensor_parallel` with `--data_parallel`) | yes | yes | yes | yes | yes |
+| PP + DP (`--pipeline_parallel` with `--data_parallel`) | yes | yes | yes | yes, with `--per_device=shard_map` | yes, with `--per_device=shard_map` |
 
-| Layout | BF16 | `fp8` on `xla` | `mxfp8` on `xla` | `mxfp4` on `xla` | `fp8` on `te` | `mxfp8` on `te` |
-|---|---|---|---|---|---|---|
-| DP 4 | 9,022 | 10,260 (1.14x) | 8,579 (0.95x) | 8,376 (0.93x) | 10,358 (1.15x) | 10,084 (1.12x) |
-| FSDP 4 | 9,021 | 10,613 (1.18x) | 9,164 (1.02x) | 9,647 (1.07x) | refused | not given (shared GPU) |
-| TP 2 + DP 2 | 6,118 | 5,761 (0.94x) | 5,491 (0.90x) | 5,788 (0.95x) | 6,835 (1.12x) | 6,646 (1.09x) |
-| PP 2 + DP 2 | 5,682 | 5,665 (1.00x) | 5,348 (0.94x) | 3,937 (0.69x) | 5,300 (0.93x) | 5,369 (0.94x) |
-
-Loss at step 39:
-
-| Layout | BF16 | `fp8` on `xla` | `mxfp8` on `xla` | `mxfp4` on `xla` | `fp8` on `te` | `mxfp8` on `te` |
-|---|---|---|---|---|---|---|
-| DP 4 | 7.479 | 7.479 | 7.510 | 7.491 | 7.484 | 7.466 |
-| FSDP 4 | 7.464 | 7.486 | 7.501 | 7.466 | refused | 7.449 |
-| TP 2 + DP 2 | 7.486 | 7.472 | 7.481 | 7.462 | 7.476 | 7.487 |
-| PP 2 + DP 2 | 7.486 | 7.488 | 7.460 | 7.475 | 7.487 | 7.461 |
-
-- **Every layout trains with every recipe on both backends, but `fp8` on `te` with FSDP,** which
-  the trainer refuses at the start. No step is non-finite, and at step 39 every loss is within
-  0.5% of BF16 in the same layout. The four BF16 runs compute the same steps and end within 0.3% of
-  each other.
-- **The throughput of `mxfp8` on `te` with FSDP 4 is not given,** since another job ran on one of
-  its GPUs during the whole run.
-- **Over 500 steps,** and against the same recipes in MaxText, the loss of each recipe is in
-  [quantization_vs_maxtext.md](quantization_vs_maxtext.md).
+`te` has no `mxfp4`: with it, the run stops while the step is traced. JAX-AITER takes no recipe,
+since its MXFP4 GEMM gives wrong output.
 
 ## Requirements and pitfalls
 
@@ -129,11 +98,10 @@ Loss at step 39:
   `pytest --gpus` turns them off unless `XLA_FLAGS` is set, so the GPU tests check the numbers of a
   recipe and not its kernels. `observability.gemms` lists which GEMMs of a compiled step ran on
   quantized data ([metrics.md](metrics.md#gemms-in-the-compiled-program)).
-- **The first step of an MX recipe on `xla` is slow.** On 4 GPUs `mxfp8` compiles for 5 to 6
-  minutes and takes 3 to 6 more for its first step, `mxfp4` 19 to 23 and 17 to 20. Run the trainer
-  with `--step_timeout=0`, and set `--xla_gpu_executable_terminate_timeout` and
+- **The first step of an MX recipe on `xla` is slow.** Run the trainer with `--step_timeout=0`,
+  and set `--xla_gpu_executable_terminate_timeout` and
   `--xla_gpu_first_collective_call_terminate_timeout_seconds` in `XLA_FLAGS` above the first step's
-  duration; the runs above set 7200. On `te`, `mxfp8` starts as fast as BF16.
+  duration, for example to 7200. `te` needs none of this.
 - **The MX recipes need sizes that are multiples of 32:** the rows of a linear layer's input and
   both dimensions of its weight, since each is the contracted dimension of one of the three GEMMs.
   A linear layer of other sizes stops the run while the step is traced, with an error that names
