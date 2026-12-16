@@ -27,7 +27,11 @@ section is a proposal, and no code implements it yet.
 - [4. Quantization and parallelism](#4-quantization-and-parallelism)
   - [4.1 SPMD: DP, FSDP and TP](#41-spmd-dp-fsdp-and-tp)
   - [4.2 MPMD: PP](#42-mpmd-pp)
-- [5. Limits](#5-limits)
+- [5. FP8 delayed scaling](#5-fp8-delayed-scaling)
+  - [5.1 Delayed scaling vs current scaling](#51-delayed-scaling-vs-current-scaling)
+  - [5.2 The states of delayed scaling](#52-the-states-of-delayed-scaling)
+  - [5.3 Start and resume](#53-start-and-resume)
+- [6. Limits](#6-limits)
 
 ## Overview
 
@@ -63,24 +67,26 @@ result is multiplied by the scales and returned in BF16.
 
 ### 1.1 The flag
 
-`--quantization` names the recipe of the run. There are three, the three that `main` has.
+`--quantization` names the recipe of the run. There are four. `main` has all but `fp8_delayed` (5).
 
 | `--quantization=` | X and W | G | One scale covers | Megatron-Core, `fp8_recipe` | MaxText v0.2.7, `quantization` |
 |---|---|---|---|---|---|
 | not written | BF16 | BF16 | | | |
 | `fp8` | E4M3 | E5M2 | the whole tensor | `tensorwise`, format `hybrid` | `te_fp8_currentscaling` |
+| `fp8_delayed` | E4M3 | E5M2 | the whole tensor | `delayed`, format `hybrid` | `fp8`, `te_fp8_delayedscaling` |
 | `mxfp8` | E4M3 | E4M3 | a block of 32 values along the contracted dimension | `mxfp8`, format `e4m3` | `jax_mxfp8`, `te_mxfp8` |
 | `mxfp4` | E2M1 | E2M1 | the same | none | `jax_mxfp4` |
 
-- **The scale comes from the tensor being cast,** in all three: its largest magnitude divided by
-  the largest value of the format. In `fp8` it is one FP32 number. In `mxfp8` and `mxfp4` it is
-  rounded up to a power of two and stored in 8 bits (E8M0), one for every block.
+- **The scale comes from the tensor being cast:** its largest magnitude divided by the largest value
+  of the format. `fp8_delayed` alone takes that magnitude from earlier steps. In the FP8 recipes a
+  scale is one FP32 number. In `mxfp8` and `mxfp4` it is rounded up to a power of two and stored in
+  8 bits (E8M0), one for every block.
 - **One recipe for a run.** Every linear layer of the region takes it (2), in the training step
   and in the evaluation step. The generation commands take none.
 - **Nothing quantized is kept.** Parameters and optimizer state stay FP32, and every step
-  quantizes the current values again. A checkpoint is the same under every recipe, so a run
-  resumes under another one.
-- **The recipes are fixed.** A user chooses among the three and defines none (5).
+  quantizes the current values again. A run resumes from a checkpoint of another recipe, and only
+  `fp8_delayed` adds something to a checkpoint (5.3).
+- **The recipes are fixed.** A user chooses among the four and defines none (6).
 - **What a recipe costs in loss** was measured on Llama 3.1 8B over 500 steps
   ([../quantization_vs_maxtext.md](../quantization_vs_maxtext.md)): `fp8` ends 2.36% above BF16,
   `mxfp8` 0.86% and `mxfp4` 1.05%, where a second BF16 seed ends 1.27% from the first.
@@ -89,14 +95,14 @@ result is multiplied by the scales and returned in BF16.
 
 Each of the three GEMMs contracts another dimension. A recipe says what each one takes:
 
-| GEMM | Contracts | `fp8` | `mxfp8` and `mxfp4` |
+| GEMM | Contracts | `fp8` and `fp8_delayed` | `mxfp8` and `mxfp4` |
 |---|---|---|---|
 | `Y = XW` | K | X and W, each cast with its scale | X and W, cast in blocks along K |
 | `dX = GWᵀ` | N | G, cast with its scale; the W of the forward pass | G and W, cast in blocks along N |
 | `dW = XᵀG` | M | the X of the forward pass and the same G | X and G, cast in blocks along M |
 
-- **`fp8` casts each tensor once.** X and W are cast for the forward pass and used again in the
-  backward pass, which casts G once for its two GEMMs.
+- **The FP8 recipes cast each tensor once.** X and W are cast for the forward pass and used again
+  in the backward pass, which casts G once for its two GEMMs.
 - **The MX recipes cast each tensor twice,** once along each dimension it is contracted in, since
   a block follows the contracted dimension.
 - **The MX recipes need M, K and N to be multiples of 32,** each being the contracted dimension of
@@ -222,7 +228,7 @@ The choice is made in the dispatch, which every op goes through:
 def dispatch(op, *args, name=None):
   policy = current_policy()
   if policy.quantizes(name):
-    impl = implementation(op, policy.recipe)   # the GEMM of "fp8", "mxfp8" or "mxfp4"
+    impl = implementation(op, policy.recipe)   # the GEMM of "fp8", "mxfp8", ...
   else:
     impl = implementation(op, None)            # the BF16 GEMM
   return impl(*args)
@@ -348,13 +354,13 @@ register(Provider("xla", xla.mxfp8, recipe="mxfp8"))    # today "xla_mxfp8"
 
 The implementations of `ops.linear`:
 
-| Backend | BF16 | `fp8` | `mxfp8` | `mxfp4` |
-|---|---|---|---|---|
-| `native`, plain JAX compiled by XLA | yes | | | |
-| `xla`, the quantized GEMMs compiled by XLA | | yes | yes | yes |
-| `te`, Transformer Engine | yes | yes | yes | |
-| `aiter`, JAX-AITER | yes | | | |
-| `triton`, `gluon`, `flydsl` | yes | | | |
+| Backend | BF16 | `fp8` | `fp8_delayed` | `mxfp8` | `mxfp4` |
+|---|---|---|---|---|---|
+| `native`, plain JAX compiled by XLA | yes | | | | |
+| `xla`, the quantized GEMMs compiled by XLA | | yes | yes | yes | yes |
+| `te`, Transformer Engine | yes | yes | yes | yes | |
+| `aiter`, JAX-AITER | yes | | | | |
+| `triton`, `gluon`, `flydsl` | yes | | | | |
 
 - **A recipe has the same formats on every backend,** those of 1.1. The results differ in the last
   bits, and for `fp8` in the values that one scale covers: on `te` X and G take one for each device
@@ -434,6 +440,7 @@ the recipe, and a change stays within the error of the recipe:
 - **`fp8` without a pipeline:** on `xla` the number of GPUs changes nothing. On `te` X and G take a
   scale for each device (4.1).
 - **`fp8` with a pipeline:** X and G take a scale for each microbatch (4.2).
+- **`fp8_delayed`:** the number of GPUs changes nothing (5.2), and a pipeline is refused.
 - **`mxfp8` and `mxfp4`:** nothing changes, since a block of 32 values is the same in every layout.
 
 ### 4.1 SPMD: DP, FSDP and TP
@@ -487,18 +494,78 @@ take a scale of X and G for each microbatch on each device, and none computes on
 - **`--num_stages` is a multiple of `--pipeline_parallel`,** since the stages are what the device
   meshes run. This limits the cut of 2.2.4.
 
-## 5. Limits
+## 5. FP8 delayed scaling
+
+`--quantization=fp8_delayed` is FP8 with the formats, the region and the backends of `fp8`. Its
+scales come from earlier steps, so a run has to keep something from one step to the next. It is
+refused with TP, as every recipe is, and with a pipeline:
+`--quantization=fp8_delayed has not run with a pipeline: use --quantization=fp8`.
+
+### 5.1 Delayed scaling vs current scaling
+
+| | Current scaling, `fp8` | Delayed scaling, `fp8_delayed` |
+|---|---|---|
+| The amax behind a scale | of the tensor being cast | the largest of the last 1,024 steps |
+| Before a cast | the tensor is read for its amax, and the amax is reduced across the devices (4.1) | nothing: the scale is known |
+| Kept between steps | nothing | the states of 5.2 |
+| A value above the range | cannot occur | is clipped to the largest value of the format |
+
+- **It is for speed:** a cast waits neither for an amax nor for its reduction. The gain is not
+  measured in JAX-Titan. With FSDP over 8 GPUs MaxText's delayed FP8 runs 1.22 times as fast as
+  its BF16, and JAX-Titan's `fp8` 1.15 times
+  ([../quantization_vs_maxtext.md](../quantization_vs_maxtext.md)), but the frameworks differ in
+  more than the recipe.
+- **Other frameworks:** it is the `fp8` of MaxText and the default FP8 recipe of Megatron-Core.
+  torchao had it and removed it.
+
+### 5.2 The states of delayed scaling
+
+A state is the amax history of one tensor: its amax in each of the last 1,024 steps. Every linear
+layer of the region has three, for X, W and G. They are a tree of their own in the training state,
+beside the parameters and the optimizer state, so neither the clipping of gradients nor the
+optimizer touches them. A training step reads them, uses them and writes them back:
+
+```python
+# the trainer (proposed), shortened
+def train_step(params, opt_state, history, batch):
+  amax = history.max(-1)                                    # read: the largest of 1,024 steps
+  def loss_fn(params, seen):
+    return model_loss(attach(params, amax, seen), batch)    # use: ops.linear scales by this amax
+  loss, (grads, seen) = jax.value_and_grad(loss_fn, argnums=(0, 1))(params, no_amax)
+  params, opt_state = update(params, grads, opt_state)      # as under any recipe
+  history = push(history, seen)                             # write: the amax of this step
+  return params, opt_state, history, loss
+```
+
+- **The model does not change.** `attach` puts the amaxes of a linear layer on its weight, where
+  `ops.linear` finds them.
+- **`seen` is the amax of this step.** It comes back as a gradient, since the amax of G is known
+  only in the backward pass.
+- **Across the devices** an amax is the maximum over all of them, on both backends and without a
+  setting of the user. All devices scale by the same number, so the number of GPUs changes nothing.
+- **The evaluation step** reads the states and writes none.
+
+### 5.3 Start and resume
+
+- **A new run** has empty histories, and its first step casts with a scale of 1, as in Transformer
+  Engine and MaxText. Small values of G become zero in E5M2 in that step. The amax is taken before
+  the cast, so the second step has its scales.
+- **A checkpoint holds the histories,** so a run resumes with its scales, on any number of GPUs.
+- **A checkpoint of another recipe** has none, and the run goes on from it as a new one starts.
+
+## 6. Limits
 
 Not in this design:
 
-- **Delayed scaling,** whose scale comes from earlier steps. It is the second part of this design.
-- **More than the three recipes:** NVFP4, a recipe that a user defines, two recipes in one run.
+- **More than the four recipes:** NVFP4, a recipe that a user defines, two recipes in one run.
+- **`fp8_delayed` with a pipeline** (5).
 - **A GEMM that does not go through `ops.linear` or `ops.swiglu`,** such as the routed experts of
   Command A+.
 - **Adapter models** (2.3).
 
 Not yet run:
 
+- **`fp8_delayed`** (5).
 - **A recipe with TP** (4.1).
 - **A recipe on a model other than Llama,** or on a GPU other than gfx950.
 - **`te` after its two fixes:** `fp8` with FSDP (4.1), and `mxfp8` with G in E4M3, where today it
