@@ -184,6 +184,9 @@ skills by the stage of a training job they serve.
 [docs/adding_a_model.md](docs/adding_a_model.md) says how a model is added,
 its module, its names and its builder, and how a model takes a parallel
 strategy.
+[docs/quantization.md](docs/quantization.md) says how to train with a
+quantization recipe, which linear layers take it, and which models,
+backends and parallel strategies it runs with.
 [docs/adapters](docs/adapters) has one page per model repository whose models
 train here: what comes from the repository and what from JAX-Titan, how to
 run a model, and how the adapter is verified; and how to compare an adapter

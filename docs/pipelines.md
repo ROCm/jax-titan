@@ -440,8 +440,8 @@ the time, `--ops=linear=xla_<recipe>,swiglu=xla_<recipe>`, which
 `--quantization=<recipe>` replaced with the same training-step programs,
 compared on CPU.
 
-The MX recipe, and how to turn it on and check its kernels, is in
-[mx_quantization.md](mx_quantization.md). The comparison with MaxText's
+How to turn a recipe on, what it needs and what it runs with is in
+[quantization.md](quantization.md). The comparison with MaxText's
 recipes, in throughput and in loss, is in
 [quantization_vs_maxtext.md](quantization_vs_maxtext.md).
 
@@ -484,65 +484,3 @@ step, WikiText-103, 40 steps:
   flushes to zero, so the block divides 0 by 0. A train step has such blocks;
   in causal attention, for example, the query gradient of the first token is
   zero. GPUs keep subnormals, and MXFP4 hides the NaN because E2M1 has none.
-
-### Again with `--quantization` (2026-12-16)
-
-The FSDP runs above again, with `--quantization` on the same node and stack, and the pipeline of
-2 stages with data parallelism over 4 inside each, in BF16 and with `fp8`. One run each; rows are
-in [results/2026-12-16](results/2026-12-16).
-
-| Layout | `--quantization` | Tokens/s per GPU | vs BF16 | First step | Peak HBM per GPU | Loss at step 39 |
-|---|---|---|---|---|---|---|
-| FSDP over 8 | none (BF16) | 9,749 | | 13 s | 42.7 GiB | 7.449 |
-| FSDP over 8 | `fp8` | 11,133 | 1.14x | 12 s | 42.3 GiB | 7.411 |
-| FSDP over 8 | `mxfp8` | 9,488 | 0.97x | 536 s | 44.7 GiB | 7.435 |
-| FSDP over 8 | `mxfp4` | 9,905 | 1.02x | 2,181 s | 42.5 GiB | 7.454 |
-| 2 stages, DP 4 inside | none (BF16) | | | 32 s | 186.7 GiB | 7.453 |
-| 2 stages, DP 4 inside | `fp8` | 5,915 | | 16 s | 186.7 GiB | 7.452 |
-
-- **The FSDP runs repeat those of 2026-11-11,** whose training-step programs the new flags give:
-  throughput within 2.2% and the loss at step 39 within 0.8%. The first 15 steps differ more,
-  as the loss spikes there in every run. The `mxfp4` throughput is the median of steps 30 to 39,
-  since another job used one of the GPUs during steps 8 to 27.
-- **The pipeline trains with `fp8`,** with no non-finite step: over steps 30 to 39 its loss is
-  0.15% above the same pipeline in BF16, where FSDP's `fp8` is 0.74% below FSDP's BF16. The BF16
-  pipeline's throughput is not given, since another job used one of its GPUs while it was timed.
-  Each device keeps a copy of its stage's parameters, since Llama reduces its gradients once per
-  step.
-
-## Quantization support matrix (2026-12-16, 4x MI350X)
-
-Llama 3.1 8B on 4 of the GPUs above, with the same stack, in each layout: in BF16 and with each
-recipe of `--quantization` on each backend, `xla` (the default) and `te`
-(`--ops=linear=te,swiglu=te`, ROCm TE 2.21.0.dev0+b321f313e). The layouts are DP 4
-(`--data_parallel=4`), FSDP 4 (no flag), TP 2 + DP 2 (`--tensor_parallel=2 --data_parallel=2`) and
-PP 2 + DP 2 (`--pipeline_parallel=2 --data_parallel=2`, with `--per_device=shard_map` on `te`,
-which TE needs in a pipeline: [design/quantization.md](design/quantization.md#42-mpmd-pp)). Each
-run takes 40 steps of 32 sequences of 2,048 tokens, in 8 microbatches of 4. One run each; rows are
-in [results/2026-12-16](results/2026-12-16).
-
-Tokens/s per GPU, the median of steps 8 to 27, and against BF16 in the same layout:
-
-| Layout | BF16 | `fp8` on `xla` | `mxfp8` on `xla` | `mxfp4` on `xla` | `fp8` on `te` | `mxfp8` on `te` |
-|---|---|---|---|---|---|---|
-| DP 4 | 9,022 | 10,260 (1.14x) | 8,579 (0.95x) | 8,376 (0.93x) | 10,358 (1.15x) | 10,084 (1.12x) |
-| FSDP 4 | 9,021 | 10,613 (1.18x) | 9,164 (1.02x) | 9,647 (1.07x) | refused | not given (shared GPU) |
-| TP 2 + DP 2 | 6,118 | 5,761 (0.94x) | 5,491 (0.90x) | 5,788 (0.95x) | 6,835 (1.12x) | 6,646 (1.09x) |
-| PP 2 + DP 2 | 5,682 | 5,665 (1.00x) | 5,348 (0.94x) | 3,937 (0.69x) | 5,300 (0.93x) | 5,369 (0.94x) |
-
-Loss at step 39:
-
-| Layout | BF16 | `fp8` on `xla` | `mxfp8` on `xla` | `mxfp4` on `xla` | `fp8` on `te` | `mxfp8` on `te` |
-|---|---|---|---|---|---|---|
-| DP 4 | 7.479 | 7.479 | 7.510 | 7.491 | 7.484 | 7.466 |
-| FSDP 4 | 7.464 | 7.486 | 7.501 | 7.466 | refused | 7.449 |
-| TP 2 + DP 2 | 7.486 | 7.472 | 7.481 | 7.462 | 7.476 | 7.487 |
-| PP 2 + DP 2 | 7.486 | 7.488 | 7.460 | 7.475 | 7.487 | 7.461 |
-
-- **Every layout trains with every recipe on both backends, but `fp8` on `te` with FSDP,** which
-  the trainer refuses at the start, since TE's FP8 GEMMs are wrong with FSDP
-  ([design/quantization.md](design/quantization.md#41-spmd-dp-fsdp-and-tp)). No step is
-  non-finite, and at step 39 every loss is within 0.5% of BF16 in the same layout. The four BF16
-  runs compute the same steps and end within 0.3% of each other.
-- **The throughput of `mxfp8` on `te` with FSDP 4 is not given,** since another job ran on one of
-  its GPUs during the whole run.
