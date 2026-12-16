@@ -23,9 +23,11 @@ GEMM contracts, in three steps:
 
 The GEMM then runs on the quantized values and their scales, and returns BF16.
 
-- **Quantized GEMMs.** `linear` and the three GEMMs of `swiglu`: in
-  JAX-Titan's Llama, the query, key, value and output projections and the MLP.
-  Attention, the norms, the embedding and the output head stay BF16.
+- **Quantized GEMMs.** Those of the linear layers in the region, a model's
+  default region unless `--quantization_include` and `--quantization_exclude`
+  change it ([design/quantization.md](design/quantization.md)): in JAX-Titan's
+  Llama, the query, key, value and output projections and the MLP. Attention,
+  the norms, the embedding and the output head stay BF16.
 - **Gradients.** The backward pass of a quantized GEMM is two more GEMMs, for
   the gradient of its input and of its weight, and both are quantized the same
   way. Each of the three GEMMs contracts another dimension, so the input, the
@@ -35,31 +37,32 @@ The GEMM then runs on the quantized values and their scales, and returns BF16.
   and every step quantizes the current BF16 values again.
 - **Sizes.** The rows of the input and both dimensions of the weight must be
   multiples of 32, since each is the contracted dimension of one of the three
-  GEMMs. A provider declines any other call, which then runs in BF16.
+  GEMMs. A linear layer of other sizes stops the run with an error that names
+  it, and `--quantization_exclude` leaves it in BF16.
 
 ## Backends
 
-A backend says who quantizes and who runs the GEMM. In the code it is a set of
-operator providers, which `--ops` selects per op.
+A backend says who quantizes and who runs the GEMM. `--quantization=mxfp8` or
+`--quantization=mxfp4` chooses the recipe, and `--ops` the backend of each op,
+`xla` when it names none.
 
-| Backend | Providers | Quantization | GEMM | GPUs |
+| Backend | `--ops` name | Quantization | GEMM | GPUs |
 |---|---|---|---|---|
-| XLA and hipBLASLt | `xla_mxfp8`, `xla_mxfp4` | XLA, from JAX ops | hipBLASLt's MX GEMM, or what XLA measures faster | gfx950 |
+| XLA and hipBLASLt | `xla` | XLA, from JAX ops | hipBLASLt's MX GEMM, or what XLA measures faster | gfx950 |
 
-Two more MX providers exist and have no section here yet: `te_mxfp8`
-(Transformer Engine's MXFP8 GEMMs) and `aiter_mxfp4` (JAX-AITER's MXFP4 GEMM,
-whose output is wrong at JAX-AITER's pinned revision).
-[pipelines.md](pipelines.md) has their conformance results, under Operator
-providers.
+Transformer Engine runs MXFP8 too, as the backend `te`, and has no section
+here yet. JAX-AITER's MXFP4 GEMM gives wrong output at JAX-AITER's pinned
+revision, so no recipe takes it. [pipelines.md](pipelines.md) has their
+conformance results, under Operator providers.
 
 ## XLA and hipBLASLt
 
 ### Turning it on
 
-`xla_mxfp8` and `xla_mxfp4` call `jax.nn.scaled_dot_general`, which writes the
+The backend `xla` calls `jax.nn.scaled_dot_general`, which writes the
 quantization as JAX ops and the GEMM as XLA's scaled dot. XLA compiles both,
-so the backend needs no kernel library beyond ROCm's. Name the provider for
-`linear` and `swiglu`:
+so the backend needs no kernel library beyond ROCm's. It is the backend of a
+recipe when `--ops` names none:
 
 ```bash
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS \
@@ -67,12 +70,13 @@ XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS \
   --xla_gpu_first_collective_call_terminate_timeout_seconds=3600" \
   python -m jax_titan.trainer.train --microbatches=8 \
   --microbatch_size=8 --steps=40 --step_timeout=0 \
-  --ops=linear=xla_mxfp8,swiglu=xla_mxfp8
+  --quantization=mxfp8
 ```
 
-`xla_mxfp4` gives MXFP4, and the two ops can take different providers. In
-Python, `ops.set_policy(...)` and `with ops.policy(...):` take the same
-string. The timeouts are for the slow first step, under Pitfalls.
+`--quantization=mxfp4` gives MXFP4. In Python, a policy with a recipe
+quantizes the calls of `ops.linear` and `ops.swiglu` whose `name` its region
+covers: `with ops.policy(ops.Policy(recipe="mxfp8", default_region=("attn",
+"mlp"))):`. The timeouts are for the slow first step, under Pitfalls.
 
 ### Requirements
 
@@ -106,8 +110,9 @@ GEMMs on dequantized data
 
 ### Checking the kernels
 
-- **The provider ran.** The trainer prints, under `ops:`, the provider each op
-  ran on and every provider it skipped, with the reason.
+- **The backend ran.** The trainer prints, under `ops:`, each linear layer by
+  name with the backend and the recipe it ran on, and every backend it
+  skipped, with the reason.
 - **The GEMM kernels.** `observability.gemms` lists every GEMM of the compiled
   program from an HLO dump
   ([metrics.md](metrics.md#gemms-in-the-compiled-program)). Its `library`
@@ -119,7 +124,9 @@ GEMMs on dequantized data
 
   ```bash
   python -m jax_titan.ops.conformance --platform=rocm --modes=single \
-    --providers=xla_mxfp8,xla_mxfp4
+    --providers=xla --recipe=mxfp8
+  python -m jax_titan.ops.conformance --platform=rocm --modes=single \
+    --providers=xla --recipe=mxfp4
   ```
 
 ### Pitfalls
@@ -133,9 +140,9 @@ GEMMs on dequantized data
   and its first step takes 8; MXFP4 compiles for 21 minutes and its first step
   takes 36. Turn the trainer's `--step_timeout` off, and set the two XLA
   timeouts of the command above longer than the first step.
-- **A declined call does not fail.** With an input that is not BF16, or sizes
-  that are not multiples of 32, the op runs in BF16 and training goes on. Only
-  the `ops:` lines show it.
+- **A linear layer the recipe cannot run on stops the run.** Sizes that are
+  not multiples of 32 give an error that names the linear layer, while the
+  step is traced. `--quantization_exclude` leaves it in BF16.
 - **No MXFP8 training on CPU.** An all-zero block gets the smallest scale,
   which XLA's CPU backend flushes to zero, and the block becomes 0 divided by
   0 ([pipelines.md](pipelines.md), Quantized GEMMs compiled by XLA).

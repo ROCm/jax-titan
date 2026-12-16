@@ -84,6 +84,11 @@ This is the target design; [What works](#what-works) lists what runs today.
   JAX-Triton, with native JAX as the fallback, each checked by
   `jax_titan.ops.conformance` against native JAX on one GPU, sharded and inside
   a pipeline step.
+- Quantized GEMMs with `--quantization=fp8`, `mxfp8` or `mxfp4`, the recipe
+  apart from the backend that runs it: the linear layers of a model's default
+  region, changed by name with `--quantization_include` and
+  `--quantization_exclude`, on XLA or TE
+  ([docs/design/quantization.md](docs/design/quantization.md)).
 - Checks against single-mesh `jax.jit`: every schedule and layout matches it
   in loss and parameters, over 100 steps for 1F1B.
 - A baseline without the pipeline (`--num_stages=N` without
