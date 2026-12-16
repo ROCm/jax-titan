@@ -184,6 +184,19 @@ A checkpoint of that version is converted once with `convert_checkpoint`
 converts. A seed gives other initial weights than it did in that version, and
 the same weights for every cut of a model into stages.
 
+Quantized GEMMs were operator providers of `--ops` before `--quantization`
+set the recipe apart from the backend
+([design/quantization.md](design/quantization.md#34-todays-provider-names)).
+The earlier names are refused, with the new form in the message:
+
+| Earlier command | Now |
+|---|---|
+| `--ops=linear=xla_fp8,swiglu=xla_fp8` | `--quantization=fp8` |
+| `--ops=linear=xla_mxfp8,swiglu=xla_mxfp8` | `--quantization=mxfp8` |
+| `--ops=linear=xla_mxfp4,swiglu=xla_mxfp4` | `--quantization=mxfp4` |
+| `--ops=linear=te_fp8,swiglu=te_fp8` | `--quantization=fp8 --ops=linear=te,swiglu=te` |
+| `--ops=linear=te_mxfp8,swiglu=te_mxfp8` | `--quantization=mxfp8 --ops=linear=te,swiglu=te` |
+
 ## Results (2026-11-05, 8x MI355X)
 
 Llama 3.1 8B with 65,536 tokens per step (8 microbatches of 4 sequences of
@@ -345,7 +358,7 @@ rows are in [results/2026-11-06](results/2026-11-06) and
 | rms_norm | TE (not offered) | pass | wrong forward and gradient | wrong weight gradient | pass | wrong weight gradient | 0.72x |
 | swiglu | `aiter` (SiLU-and-mul) | pass | pass | pass | pass | pass | 0.94x |
 | linear | `te`, `aiter` (BF16) | pass | no batching rule | pass | pass | pass | 0.93-1.05x |
-| linear, swiglu | `te`, recipes `fp8`, `mxfp8` | pass (FP8 error) | broken batching rule | pass | pass | pass | 0.6-1.3x |
+| linear, swiglu | `te`, recipes `fp8`, `mxfp8` (its gradient then in E5M2) | pass (FP8 error) | broken batching rule | pass | pass | pass | 0.6-1.3x |
 | linear, swiglu | `aiter`'s MXFP4 GEMMs, which no recipe takes | wrong (uncorrelated output) | | wrong | wrong | wrong | |
 | rms_norm | `triton` (AITER Triton) | pass | no batching rule | pass | pass | pass | 0.68x |
 | rope | `triton` (AITER Triton) | pass | no batching rule | pass | pass | pass | 0.94x |
@@ -369,7 +382,7 @@ Training with the same layouts and batches as above:
 | Llama 3.1 8B, 2 stages | per step (shard_map) | `attention=te` | 1.491 s | 44.0k tokens/s | 10.3% |
 | Llama 3.1 8B, 2 stages | per step (shard_map) | `attention=aiter` | 1.529 s | 42.9k tokens/s | 10.0% |
 | Llama 3.1 8B, 2 stages | per step (shard_map) | `attention=te` + TE's `fp8` GEMMs | 1.676 s | 39.1k tokens/s | 9.1% |
-| Llama 3.1 8B, 2 stages | per step (shard_map) | `attention=te` + TE's `mxfp8` GEMMs | 1.747 s | 37.5k tokens/s | 8.7% |
+| Llama 3.1 8B, 2 stages | per step (shard_map) | `attention=te` + TE's MXFP8 GEMMs, gradient in E5M2 | 1.747 s | 37.5k tokens/s | 8.7% |
 | Llama 3.1 8B, 2 stages | per step (shard_map) | native, 2026-11-07 | 1.689 s | 38.8k tokens/s | 9.0% |
 | Llama 3.1 8B, 2 stages | per step (shard_map) | `rms_norm=triton,rope=triton,swiglu=triton` | 1.696 s | 38.6k tokens/s | 9.0% |
 | Llama 3.1 8B, 2 stages | per step (shard_map) | `linear=gluon,swiglu=gluon` | 2.372 s | 27.6k tokens/s | 6.4% |
