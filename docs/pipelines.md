@@ -488,8 +488,8 @@ step, WikiText-103, 40 steps:
 ### Again with `--quantization` (2026-12-16)
 
 The FSDP runs above again, with `--quantization` on the same node and stack, and the pipeline of
-2 stages with data parallelism over 4 inside each with `fp8`. One run each; rows are in
-[results/2026-12-16](results/2026-12-16).
+2 stages with data parallelism over 4 inside each, in BF16 and with `fp8`. One run each; rows are
+in [results/2026-12-16](results/2026-12-16).
 
 | Layout | `--quantization` | Tokens/s per GPU | vs BF16 | First step | Peak HBM per GPU | Loss at step 39 |
 |---|---|---|---|---|---|---|
@@ -497,11 +497,15 @@ The FSDP runs above again, with `--quantization` on the same node and stack, and
 | FSDP over 8 | `fp8` | 11,133 | 1.14x | 12 s | 42.3 GiB | 7.411 |
 | FSDP over 8 | `mxfp8` | 9,488 | 0.97x | 536 s | 44.7 GiB | 7.435 |
 | FSDP over 8 | `mxfp4` | 9,905 | 1.02x | 2,181 s | 42.5 GiB | 7.454 |
+| 2 stages, DP 4 inside | none (BF16) | | | 32 s | 186.7 GiB | 7.453 |
 | 2 stages, DP 4 inside | `fp8` | 5,915 | | 16 s | 186.7 GiB | 7.452 |
 
 - **The FSDP runs repeat those of 2026-11-11,** whose training-step programs the new flags give:
   throughput within 2.2% and the loss at step 39 within 0.8%. The first 15 steps differ more,
   as the loss spikes there in every run. The `mxfp4` throughput is the median of steps 30 to 39,
   since another job used one of the GPUs during steps 8 to 27.
-- **The pipeline trains with `fp8`,** with no non-finite step. Each device keeps a copy of its
-  stage's parameters, since Llama reduces its gradients once per step.
+- **The pipeline trains with `fp8`,** with no non-finite step: over steps 30 to 39 its loss is
+  0.15% above the same pipeline in BF16, where FSDP's `fp8` is 0.74% below FSDP's BF16. The BF16
+  pipeline's throughput is not given, since another job used one of its GPUs while it was timed.
+  Each device keeps a copy of its stage's parameters, since Llama reduces its gradients once per
+  step.
