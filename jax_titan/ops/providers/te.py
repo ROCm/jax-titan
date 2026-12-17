@@ -5,9 +5,9 @@
 MXFP8 block scaling, the gradient in E4M3 too, and per-tensor current scaling,
 the gradient in E5M2. `fp8_delayed()` gives them with TE's delayed scaling,
 from the state of each GEMM (`jax_titan.ops.delayed`), which TE updates and
-returns as its gradient. TE's GEMMs and RMSNorm
-have no working batching rule, so they decline under jax.vmap; with
-gradients reduced per step they need `--per_device=shard_map`.
+returns as its gradient. TE's GEMMs and RMSNorm have no working batching
+rule, so they decline under jax.vmap; with gradients reduced per step they
+need `--per_device=shard_map`.
 """
 
 import jax
@@ -19,6 +19,7 @@ from transformer_engine.jax import layernorm as te_layernorm
 from transformer_engine.jax import quantize as te_quantize
 from transformer_engine.jax import sharding as te_sharding
 
+from jax_titan.ops import delayed
 from jax_titan.ops import registry
 from jax_titan.ops.registry import Impl
 
@@ -149,11 +150,15 @@ def bf16():
   }
 
 
-def _quantized(mode, origin, block, bwd_dtype):
+def _require_mode(mode):
   _require_gpu()
   supported, reason = te_quantize.is_scaling_mode_supported(mode)
   if not supported:
     raise RuntimeError(f"{mode.name} is not supported here: {reason}")
+
+
+def _quantized(mode, origin, block, bwd_dtype):
+  _require_mode(mode)
   linear = _gemm(mode, bwd_dtype)
   return {
       "linear": Impl(linear, origin, _gemm_supports(block)),
@@ -187,12 +192,6 @@ def _delayed_linear(x, w, *, state):
                         quantizer_set=quantizers)
 
 
-def _delayed_swiglu(x, w_gate, w_up, w_down, *, state):
-  gate, up, down = state
-  hidden = jax.nn.silu(_delayed_linear(x, w_gate, state=gate)) * _delayed_linear(x, w_up, state=up)
-  return _delayed_linear(hidden, w_down, state=down)
-
-
 def _delayed_supports(x, *ws):
   if registry.in_manual_computation():
     return "inside a manual computation its amax would be one device's"
@@ -200,11 +199,7 @@ def _delayed_supports(x, *ws):
 
 
 def fp8_delayed():
-  _require_gpu()
-  mode = te_quantize.ScalingMode.DELAYED_TENSOR_SCALING
-  supported, reason = te_quantize.is_scaling_mode_supported(mode)
-  if not supported:
-    raise RuntimeError(f"{mode.name} is not supported here: {reason}")
+  _require_mode(te_quantize.ScalingMode.DELAYED_TENSOR_SCALING)
   origin = "TE FP8 delayed-scaling GEMM (hipBLASLt)"
   return {"linear": Impl(_delayed_linear, origin, _delayed_supports),
-          "swiglu": Impl(_delayed_swiglu, origin, _delayed_supports)}
+          "swiglu": Impl(delayed.swiglu(_delayed_linear), origin, _delayed_supports)}

@@ -79,16 +79,16 @@ This is the target design; [What works](#what-works) lists what runs today.
   with data parallelism or FSDP
   ([docs/recipes/command_a_plus.md](docs/recipes/command_a_plus.md)).
 - Operator providers chosen per op with `--ops`: ROCm TE fused attention and
-  FP8/MXFP8 GEMMs, JAX-AITER flash attention, RMSNorm, SiLU-and-mul and GEMMs,
+  GEMMs, JAX-AITER flash attention, RMSNorm, SiLU-and-mul and GEMMs,
   AITER's Triton RMSNorm, SiLU-and-mul and RoPE and a gfx950 Gluon GEMM through
   JAX-Triton, with native JAX as the fallback, each checked by
   `jax_titan.ops.conformance` against native JAX on one GPU, sharded and inside
   a pipeline step.
-- Quantized GEMMs with `--quantization=fp8`, `fp8_delayed`, `mxfp8` or `mxfp4`, the recipe
-  apart from the backend that runs it: the linear layers of a model's default
-  region, changed by name with `--quantization_include` and
-  `--quantization_exclude`, on XLA or TE
-  ([docs/design/quantization.md](docs/design/quantization.md)).
+- Quantized GEMMs with `--quantization=fp8`, `fp8_delayed`, `mxfp8` or
+  `mxfp4`, the recipe apart from the backend that runs it: the linear layers
+  of a model's default region, changed by name with `--quantization_include`
+  and `--quantization_exclude`, on XLA or TE
+  ([docs/quantization.md](docs/quantization.md)).
 - Checks against single-mesh `jax.jit`: every schedule and layout matches it
   in loss and parameters, over 100 steps for 1F1B.
 - A baseline without the pipeline (`--num_stages=N` without

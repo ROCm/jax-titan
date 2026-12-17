@@ -154,9 +154,12 @@ python -m pytest tests/
 # Operator providers against native JAX on MI355X: outputs and gradients, on one
 # GPU, under vmap, sharded, inside shard_map and inside an MPMD step, plus
 # timings. Run TE and JAX-AITER in separate processes (see docs/pipelines.md).
+# With --recipe, linear and swiglu quantized by it, also with their weights
+# sharded as FSDP places them (fsdp_k, fsdp_n): fp8 on te fails these two,
+# which is why the trainer refuses it with FSDP.
 python -m jax_titan.ops.conformance --providers=te
 python -m jax_titan.ops.conformance --providers=te --recipe=mxfp8
-python -m jax_titan.ops.conformance --providers=te --recipe=fp8
+python -m jax_titan.ops.conformance --providers=te --recipe=fp8 --modes=single,vmap,sharded,mpmd
 python -m jax_titan.ops.conformance --providers=aiter --modes=bench
 python -m jax_titan.ops.conformance --providers=triton,gluon --modes=single,sharded,manual,mpmd,bench
 
@@ -280,8 +283,8 @@ for JAX-Titan's Ideogram 4, and `--image_tiles` and `--freeze` for Command A+
 
 `--ops` picks operator providers per op, with native JAX as the fallback:
 `--ops=attention=te` runs TE's fused attention,
-`--quantization=fp8 --ops=attention=te,linear=te,swiglu=te` adds TE's FP8 GEMMs
-([design/quantization.md](design/quantization.md)), and
+`--quantization=mxfp8 --ops=attention=te,linear=te,swiglu=te` adds TE's MXFP8
+GEMMs ([quantization.md](quantization.md)), and
 `--ops=rms_norm=triton,rope=triton,linear=gluon` runs AITER's Triton RMSNorm and
 RoPE with Gluon GEMMs. Providers whose kernels cannot run under `jax.vmap`
 (TE's GEMMs, JAX-AITER, and the `triton` and `gluon` providers) need

@@ -19,7 +19,7 @@ device mesh, with FSDP or data parallelism (see docs/pipelines.md).
 
 `--quantization` computes the GEMMs of the model's linear layers in 8 or 4
 bits, those of its default region unless `--quantization_include` and
-`--quantization_exclude` say otherwise (docs/design/quantization.md).
+`--quantization_exclude` say otherwise (docs/quantization.md).
 
 With `--checkpoint_dir`, training resumes from the latest checkpoint there.
 """
@@ -413,11 +413,6 @@ def main(argv=None, listeners=()):
   """Trains; `listeners` get every step record and event as the log is written."""
   main_start = time.time()
   args = parse_args(argv)
-  if (args.quantization_include or args.quantization_exclude) and not args.quantization:
-    raise ValueError("--quantization_include and --quantization_exclude change the region of "
-                     "--quantization, which the run does not set")
-  if args.quantization and args.dtype not in ("", "bfloat16"):
-    raise ValueError(f"--quantization={args.quantization} takes --dtype=bfloat16, not {args.dtype}")
   if args.platform == "cpu":
     os.environ["JAX_PLATFORMS"] = "cpu"
   if args.run_dir:
@@ -455,7 +450,6 @@ def main(argv=None, listeners=()):
       device_kind=devices[0].device_kind, jax_version=jax.__version__, args=vars(args),
   )
 
-  ops.set_policy(args.ops)
   decay_steps = (args.lr_decay_steps
                  or max(args.steps, args.warmup_steps + 1) - args.warmup_steps)
   lr = schedules.SCHEDULES[args.lr_schedule](args.lr, args.warmup_steps, decay_steps,
@@ -575,20 +569,26 @@ def main(argv=None, listeners=()):
     print(f"initialized params and optimizer state in {state_s:.1f}s", flush=True)
   log.event("state", seconds=state_s, restored_step=start)
   frozen = (layout.frozen(),) if layout.frozen else ()
-  # The linear layers of each stage that keep a state under fp8_delayed.
+  # The weights whose linear layers keep a state under fp8_delayed, by stage: a checkpoint
+  # holds the state of the linear layers in its run's region.
   delayed_keys = ([sorted(s) for s in layout.abstract_delayed_state]
-                  if layout.delayed_state else None)
+                  if layout.init_delayed_state else None)
+  restore_delayed = bool(layout.init_delayed_state and start
+                         and ckpt.meta(start).get("delayed_state_keys") == delayed_keys)
+  if layout.init_delayed_state and start and not restore_delayed:
+    print("fp8_delayed: the checkpoint holds no state for these linear layers, so it starts "
+          "new", flush=True)
 
-  def delayed_state():
-    """The state of fp8_delayed: the checkpoint's when it holds one of the same linear
-    layers, else a new one; none under another recipe."""
-    if not layout.delayed_state:
+  def delayed_at_start():
+    """The state of fp8_delayed that the run starts with, as the step takes it: none under
+    another recipe."""
+    if not layout.init_delayed_state:
       return ()
-    if start and ckpt.meta(start).get("delayed_state") == delayed_keys:
-      return (ckpt.delayed_state(start, layout.abstract_delayed_state),)
-    return (layout.delayed_state(),)
+    if restore_delayed:
+      return (ckpt.restore_delayed_state(start, layout.abstract_delayed_state),)
+    return (layout.init_delayed_state(),)
 
-  delayed = delayed_state()
+  delayed = delayed_at_start()
 
   t0 = time.time()
   ops.reset_selections()
@@ -669,10 +669,11 @@ def main(argv=None, listeners=()):
           raise ValueError(f"{eval_path} has token ids beyond the vocabulary")
         eval_batches = [held_out.next(eval_batch) for _ in range(num_eval)]
   log.event("data", seconds=time.time() - t0)
-  if args.quantization and eval_batches:
+  if args.quantization and (eval_batches or load_eval):
     # A validation batch of another size than a step's may hold a linear layer that the recipe
     # cannot run on: trace the evaluation step before training, not at the first validation.
-    layout.eval_step.lower(params, *delayed, *frozen, *layout.put_batch(eval_batches[0]))
+    first = eval_batches[0] if eval_batches else np.zeros((eval_batch, seq + 1), np.int32)
+    layout.eval_step.lower(params, *delayed, *frozen, *layout.put_batch(first))
 
   def meta(step):
     return {
@@ -680,7 +681,7 @@ def main(argv=None, listeners=()):
         "stages": checkpoint.stage_sizes(layout.abstract_state[0]),
         "data": {"seed": args.seed, "step": step}, "ops": selected,
         **({"frozen_from": frozen_from} if layout.frozen else {}),
-        **({"delayed_state": delayed_keys} if layout.delayed_state else {}),
+        **({"delayed_state_keys": delayed_keys} if layout.init_delayed_state else {}),
     }
 
   profile = [int(s) for s in args.profile_steps.split(":")] if args.profile_steps else None
@@ -720,7 +721,7 @@ def main(argv=None, listeners=()):
       (params, opt_states), _ = ckpt.restore(start, layout.abstract_state)
     else:
       params, opt_states = layout.init()
-    delayed = delayed_state()
+    delayed = delayed_at_start()
     print(f"warmed up on {args.synthetic_warmup} synthetic steps in {time.time() - t0:.1f}s",
           flush=True)
     log.event("warmup", seconds=time.time() - t0, steps=args.synthetic_warmup)

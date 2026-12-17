@@ -17,8 +17,10 @@ XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
   --model=llama3.1-8b --quantization=fp8
 ```
 
-`--ops=linear=te,swiglu=te` runs the recipe on Transformer Engine instead. The trainer prints
-under `ops:` each linear layer by name, with the backend and the recipe it ran on:
+`--ops=linear=te,swiglu=te` runs the recipe on Transformer Engine instead; `fp8` there also
+needs `--data_parallel`, since it is refused with FSDP, the layout of a run without a parallelism
+flag. The trainer prints under `ops:` each linear layer by name, with the backend and the recipe
+it ran on:
 
 ```
 ops:

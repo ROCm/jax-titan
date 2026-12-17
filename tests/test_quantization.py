@@ -55,7 +55,6 @@ def _clean():
 
 def _layout(*flags):
   args = train.parse_args([*LLAMA, *flags])
-  ops.set_policy(args.ops)
   return builders.build(args, jax.devices(), lambda decays=None: optax.sgd(0.0))[0]
 
 
@@ -123,12 +122,12 @@ def test_the_evaluation_step_takes_the_recipe():
 
 def test_region_flags_need_a_recipe():
   with pytest.raises(ValueError, match="change the region of --quantization"):
-    train.main([*LLAMA, "--quantization_exclude=attn.o"])
+    _layout("--quantization_exclude=attn.o")
 
 
 def test_a_recipe_takes_bfloat16():
   with pytest.raises(ValueError, match="--quantization=fp8 takes --dtype=bfloat16, not float32"):
-    train.main([*LLAMA, "--quantization=fp8", "--dtype=float32"])
+    _layout("--quantization=fp8", "--dtype=float32")
 
 
 def test_tp_takes_the_region():
@@ -178,6 +177,7 @@ def test_a_linear_layer_the_recipe_cannot_run_on():
 
 def test_a_validation_batch_the_recipe_cannot_run_on_stops_the_run_before_training():
   # 16 sequences of 50 tokens make 800 rows, a multiple of 32; 8 for validation make 400.
+  # Without --platform, which sets up JAX: this process has it set up.
   flags = [f for f in LLAMA if f != "--platform=cpu"]
   with pytest.raises(ValueError, match="cannot run on attn.q:\n  xla: 400 rows"):
     train.main([*flags, "--quantization=mxfp4", "--seq_len=50", "--eval_batch_size=8",
@@ -185,23 +185,40 @@ def test_a_validation_batch_the_recipe_cannot_run_on_stops_the_run_before_traini
 
 
 def test_trains_and_resumes_across_recipes(tmp_path):
-  def run(log, *flags):
+  ckpt = tmp_path / "ckpt"
+
+  def run(name, *flags):
+    """The output and the record of a run that goes on from the last checkpoint."""
     # os.environ, not the process environment: see conftest's ROCPROFILER note.
     result = subprocess.run(
         [sys.executable, "-m", "jax_titan.trainer.train", *LLAMA, "--data_parallel=8",
-         f"--checkpoint_dir={tmp_path / 'ckpt'}", f"--log_file={log}", *flags],
+         f"--checkpoint_dir={ckpt}", f"--log_file={tmp_path / name}", *flags],
         capture_output=True, text=True, check=False, cwd=REPO, env=dict(os.environ))
     assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-4000:]
-    return result.stdout, records.read(log)
+    return result.stdout, records.read(tmp_path / name)
 
-  run(tmp_path / "bf16.jsonl", "--steps=1")
-  out, log = run(tmp_path / "fp8.jsonl", "--quantization=fp8", "--eval_every=2",
-                 "--eval_batches=1")
-  assert "restored step 1" in out and "| quantization fp8" in out
-  assert "linear attn.q -> xla fp8" in out and "swiglu mlp -> xla fp8" in out
-  [step] = records.steps(log)
-  assert step["step"] == 1 and math.isfinite(step["loss"])
-  assert all(math.isfinite(e["loss"]) for e in records.events(log, "eval"))
+  def trained(out, log, step, recipe):
+    assert f"restored step {step}" in out and f"| quantization {recipe}" in out
+    assert f"linear attn.q -> xla {recipe}" in out and f"swiglu mlp -> xla {recipe}" in out
+    [record] = records.steps(log)
+    assert record["step"] == step and math.isfinite(record["loss"])
+    assert all(math.isfinite(e["loss"]) for e in records.events(log, "eval"))
+
+  run("bf16.jsonl", "--steps=1")
+  trained(*run("fp8.jsonl", "--quantization=fp8", "--eval_every=2", "--eval_batches=1"), 1, "fp8")
+  delayed_flags = ("--quantization=fp8_delayed", "--eval_every=1", "--eval_batches=1")
+  out, log = run("delayed.jsonl", *delayed_flags, "--steps=3")
+  trained(out, log, 2, "fp8_delayed")
+  # fp8's checkpoint holds no state, and this run's does.
+  assert "it starts new" in out and (ckpt / "3" / "delayed_state").is_dir()
+  out, _ = run("delayed_again.jsonl", *delayed_flags, "--steps=4")
+  assert "restored step 3" in out and "it starts new" not in out
+  # Another region has other linear layers, whose state starts new.
+  out, _ = run("delayed_region.jsonl", *delayed_flags, "--steps=5",
+               "--quantization_exclude=attn.o")
+  assert "restored step 4" in out and "it starts new" in out
+  out, _ = run("bf16_again.jsonl", "--steps=6")
+  assert "restored step 5" in out and not (ckpt / "6" / "delayed_state").exists()
 
 
 def test_fp8_delayed_is_refused_with_a_pipeline_and_with_other_models():
@@ -225,7 +242,7 @@ def test_fp8_delayed_keeps_one_state_for_each_gemm():
       axis=(1, 2)) for k in weights}
   vocab = llama.CONFIGS["llama3-test"].vocab_size
   batch = np.random.default_rng(0).integers(0, vocab, (16, 65), dtype=np.int32)
-  _, _, (state,), loss, _ = layout.step(params, opt_states, layout.delayed_state(),
+  _, _, (state,), loss, _ = layout.step(params, opt_states, layout.init_delayed_state(),
                                         *layout.put_batch(batch))
   assert np.isfinite(float(loss))
   for k in weights:
@@ -239,28 +256,3 @@ def test_fp8_delayed_keeps_one_state_for_each_gemm():
   for a, b in (("wq", "wk"), ("wq", "wv"), ("w_gate", "w_up")):
     np.testing.assert_array_equal(np.asarray(state[a]["history"][:, 0]),
                                   np.asarray(state[b]["history"][:, 0]))
-
-
-def test_fp8_delayed_trains_and_resumes_across_recipes(tmp_path):
-  ckpt = tmp_path / "ckpt"
-
-  def run(log, *flags):
-    # os.environ, not the process environment: see conftest's ROCPROFILER note.
-    result = subprocess.run(
-        [sys.executable, "-m", "jax_titan.trainer.train", *LLAMA, "--data_parallel=8",
-         f"--checkpoint_dir={ckpt}", f"--log_file={log}", *flags],
-        capture_output=True, text=True, check=False, cwd=REPO, env=dict(os.environ))
-    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-4000:]
-    return result.stdout, records.read(log)
-
-  run(tmp_path / "bf16.jsonl", "--steps=1")
-  out, log = run(tmp_path / "delayed.jsonl", "--quantization=fp8_delayed", "--eval_every=2",
-                 "--eval_batches=1")
-  assert "restored step 1" in out
-  assert "linear attn.q -> xla fp8_delayed" in out and "swiglu mlp -> xla fp8_delayed" in out
-  [step] = records.steps(log)
-  assert step["step"] == 1 and math.isfinite(step["loss"])
-  assert all(math.isfinite(e["loss"]) for e in records.events(log, "eval"))
-  assert (ckpt / "2" / "delayed_state").is_dir()
-  out, _ = run(tmp_path / "bf16_again.jsonl", "--steps=3")
-  assert "restored step 2" in out and not (ckpt / "3" / "delayed_state").exists()
