@@ -129,10 +129,12 @@ refuses for recording no stages. See `docs/pipelines.md`. Operators:
 `--ops=attention=te` (TE fused attention) or `--ops=attention=aiter`; TE's
 FP8 GEMMs and every JAX-AITER op need `--per_device=shard_map` with per-step
 reduction, and the `ops:` lines after `compiled in` show what each op ran
-on. `--quantization=fp8|mxfp8|mxfp4` quantizes the linear layers of the
-model's default region, on `xla` unless `--ops` names `te` for `linear` and
-`swiglu`; a linear layer that the recipe cannot run on stops the run while
-the step is traced, and `--quantization_exclude` leaves it in BF16. `ideogram4`, `maxdiffusion:ideogram4` and `command-a-plus` take a
+on. `--quantization=fp8|fp8_delayed|mxfp8|mxfp4` quantizes the linear
+layers of the model's default region, on `xla` unless `--ops` names `te` for
+`linear` and `swiglu`; a linear layer that the recipe cannot run on stops the
+run while the step is traced, and `--quantization_exclude` leaves it in BF16.
+`fp8_delayed` (Llama, no pipeline) keeps a scale and an amax history per GEMM,
+which its checkpoints hold (docs/quantization.md). `ideogram4`, `maxdiffusion:ideogram4` and `command-a-plus` take a
 pipeline only with data parallelism inside, so name `--data_parallel` with
 the GPUs of a device mesh (`--pipeline_parallel=2 --data_parallel=4` on 8),
 and gradients are reduced per microbatch; `--stage_layers` counts their
