@@ -131,7 +131,8 @@ FP8 GEMMs and every JAX-AITER op need `--per_device=shard_map` with per-step
 reduction, and the `ops:` lines after `compiled in` show what each op ran
 on. `--quantization=fp8|fp8_delayed|mxfp8|mxfp4` quantizes the linear
 layers of the model's default region, on `xla` unless `--ops` names `te` for
-`linear` and `swiglu`; a linear layer that the recipe cannot run on stops the
+`linear` and `swiglu` (`fp8` on `te` is refused with FSDP: write
+`--data_parallel`); a linear layer that the recipe cannot run on stops the
 run while the step is traced, and `--quantization_exclude` leaves it in BF16.
 `fp8_delayed` (Llama, no pipeline) keeps a scale and an amax history per GEMM,
 which its checkpoints hold (docs/quantization.md). `ideogram4`, `maxdiffusion:ideogram4` and `command-a-plus` take a

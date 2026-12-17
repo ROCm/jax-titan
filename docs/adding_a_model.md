@@ -108,9 +108,10 @@ A layout uses more members of a model that has them: `load(path)` for
 `--init_from`, `merge(stage_params)` for `--save_params`, for a model that
 trains only part of its parameters `is_frozen(path)` with `dtype` and
 `place(path, targets)`, `default_region` for `--quantization`, and
-`delayed_state(quantizes)` for `--quantization=fp8_delayed`, which Llama alone
-has: the shapes of the state of its linear layers, which its stage function
-finds in `params["delayed_state"]` and hands to each call as `state`.
+`delayed_state_layers(quantizes)` for `--quantization=fp8_delayed`, which
+Llama alone has: the weights of its linear layers in the region, each with
+the number of layers that stack it. Its stage function finds their states in
+`params["delayed_state"]` and hands each call its own as `state`.
 
 **Quantization asks the model for names.** Every call of `ops.linear` and
 `ops.swiglu` gives its linear layer a name, and `default_region` lists the

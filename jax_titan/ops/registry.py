@@ -23,16 +23,14 @@ import threading
 NATIVE = "native"
 # The backend of a quantized call when the policy names none for its op.
 XLA = "xla"
-# Recipes whose calls take a state from one step to the next (`jax_titan.ops.delayed`).
-STATEFUL = ("fp8_delayed",)
 ENTRY_POINT_GROUP = "jax_titan.ops_providers"
 # Provider names of quantized GEMMs from before recipes were set apart from backends.
 _REPLACED = {
     "xla_fp8": "write --quantization=fp8",
     "xla_mxfp8": "write --quantization=mxfp8",
     "xla_mxfp4": "write --quantization=mxfp4",
-    "te_fp8": "write --quantization=fp8 and te for linear and swiglu",
-    "te_mxfp8": "write --quantization=mxfp8 and te for linear and swiglu",
+    "te_fp8": "write --quantization=fp8 --ops=linear=te,swiglu=te",
+    "te_mxfp8": "write --quantization=mxfp8 --ops=linear=te,swiglu=te",
     "aiter_mxfp4": "its output is wrong, and it is not registered",
 }
 
@@ -316,6 +314,17 @@ class Selection:
 _selections: dict[Selection, None] = {}
 
 
+class CannotRun(ValueError):
+  """No backend of the policy's order runs a call that the policy quantizes.
+  `skipped` lists each backend with its reason."""
+
+  def __init__(self, recipe: str, name: str, skipped: list[tuple[str, str]]):
+    reasons = "\n".join(f"  {b}: {r}" for b, r in skipped)
+    super().__init__(f"--quantization={recipe} cannot run on {name}:\n{reasons}\n"
+                     f"Leave it in BF16 with --quantization_exclude={name}.")
+    self.skipped = skipped
+
+
 def _signature(args) -> str:
   parts = []
   for a in args:
@@ -333,16 +342,11 @@ def dispatch(op: str, *args, name: str | None = None, state=None, **kwargs):
   run stops with the reasons. Any other call runs in BF16 on the first listed
   backend that supports it, else on `native`.
 
-  `state` is the state of a recipe of `STATEFUL`, which a call that the policy
-  quantizes by that recipe must have, and only such a call; its implementation
-  gets it as `state`.
+  `state` is the state of the call under `fp8_delayed`
+  (`jax_titan.ops.delayed`), which its implementation gets as `state`.
   """
   current = current_policy()
   recipe = current.recipe if current.quantizes(name) else None
-  if recipe in STATEFUL and state is None:
-    raise ValueError(f"--quantization={recipe} quantizes {name}, which is given no state")
-  if recipe not in STATEFUL and state is not None:
-    raise ValueError(f"{op} {name} is given a state, and no recipe that keeps one quantizes it")
   stateful = {} if state is None else {"state": state}
   order = current.prefs.get(op, ())
   if recipe is not None:
@@ -361,15 +365,14 @@ def dispatch(op: str, *args, name: str | None = None, state=None, **kwargs):
       impl = p.impls().get(op)
       reason = f"has no {op}" if impl is None else impl.supports(*args, **kwargs)
     if reason is None:
-      selection = Selection(op, backend, impl.kernel_origin, _signature(args), tuple(skipped),
-                            name, recipe, current.stage)
+      selection = Selection(
+          op=op, provider=backend, kernel_origin=impl.kernel_origin, signature=_signature(args),
+          skipped=tuple(skipped), name=name, recipe=recipe, stage=current.stage)
       _selections[selection] = None
       return impl.fn(*args, **kwargs, **stateful)
     skipped.append((backend, reason))
   if recipe is not None:
-    reasons = "\n".join(f"  {b}: {r}" for b, r in skipped)
-    raise ValueError(f"--quantization={recipe} cannot run on {name}:\n{reasons}\n"
-                     f"Leave it in BF16 with --quantization_exclude={name}.")
+    raise CannotRun(recipe, name, skipped)
   raise RuntimeError(f"no provider ran {op}: {skipped}")
 
 

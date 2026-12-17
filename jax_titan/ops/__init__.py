@@ -121,7 +121,6 @@ def rope(x, cos, sin):
 
 __all__ = [
     "Impl", "Policy", "Provider", "attention", "check_region", "current_policy", "for_stage",
-    "linear",
-    "policy", "register", "reset_selections", "rms_norm", "rope", "selections",
+    "linear", "policy", "register", "reset_selections", "rms_norm", "rope", "selections",
     "set_policy", "summary", "swiglu",
 ]

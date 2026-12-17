@@ -59,7 +59,7 @@ for a later comparison: do not import from it or edit it.
   and declares `default_region` (docs/design/quantization.md). Under
   `fp8_delayed` a call also takes the `state` of its GEMMs
   (`ops/delayed.py`), which Llama scans with its weights
-  (`Model.delayed_state`); its gradient is the state after the step, which
+  (`Model.delayed_state_layers`); its gradient is the state after the step, which
   the step writes back, so each state has one call per step. A provider
   op declines, through `supports()`, any call it cannot run correctly:
   wrong dtype or shape, under `jax.vmap` without a working batching rule,

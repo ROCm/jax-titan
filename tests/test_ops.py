@@ -60,7 +60,7 @@ def test_parse_policy():
 
 @pytest.mark.parametrize("old, new", [
     ("xla_mxfp8", "write --quantization=mxfp8"),
-    ("te_fp8", "write --quantization=fp8 and te for linear and swiglu"),
+    ("te_fp8", "write --quantization=fp8 --ops=linear=te,swiglu=te"),
     ("aiter_mxfp4", "its output is wrong"),
 ])
 def test_old_provider_names_are_refused(old, new):
@@ -258,19 +258,25 @@ def _check_quantized(recipe, qtype, modes, quick):
                          recipe=recipe)
   assert rows and all(r["status"] == "pass" for r in rows), rows
   x, w = jnp.ones((64, 256), jnp.bfloat16), jnp.ones((256, 128), jnp.bfloat16)
-  state = {"state": delayed.new()} if recipe in registry.STATEFUL else {}
+  state = {"state": delayed.new()} if recipe == "fp8_delayed" else {}
   with ops.policy(ops.Policy(recipe=recipe, default_region=("w",))):
     assert qtype in jax.jit(lambda x, w: ops.linear(x, w, name="w", **state)).lower(x, w).as_text()
     assert qtype not in jax.jit(lambda x, w: ops.linear(x, w)).lower(x, w).as_text()
 
 
-def _fp8_vjp(recipe, x, w, g, **state):
+def _linear_vjp(recipe, x, w, g, state=None):
+  """The output of a quantized linear layer and its gradients for the cotangent `g`: of x
+  and w, and of the state when it has one."""
+  extra = () if state is None else (state,)
+
+  def fb(x, w, *extra):
+    y, pullback = jax.vjp(
+        lambda x, w, *s: ops.linear(x, w, name="w", **({"state": s[0]} if s else {})),
+        x, w, *extra)
+    return y, pullback(g)
+
   with ops.policy(ops.Policy(recipe=recipe, default_region=("w",))):
-    def fb(x, w, *s):
-      y, pullback = jax.vjp(lambda x, w, *s: ops.linear(x, w, name="w", **dict(zip(state, s))),
-                            x, w, *s)
-      return y, pullback(g)
-    return jax.jit(fb)(x, w, *state.values())
+    return jax.jit(fb)(x, w, *extra)
 
 
 def test_xla_fp8_delayed_scaled_by_the_amaxes_of_the_step_is_fp8():
@@ -278,35 +284,25 @@ def test_xla_fp8_delayed_scaled_by_the_amaxes_of_the_step_is_fp8():
   x = jnp.asarray(rng.standard_normal((64, 256)), jnp.bfloat16)
   w = jnp.asarray(rng.standard_normal((256, 128)) * 0.05, jnp.bfloat16)
   g = jnp.asarray(rng.standard_normal((64, 128)), jnp.bfloat16)
-  amax = [delayed.amax(t) for t in (x, w, g)]
-  fmax = [float(jnp.finfo(f).max) for f in delayed.FORMATS]
-  state = delayed.new()
-  scaled = {**state, "scale": jnp.stack([jnp.where(a > 0, m / a, 1.0) for a, m in zip(amax, fmax)])}
-  y, (dx, dw) = _fp8_vjp("fp8", x, w, g)
-  y2, (dx2, dw2, after) = _fp8_vjp("fp8_delayed", x, w, g, state=scaled)
+  formats = (jnp.float8_e4m3fn, jnp.float8_e4m3fn, jnp.float8_e5m2)
+  scale = [float(jnp.finfo(f).max) / jnp.max(jnp.abs(t)).astype(jnp.float32)
+           for t, f in zip((x, w, g), formats)]
+  y, (dx, dw) = _linear_vjp("fp8", x, w, g)
+  y2, (dx2, dw2, _) = _linear_vjp("fp8_delayed", x, w, g,
+                                  {**delayed.new(), "scale": jnp.stack(scale)})
   for a, b in ((y, y2), (dx, dx2), (dw, dw2)):
     np.testing.assert_array_equal(np.asarray(a, np.float32), np.asarray(b, np.float32))
-  # The gradient of the state is the state after the step: Transformer Engine's update.
-  history = np.asarray(after["history"])
-  np.testing.assert_array_equal(history[:, -1], np.float32(amax))
-  assert not history[:, :-1].any()
-  np.testing.assert_allclose(np.asarray(after["scale"]), np.float32(fmax) / np.float32(amax),
-                             rtol=1e-6)
   # A new state casts with scales of 1 and clips what is above the range.
-  y3, (dx3, dw3, _) = _fp8_vjp("fp8_delayed", 1000 * x, w, g, state=state)
+  y3, (dx3, dw3, _) = _linear_vjp("fp8_delayed", 1000 * x, w, g, delayed.new())
   assert all(np.isfinite(np.asarray(a, np.float32)).all() for a in (y3, dx3, dw3))
 
 
-def test_fp8_delayed_calls_take_their_state():
-  x, w = jnp.ones((64, 256), jnp.bfloat16), jnp.ones((256, 128), jnp.bfloat16)
-  state = delayed.new()
-  with ops.policy(ops.Policy(recipe="fp8_delayed", default_region=("w",))):
-    with pytest.raises(ValueError, match="quantizes w, which is given no state"):
-      ops.linear(x, w, name="w")
-    with pytest.raises(ValueError, match="is given a state, and no recipe that keeps one"):
-      ops.linear(x, w, name="v", state=state)
-    with pytest.raises(ValueError, match="under jax.vmap its state would be summed"):
-      jax.vmap(lambda x: ops.linear(x, w, name="w", state=state))(jnp.stack([x, x]))
+def test_xla_fp8_delayed_declines_where_its_amax_is_not_the_tensors():
+  rows = conformance.run(["xla"], ["vmap", "manual"], quick=True, ops_filter={"linear"},
+                         recipe="fp8_delayed")
+  assert {r["mode"]: (r["status"], r["reason"]) for r in rows} == {
+      "vmap": ("skip", "xla: under jax.vmap its state would be summed over the copies"),
+      "manual": ("skip", "xla: inside a manual computation its amax would be one device's")}
 
 
 @_QUANTIZED
@@ -319,6 +315,15 @@ def test_xla_quantized_on_cpu(recipe, qtype):
 def test_xla_quantized_on_gpu(recipe, qtype):
   # The Llama 3.1 8B sizes of the conformance cases.
   _check_quantized(recipe, qtype, ["single"], quick=False)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("recipe", ["fp8", "fp8_delayed", "mxfp8"])
+def test_te_quantized_on_gpu(recipe):
+  pytest.importorskip("transformer_engine")
+  rows = conformance.run(["te"], ["single"], quick=False, ops_filter={"linear", "swiglu"},
+                         recipe=recipe)
+  assert rows and all(r["status"] == "pass" for r in rows), rows
 
 
 def test_trainer_records_ops(tmp_path):

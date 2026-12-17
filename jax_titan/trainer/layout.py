@@ -39,8 +39,8 @@ class Layout:
   `parallelism` the `Parallelism` the layout was made for. `abstract_frozen`
   is `abstract_state`'s counterpart for the frozen parameters of each stage.
 
-  `delayed_state()`, under `--quantization=fp8_delayed`, gives a new state of
-  the recipe (`jax_titan.ops.delayed`) for each stage, which
+  `init_delayed_state()`, under `--quantization=fp8_delayed`, gives a new
+  state of the recipe (`jax_titan.ops.delayed`) for each stage, which
   `abstract_delayed_state` describes: `step` takes it right after the state
   and returns it updated right after the optimizer state, and `eval_step`
   takes it right after the parameters.
@@ -60,7 +60,7 @@ class Layout:
   config: Any = None
   parallelism: Any = None
   abstract_frozen: tuple | None = None
-  delayed_state: Callable[[], tuple] | None = None
+  init_delayed_state: Callable[[], tuple] | None = None
   abstract_delayed_state: tuple | None = None
 
 
@@ -258,14 +258,18 @@ def region_entries(spec: str) -> tuple[str, ...]:
   return tuple(filter(None, (e.strip() for e in spec.split(","))))
 
 
-def _quantization(args, model):
-  """Puts the run's recipe into the ops policy with its region, the model's
-  default region with `--quantization_include` and `--quantization_exclude`,
-  or no recipe: before `ops.for_stage` takes the policy of each stage."""
+def _set_policy(args, model):
+  """Sets the process-wide ops policy of the run: the backends of `--ops`, and
+  the recipe of `--quantization` with its region, the model's default region
+  with `--quantization_include` and `--quantization_exclude`. Before
+  `ops.for_stage` takes the policy of each stage."""
   from jax_titan import ops  # pylint: disable=g-import-not-at-top
 
+  if args.quantization == "fp8_delayed" and not hasattr(model, "delayed_state_layers"):
+    raise NotImplementedError(
+        f"--quantization=fp8_delayed has not run with {args.model}: use --quantization=fp8")
   ops.set_policy(dataclasses.replace(
-      ops.current_policy(), recipe=args.quantization or None,
+      ops.Policy.parse(args.ops), recipe=args.quantization or None,
       default_region=model.default_region if args.quantization else (),
       include=region_entries(args.quantization_include),
       exclude=region_entries(args.quantization_exclude)))
@@ -279,9 +283,10 @@ def make_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
   `inputs` and `targets` map each step input to `(ShapeDtypeStruct,
   PartitionSpec)`, leading with the microbatch axis; `split_batch` turns a
   host batch into the step's inputs and targets. `mesh` is the device mesh of
-  an adapter model that brings its own, for a run without a pipeline.
+  an adapter model that brings its own, for a run without a pipeline. The
+  stages are traced under the ops policy of `args`, which this sets.
   """
-  _quantization(args, model)
+  _set_policy(args, model)
   if parallelism.pipeline_parallel == 1:
     return spmd_layout(args, parallelism, model, optimizer, inputs, targets, split_batch, mesh)
   return mpmd_layout(args, parallelism, model, optimizer, inputs, targets, split_batch)
@@ -373,6 +378,7 @@ def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
   import jax.numpy as jnp  # pylint: disable=g-import-not-at-top
   from jax_titan import mpmd as jt_mpmd  # pylint: disable=g-import-not-at-top
   from jax_titan import ops  # pylint: disable=g-import-not-at-top
+  from jax_titan.ops import delayed  # pylint: disable=g-import-not-at-top
 
   P = jax.sharding.PartitionSpec  # pylint: disable=invalid-name
 
@@ -436,38 +442,31 @@ def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
     return params, opt_states, states, loss, norm
 
   scalar = jax.sharding.NamedSharding(mesh, P())
-  new_state = abstract_delayed = None
+  init_delayed = abstract_delayed = None
+  state_sh = ()
   if args.quantization == "fp8_delayed":
     policy = ops.current_policy()
-    shapes = model.delayed_state(lambda stage, name: policy.for_stage(stage).quantizes(name))
-    # 12 KiB per GEMM and decoder layer, so every device holds all of it.
-    state_sh = jax.tree.map(lambda _: scalar, shapes)
-    abstract_delayed = tuple(abstract(s, sh) for s, sh in zip(shapes, state_sh))
-
-    def fill(path, leaf):
-      return (jnp.ones if path[-1].key == "scale" else jnp.zeros)(leaf.shape, leaf.dtype)
+    layers = model.delayed_state_layers(
+        lambda stage, name: policy.for_stage(stage).quantizes(name))
 
     def new_state():
-      return jax.jit(lambda: jax.tree_util.tree_map_with_path(fill, shapes),
-                     out_shardings=state_sh)()
+      return tuple({w: delayed.new((n,)) for w, n in stage.items()} for stage in layers)
 
-    jitted = jax.jit(
-        delayed_step,
-        in_shardings=(param_sh, opt_sh, state_sh, *extra, in_sh, tgt_sh),
-        out_shardings=(param_sh, opt_sh, state_sh, scalar, scalar),
-        donate_argnums=(0, 1, 2),
-    )
-    eval_step = jax.jit(delayed_loss, in_shardings=(param_sh, state_sh, *extra, in_sh, tgt_sh),
-                        out_shardings=scalar)
-  else:
-    jitted = jax.jit(
-        train_step,
-        in_shardings=(param_sh, opt_sh, *extra, in_sh, tgt_sh),
-        out_shardings=(param_sh, opt_sh, scalar, scalar),
-        donate_argnums=(0, 1),
-    )
-    eval_step = jax.jit(
-        loss_fn, in_shardings=(param_sh, *extra, in_sh, tgt_sh), out_shardings=scalar)
+    shapes = tuple({w: delayed.shapes((n,)) for w, n in stage.items()} for stage in layers)
+    # 12 KiB per GEMM and decoder layer, so every device holds all of it.
+    state_sh = (jax.tree.map(lambda _: scalar, shapes),)
+    abstract_delayed = abstract(shapes, state_sh[0])
+    init_delayed = jax.jit(new_state, out_shardings=state_sh[0])
+
+  jitted = jax.jit(
+      delayed_step if state_sh else train_step,
+      in_shardings=(param_sh, opt_sh, *state_sh, *extra, in_sh, tgt_sh),
+      out_shardings=(param_sh, opt_sh, *state_sh, scalar, scalar),
+      donate_argnums=tuple(range(2 + len(state_sh))),
+  )
+  eval_step = jax.jit(
+      delayed_loss if state_sh else loss_fn,
+      in_shardings=(param_sh, *state_sh, *extra, in_sh, tgt_sh), out_shardings=scalar)
 
   def put_batch(batch):
     x, t = split_batch(batch)
@@ -478,4 +477,4 @@ def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
                 put_batch, "spmd", placement=placement({"mesh": mesh}, ["mesh"] * num_stages),
                 eval_step=eval_step, export=getattr(model, "merge", None), frozen=frozen,
                 config=model.config, parallelism=parallelism, abstract_frozen=abstract_frozen,
-                delayed_state=new_state, abstract_delayed_state=abstract_delayed)
+                init_delayed_state=init_delayed, abstract_delayed_state=abstract_delayed)

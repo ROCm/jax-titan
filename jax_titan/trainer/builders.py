@@ -172,27 +172,29 @@ def _divides(model: str, degree: int, **counts: int):
 
 
 def _quantization(args, parallelism):
-  """Refuses what `--quantization` has not run with: a model of another
-  repository, `fp8_delayed` with a pipeline or with a model other than Llama,
-  `fp8` on `te` with FSDP, and an entry of `--quantization_include` or
-  `--quantization_exclude` for a stage that the run does not have."""
+  """Refuses what `--quantization` does not take: a region without a recipe,
+  another `--dtype` than bfloat16, a model of another repository,
+  `fp8_delayed` with a pipeline, `fp8` on `te` with FSDP, and an entry of
+  `--quantization_include` or `--quantization_exclude` for a stage that the
+  run does not have. A model without the state of `fp8_delayed` is refused
+  where its layout is made."""
   from jax_titan.ops import registry  # pylint: disable=g-import-not-at-top
 
   if not args.quantization:
+    if args.quantization_include or args.quantization_exclude:
+      raise ValueError("--quantization_include and --quantization_exclude change the region of "
+                       "--quantization, which the run does not set")
     return
+  if args.dtype not in ("", "bfloat16"):
+    raise ValueError(f"--quantization={args.quantization} takes --dtype=bfloat16, not {args.dtype}")
   if models.module_of(args.model).startswith("adapters."):
     raise NotImplementedError(
         f"{args.model} runs its own linear layers, which no recipe reaches: no --quantization")
-  if args.quantization == "fp8_delayed":
-    # A stage of a pipeline runs once per microbatch, and each run would write the state.
-    if parallelism.pipeline_parallel > 1:
-      raise NotImplementedError(
-          "--quantization=fp8_delayed has not run with a pipeline: use --quantization=fp8")
-    if models.module_of(args.model) != "llama":
-      raise NotImplementedError(
-          f"--quantization=fp8_delayed has not run with {args.model}: use --quantization=fp8")
-  # TE decodes the gathered shards of a weight with one device's scale. Naming the FSDP axis to
-  # it makes its FP8 linear pass ops.conformance's fsdp_k mode, and not its swiglu.
+  # A stage of a pipeline runs once per microbatch, and each run would write the state.
+  if args.quantization == "fp8_delayed" and parallelism.pipeline_parallel > 1:
+    raise NotImplementedError(
+        "--quantization=fp8_delayed has not run with a pipeline: use --quantization=fp8")
+  # TE decodes the gathered shards of a weight with one device's scale.
   policy = registry.Policy.parse(args.ops)
   te = any("te" in prefs.get(op, ())
            for prefs in (policy.prefs, *policy.stages.values()) for op in ("linear", "swiglu"))

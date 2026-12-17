@@ -75,7 +75,7 @@ class Checkpointer:
     )
     return restored.state, restored.meta
 
-  def delayed_state(self, step: int, target):
+  def restore_delayed_state(self, step: int, target):
     """The state of fp8_delayed saved at `step`, restored onto `target`."""
     return self._manager.restore(
         step, args=ocp.args.Composite(delayed_state=ocp.args.StandardRestore(target))

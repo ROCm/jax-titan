@@ -17,8 +17,9 @@ class Model(Protocol):
   linear layers that a recipe covers unless the run says otherwise, which the
   calls of `ops.linear` and `ops.swiglu` give as `name`
   (docs/design/quantization.md); for `--quantization=fp8_delayed`,
-  `delayed_state(quantizes)`, the shapes of the state of each stage, which its
-  stage function finds in `params["delayed_state"]` and hands to its calls as
+  `delayed_state_layers(quantizes)`, the weights of each stage's linear layers
+  in the region with how many layers stack each, whose states the stage
+  function finds in `params["delayed_state"]` and hands to its calls as
   `state`. A model of another repository has none.
 
   The stage parameters of such a model are nested dicts, and `is_frozen(path)`

@@ -27,6 +27,7 @@ import sys
 from jax_titan.mlperf import contract as contract_lib
 from jax_titan.observability import records
 
+
 def run_shape(start: dict) -> dict:
   """A trainer run's global batch, gradient accumulation, per-GPU micro-batch and
   parallelism, as MLLOG counts them, from its `start` event."""
