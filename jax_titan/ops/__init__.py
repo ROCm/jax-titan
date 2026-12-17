@@ -104,7 +104,8 @@ def linear(x, w, *, name: str | None = None, state=None):
   `name` names the linear layer in the policy's region; a call without one
   is never quantized. `state` is the state of the GEMM when `fp8_delayed`
   quantizes the call, and None otherwise; its gradient is the state after the
-  step. Each state belongs to one call, once per step, since gradients add up.
+  step. Each state belongs to one call, once per step, whose output reaches the loss:
+  gradients add up, and an unused call's gradient is zero.
   """
   return registry.dispatch("linear", x, w, name=name, state=state)
 

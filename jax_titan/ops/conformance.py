@@ -228,7 +228,7 @@ def _compare(runner, case, provider, mode, rng, devices, recipe=None):
   from jax_titan.ops import registry  # pylint: disable=g-import-not-at-top
 
   row = {"op": case.op, "case": case.name, "provider": provider, "recipe": recipe, "mode": mode}
-  stateful = recipe in registry.STATEFUL
+  stateful = recipe in registry.STATEFUL and case.op in QUANTIZED
   batch = 4 if mode in _SPREAD else None
   args, kwargs = runner.inputs(case, rng, batch)
 
