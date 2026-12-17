@@ -7,8 +7,10 @@ with, and what it needs. The design is in [design/quantization.md](design/quanti
 
 `--quantization` names the recipe of the run, and `--ops` the backend that runs it, `xla` when it
 names none. `fp8` casts the activations and the weights to E4M3 and the gradients to E5M2, with one
-scale for a whole tensor; `mxfp8` and `mxfp4` cast all three to E4M3 or to E2M1, in blocks of 32
-values, each with a power-of-two scale.
+scale for a whole tensor, taken from the tensor itself; `fp8_delayed` takes each scale instead from
+the tensor's largest values in the last 1,024 steps, which every GEMM keeps as its state, as
+Transformer Engine's delayed scaling does; `mxfp8` and `mxfp4` cast all three to E4M3 or to E2M1, in
+blocks of 32 values, each with a power-of-two scale.
 
 ```bash
 XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
@@ -30,9 +32,11 @@ ops:
   swiglu mlp -> xla fp8 (XLA FP8 current-scaling GEMM (hipBLASLt or Triton))
 ```
 
-The recipe applies in the training step and in the evaluation step, not in generation. Nothing
-quantized is kept: parameters, optimizer state and checkpoints are those of a run without a
-recipe, so a run can resume with another recipe.
+The recipe applies in the training step and in the evaluation step, not in generation.
+Parameters, optimizer state and checkpoints are those of a run without a recipe, but for the state
+of `fp8_delayed`, which its checkpoints hold too, and a run can resume with another recipe either
+way. A run of `fp8_delayed` that resumes from a checkpoint without that state, or with other linear
+layers in its region, starts the state new.
 
 ## What is quantized
 
@@ -74,16 +78,18 @@ names the model has, and so does a region without a linear layer.
 | FLUX.1, Ideogram 4, Command A+ | not verified on GPUs: each names its linear layers and has a default region, but none has trained with a recipe on a GPU |
 | An adapter model | no: its linear layers are in the code of its own repository, and `--quantization` with one is refused |
 
+`fp8_delayed` takes Llama alone: with another model it is refused.
+
 ### Parallel strategies and backends
 
 Each recipe on each backend, in the parallel strategies that Llama has trained with on GPUs:
 
-| Strategy | `fp8` on `xla` | `mxfp8` on `xla` | `mxfp4` on `xla` | `fp8` on `te` | `mxfp8` on `te` |
-|---|---|---|---|---|---|
-| DP (`--data_parallel`) | yes | yes | yes | yes | yes |
-| FSDP (no flag) | yes | yes | yes | no | yes |
-| TP + DP (`--tensor_parallel` with `--data_parallel`) | yes | yes | yes | yes | yes |
-| PP + DP (`--pipeline_parallel` with `--data_parallel`) | yes | yes | yes | yes, with `--per_device=shard_map` | yes, with `--per_device=shard_map` |
+| Strategy | `fp8` on `xla` | `fp8_delayed` on `xla` | `mxfp8` on `xla` | `mxfp4` on `xla` | `fp8` on `te` | `fp8_delayed` on `te` | `mxfp8` on `te` |
+|---|---|---|---|---|---|---|---|
+| DP (`--data_parallel`) | yes | yes | yes | yes | yes | yes | yes |
+| FSDP (no flag) | yes | yes | yes | yes | no | yes | yes |
+| TP + DP (`--tensor_parallel` with `--data_parallel`) | yes | yes | yes | yes | yes | yes | yes |
+| PP + DP (`--pipeline_parallel` with `--data_parallel`) | yes | no | yes | yes | yes, with `--per_device=shard_map` | no | yes, with `--per_device=shard_map` |
 
 `te` has no `mxfp4`: with it, the run stops while the step is traced. JAX-AITER takes no recipe,
 since its MXFP4 GEMM gives wrong output.
@@ -114,3 +120,8 @@ since its MXFP4 GEMM gives wrong output.
   scale of one device ([design/quantization.md](design/quantization.md#41-spmd-dp-fsdp-and-tp)).
   Use `--data_parallel`, or `xla`.
 - **A recipe takes `--dtype=bfloat16`,** the default, and is refused with another.
+- **`fp8_delayed` is refused with a pipeline,** since a stage of a pipeline runs once per
+  microbatch and the state is written once per step.
+- **The first step of `fp8_delayed` casts with scales of 1,** as in Transformer Engine and MaxText,
+  and so does the first step after a resume that starts the state new: small values become zero in
+  that step.

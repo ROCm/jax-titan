@@ -112,12 +112,12 @@ axis's size.
 
 ## Checkpoints
 
-`--checkpoint_dir=DIR` saves parameters and optimizer state with Orbax after
-the last step, and every `--checkpoint_every` steps; rerunning the same
-command resumes from the latest checkpoint in `DIR`, including the data
-position. Each stage's state is saved from, and restored onto, its own
-device mesh. Restoring places arrays on the tensor placements of the current
-command.
+`--checkpoint_dir=DIR` saves parameters and optimizer state, and the state of
+`--quantization=fp8_delayed`, with Orbax after the last step, and every
+`--checkpoint_every` steps; rerunning the same command resumes from the latest
+checkpoint in `DIR`, including the data position. Each stage's state is saved
+from, and restored onto, its own device mesh. Restoring places arrays on the
+tensor placements of the current command.
 
 A checkpoint records the model's configuration, and a run that resumes with
 another one is refused, with the fields that differ. It also records the

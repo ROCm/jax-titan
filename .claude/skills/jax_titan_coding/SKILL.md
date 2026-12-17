@@ -56,7 +56,11 @@ for a later comparison: do not import from it or edit it.
   `linear` or `swiglu` whose `name` the policy's region covers runs on a
   backend of the recipe, `xla` unless `--ops` names others, and stops the
   run when none can run it. A model names every linear layer at its call
-  and declares `default_region` (docs/design/quantization.md). A provider
+  and declares `default_region` (docs/design/quantization.md). Under
+  `fp8_delayed` a call also takes the `state` of its GEMMs
+  (`ops/delayed.py`), which Llama scans with its weights
+  (`Model.delayed_state`); its gradient is the state after the step, which
+  the step writes back, so each state has one call per step. A provider
   op declines, through `supports()`, any call it cannot run correctly:
   wrong dtype or shape, under `jax.vmap` without a working batching rule,
   or JAX-AITER attention next to TE. It never fails or returns wrong values
