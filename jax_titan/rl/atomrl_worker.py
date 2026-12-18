@@ -196,7 +196,7 @@ class JaxActorWorker:
 
   def find_free_port(self) -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-      sock.bind(("", 0))
+      sock.bind((self.get_node_ip(), 0))
       return int(sock.getsockname()[1])
 
   def get_colocation_info(self) -> dict[str, Any]:
@@ -546,7 +546,8 @@ class JaxActorWorker:
   def get_rdma_rendezvous(self, interface: str) -> dict[str, Any]:
     from jax_titan.rl import atomrl_rdma  # pylint: disable=g-import-not-at-top
 
-    return {"address": atomrl_rdma.interface_address(interface), "port": self.find_free_port()}
+    address = atomrl_rdma.interface_address(interface)
+    return {"address": address, "port": atomrl_rdma.free_port(address)}
 
   def rdma_preflight(self, interface: str, hca: str) -> dict[str, Any]:
     uverbs = sorted(pathlib.Path("/dev/infiniband").glob("uverbs*"))

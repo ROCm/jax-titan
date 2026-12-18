@@ -18,3 +18,8 @@ WORKDIR /opt/jax-titan
 COPY pyproject.toml README.md LICENSE ./
 COPY jax_titan jax_titan
 RUN python3 -m pip install --no-cache-dir --no-deps -e .
+
+# Not root by default. scripts/atomrl_run.sh runs the container as the host's user,
+# who owns what it writes to its mounts.
+RUN useradd --create-home --user-group atomrl
+USER atomrl

@@ -62,8 +62,10 @@ up() {
           --group-add "$(getent group render | cut -d: -f3)")
   fi
   # Ray's token authentication: one token for the nodes and drivers of the cluster.
-  # The containers run as root, so they leave no bytecode in the checkouts.
+  # The containers run as the host's user, who then owns what they write to DATA_ROOT
+  # and ATOM_SRC, with a home in /tmp; they leave no bytecode in the checkouts.
   common=(-d --network=host --ipc=host --security-opt seccomp=unconfined --cap-add=SYS_PTRACE
+          --user "$(id -u):$(id -g)" -e HOME=/tmp -e "USER=$(id -un)" -e "LOGNAME=$(id -un)"
           --label "atomrl_run.data_root=${data_root}" --label "atomrl_run.cpu=${CPU}"
           -e RAY_USAGE_STATS_ENABLED=0
           -e RAY_AUTH_MODE=token -e "RAY_AUTH_TOKEN=${RAY_AUTH_TOKEN:-$(openssl rand -hex 32)}"
@@ -139,6 +141,10 @@ train() {
   local model=${MODEL_PATH:-${DATA_ROOT}/models/Qwen3-8B-Base}
   run=jax-titan-$(basename "${model,,}")-$(date +%Y%m%d-%H%M%S)
   docker exec "${ROLLOUT}" mkdir -p "${DATA_ROOT}/logs"
+  if ! docker exec "${ROLLOUT}" test -w "${DATA_ROOT}/logs"; then
+    echo "${DATA_ROOT}/logs is not writable by $(id -un), as whom the containers run" >&2
+    exit 1
+  fi
   # The environment of the baseline's run (atomrl/examples/JaxTitan/examples.yaml).
   docker exec -e RAY_ROLE=driver -e MODE=longrun -e BACKEND=vllm -e "STEPS=${STEPS:-60}" \
     -e "CONFIG_OVERRIDE=${CONFIG}" -e "RUN_ID=${run}" -e "MAXTEXT_CKPT=${MAXTEXT_CKPT}" \
