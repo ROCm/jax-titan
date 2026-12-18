@@ -35,7 +35,13 @@ the learning rate, AdamW's settings, `max_grad_norm`, the warmup,
 * `hf_config_path`: the `config.json` the exported weights follow, by default
   that of `policy.model_name`;
 * `export_dtype` (`bfloat16`): the dtype of the exported weights, float32
-  under AtomRL's `ATOMRL_SYNC_FP32=1`.
+  under AtomRL's `ATOMRL_SYNC_FP32=1`;
+* `policy_loss` (`atomrl`): the loss of AtomRL's actor (`jax_titan.rl.losses`),
+  or `tunix`, one of Tunix's (`jax_titan.rl.tunix_loss`): that of its config
+  `tunix_algorithm`, by default AtomRL's `algorithm.name`, with the fields of
+  `tunix_config`. AtomRL still computes the rewards and the advantages; its
+  loss settings go unused, but for its reference KL coefficient, without which
+  it computes no reference log-probs for Tunix's `beta` to weigh.
 """
 
 import functools
@@ -56,7 +62,8 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 OPTIONS = ("maxtext_model", "load_parameters_path", "random_init", "maxtext_overrides", "fsdp",
-           "schedule", "reference_dtype", "hf_config_path", "export_dtype")
+           "schedule", "reference_dtype", "hf_config_path", "export_dtype", "policy_loss",
+           "tunix_algorithm", "tunix_config")
 # What AtomRL's controller checks a configuration against.
 CAPABILITIES = frozenset({
     "loss:grpo", "loss:dapo", "loss:ppo",  # losses.PolicyLoss
@@ -232,12 +239,36 @@ class JaxActorWorker:
   def _policy_config(self) -> dict:
     return dict(_nested(self.config, "policy", default={}) or {})
 
+  def _algorithm(self) -> str:
+    return str(_nested(self.config, "algorithm", "name", default="") or "").lower()
+
+  def _kl_coeff(self) -> float:
+    """AtomRL's reference KL coefficient; at 0 it computes no reference log-probs."""
+    return float(_nested(self.config, "algorithm", self._algorithm(), "kl_coeff", default=0.0)
+                 or 0.0)
+
   def _keeps_reference(self) -> bool:
     """Whether the controller asks this actor for the reference's log-probs:
     `controller.ray.ref_in_actor` with a reference KL."""
-    algorithm = str(_nested(self.config, "algorithm", "name", default="") or "").lower()
-    kl = float(_nested(self.config, "algorithm", algorithm, "kl_coeff", default=0.0) or 0.0)
-    return bool(_nested(self.config, "controller", "ray", "ref_in_actor", default=False)) and kl > 0
+    return (bool(_nested(self.config, "controller", "ray", "ref_in_actor", default=False))
+            and self._kl_coeff() > 0)
+
+  def _tunix_loss(self, temperature: float = 1.0):
+    """Tunix's loss when `policy_loss` asks for it, else None, for AtomRL's."""
+    options = self._options()
+    choice = str(options.get("policy_loss", "atomrl")).lower()
+    if choice not in ("atomrl", "tunix"):
+      raise ValueError(f"assembly.role_options.actor.policy_loss is atomrl or tunix, not {choice!r}")
+    if choice == "atomrl":
+      stray = [key for key in ("tunix_algorithm", "tunix_config") if key in options]
+      if stray:
+        raise ValueError(f"assembly.role_options.actor has {stray}, which only policy_loss: "
+                         "tunix reads")
+      return None
+    from jax_titan.rl import tunix_loss  # pylint: disable=g-import-not-at-top
+
+    return tunix_loss.TunixLoss.create(options.get("tunix_algorithm") or self._algorithm(),
+                                       options.get("tunix_config"), temperature)
 
   def init_model(self, forward_only: bool = False) -> None:
     """Builds the MaxText model on this process's GPUs, loads its parameters and
@@ -255,6 +286,18 @@ class JaxActorWorker:
     if jax.process_count() != 1:
       raise NotImplementedError("a JAX actor is one JAX process")
     policy_config, options = self._policy_config(), self._options()
+    tunix = self._tunix_loss()
+    if tunix is not None:
+      from jax_titan.rl import tunix_loss  # pylint: disable=g-import-not-at-top
+
+      tunix_config = tunix.config()
+      if tunix.algorithm != "ppo" and tunix_config.beta and not self._kl_coeff() > 0:
+        raise ValueError(
+            f"tunix_config beta={tunix_config.beta} weighs a KL to the reference, whose log-probs "
+            f"AtomRL computes only with algorithm.{self._algorithm()}.kl_coeff above 0; set one "
+            "or the other")
+      logger.info("JAX actor: Tunix's loss (google/tunix@%s): %s", tunix_loss.TUNIX_COMMIT[:12],
+                  tunix_config)
     name = options.get("maxtext_model")
     if not name:
       raise ValueError("assembly.role_options.actor.maxtext_model names the MaxText model, such as "
@@ -339,9 +382,10 @@ class JaxActorWorker:
 
   def update_policy(self, batch) -> dict[str, float]:
     """One optimizer step on the batch, with the loss of AtomRL's actor for the
-    algorithm and settings in its meta. Returns what AtomRL's actor returns:
-    the loss, the sums and counts behind the KL and mismatch diagnostics, the
-    gradient norm and the next step's learning rate."""
+    algorithm and settings in its meta, or Tunix's that `policy_loss` names.
+    Returns what AtomRL's actor returns: the loss, the sums and counts behind
+    the KL and mismatch diagnostics, the gradient norm and the next step's
+    learning rate; with Tunix's loss, its own figures too, under `tunix/`."""
     from jax_titan.rl import losses  # pylint: disable=g-import-not-at-top
     from jax_titan.rl import policy as policy_lib  # pylint: disable=g-import-not-at-top
 
@@ -362,14 +406,17 @@ class JaxActorWorker:
     for name in ("advantages", *policy_lib.PER_TOKEN):
       if name in batch.tensors:
         arrays[name] = _aligned(name, to_numpy(batch[name]), width)
+    if self._kl_coeff() <= 0:
+      arrays.pop("ref_log_probs", None)  # zeros: without a KL, AtomRL computes no reference
     if "response_mask" not in arrays:
       arrays["response_mask"] = arrays["attention_mask"][..., :width]  # as AtomRL falls back
-    loss_fn = losses.PolicyLoss.from_algo_config(
+    temperature = float(meta.get("temperature", 1.0) or 1.0)
+    loss_fn = self._tunix_loss(temperature) or losses.PolicyLoss.from_algo_config(
         str(meta.get("algorithm", "dapo")).lower(), meta.get("algo_config") or {},
         dp_size=int(meta.get("dp_size", 1) or 1))
     tokens = meta.get("batch_num_tokens")
     metrics = self.policy.train_step(
-        arrays, loss_fn, temperature=float(meta.get("temperature", 1.0) or 1.0),
+        arrays, loss_fn, temperature=temperature,
         batch_num_tokens=None if tokens is None else float(tokens),
         global_batch_size=int(meta.get("global_batch_size") or 0) or None)
     metrics.pop("micro_batches", None)
