@@ -39,9 +39,9 @@ def interface_address(interface: str) -> str:
     sock.close()
 
 
-def free_port() -> int:
+def free_port(host: str) -> int:
   with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-    sock.bind(("", 0))
+    sock.bind((host, 0))
     return int(sock.getsockname()[1])
 
 
@@ -115,7 +115,7 @@ class RdmaSender(sync.Sender):
     self.close()
     address = (interface_address(self.interface) if self.interface
                else socket.gethostbyname(socket.gethostname()))
-    self._rendezvous = (address, free_port())
+    self._rendezvous = (address, free_port(address))
     self.world_size = 1 + sum(r.ranks for r in replicas)
     configs, offset = [], 1
     for replica in replicas:

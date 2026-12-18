@@ -71,3 +71,8 @@ ENV PATH=/opt/venv/bin:${PATH} \
     PYTHONPATH=/opt/atomrl/ATOM/atomrl:/opt/atomrl/ATOM \
     LD_LIBRARY_PATH=${ROCM_SDK_ROOT}/lib:${ROCM_SDK_ROOT}/lib/rocm_sysdeps/lib \
     HSA_DISABLE_COREDUMP_ON_EXCEPTION=1
+
+# Not root by default. scripts/atomrl_run.sh runs the container as the host's user,
+# who owns what it writes to its mounts.
+RUN useradd --create-home --user-group atomrl
+USER atomrl

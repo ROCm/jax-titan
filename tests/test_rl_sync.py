@@ -7,8 +7,10 @@ import hashlib
 import importlib.metadata
 import json
 import os
+import socket
 import subprocess
 import sys
+import types
 
 import ml_dtypes
 import numpy as np
@@ -39,6 +41,26 @@ def test_the_three_options_load_by_name():
   assert {"shared_folder", "vllm_nccl", "rdma"} <= set(sync.available())
   for name in ("shared_folder", "vllm_nccl", "rdma"):
     assert sync.load(name).name == name
+
+
+def test_rendezvous_ports_are_probed_on_the_address_that_listens(monkeypatch):
+  # pylint: disable=g-import-not-at-top
+  from jax_titan.rl import atomrl_rdma
+  from jax_titan.rl import atomrl_worker
+
+  bound = []
+
+  class Socket(socket.socket):
+
+    def bind(self, address):
+      bound.append(address[0])
+      super().bind(address)
+
+  monkeypatch.setattr(socket, "socket", Socket)
+  atomrl_rdma.free_port("127.0.0.1")
+  atomrl_worker.JaxActorWorker.find_free_port(
+      types.SimpleNamespace(get_node_ip=lambda: "127.0.0.2"))
+  assert bound == ["127.0.0.1", "127.0.0.2"]
 
 
 class _EntryPoint:
