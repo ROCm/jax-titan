@@ -201,22 +201,20 @@ def _decoder_layer(cfg: LlamaConfig, h: jax.Array, p: dict, state: dict | None =
   region, by weight."""
   b, s, _ = h.shape
   state = state or {}
-
-  def linear(x, weight):
-    return ops.linear(x, p[weight], name=_LINEAR[weight], state=state.get(weight))
-
   x = ops.rms_norm(h, p["attn_norm"], cfg.norm_eps)
-  q = linear(x, "wq").reshape(b, s, cfg.num_query_heads, cfg.head_dim)
-  k = linear(x, "wk").reshape(b, s, cfg.num_kv_heads, cfg.head_dim)
-  v = linear(x, "wv").reshape(b, s, cfg.num_kv_heads, cfg.head_dim)
+  q = ops.linear(x, p["wq"], name="attn.q", state=state.get("wq")).reshape(
+      b, s, cfg.num_query_heads, cfg.head_dim)
+  k = ops.linear(x, p["wk"], name="attn.k", state=state.get("wk")).reshape(
+      b, s, cfg.num_kv_heads, cfg.head_dim)
+  v = ops.linear(x, p["wv"], name="attn.v", state=state.get("wv")).reshape(
+      b, s, cfg.num_kv_heads, cfg.head_dim)
   cos, sin = _rope_tables(cfg, s)
   q, k = ops.rope(q, cos, sin), ops.rope(k, cos, sin)
   attn = ops.attention(q, k, v).reshape(b, s, cfg.num_query_heads * cfg.head_dim)
-  h = h + linear(attn, "wo")
+  h = h + ops.linear(attn, p["wo"], name="attn.o", state=state.get("wo"))
   x = ops.rms_norm(h, p["mlp_norm"], cfg.norm_eps)
   mlp = (state["w_gate"], state["w_up"], state["w_down"]) if "w_gate" in state else None
-  return h + ops.swiglu(x, p["w_gate"], p["w_up"], p["w_down"], name=_LINEAR["w_gate"],
-                        state=mlp)
+  return h + ops.swiglu(x, p["w_gate"], p["w_up"], p["w_down"], name="mlp", state=mlp)
 
 
 def _run_layers(

@@ -186,7 +186,7 @@ the same weights for every cut of a model into stages.
 
 Quantized GEMMs were operator providers of `--ops` before `--quantization`
 set the recipe apart from the backend
-([design/quantization.md](design/quantization.md#34-todays-provider-names)).
+([design/quantization.md](design/quantization.md#34-the-earlier-provider-names)).
 The earlier names are refused, with the new form in the message:
 
 | Earlier command | Now |
