@@ -3,14 +3,25 @@
 Each op runs on the provider the current policy prefers (see
 `jax_titan.ops.registry`), and on `native` JAX by default:
 
-  ops.set_policy("attention=te:aiter,linear=te_mxfp8")
+  ops.set_policy("attention=te:aiter,linear=te")
 
-Built-in providers: `native`; `te`, `te_mxfp8` and `te_fp8` (ROCm Transformer
-Engine); `aiter` and `aiter_mxfp4` (JAX-AITER); `triton` (AITER's Triton
-kernels) and `gluon` (gfx950 Gluon GEMMs), both through JAX-Triton; `flydsl`
-(FlyDSL GEMMs compiled ahead of time, through XLA's FFI); `xla_fp8`,
-`xla_mxfp8` and `xla_mxfp4` (quantized GEMMs compiled by XLA). Packages can add
-more under the `jax_titan.ops_providers` entry-point group.
+A policy with a recipe of quantization also runs each call of `linear` and
+`swiglu` whose name is in its region on a provider of that recipe, `xla`
+unless the policy names another:
+
+  with ops.policy(ops.Policy(recipe="mxfp8", default_region=("attn", "mlp"))):
+    ops.linear(x, w, name="attn.q")   # MXFP8 on xla
+
+A call that `fp8_delayed` quantizes also takes the state of its GEMMs
+(`jax_titan.ops.delayed`), which the model passes as `state`.
+
+Built-in providers: `native`; `te` (ROCm Transformer Engine), in BF16 and for
+the recipes `fp8`, `fp8_delayed` and `mxfp8`; `aiter` (JAX-AITER); `triton`
+(AITER's Triton kernels) and `gluon` (gfx950 Gluon GEMMs), both through
+JAX-Triton; `flydsl` (FlyDSL GEMMs compiled ahead of time, through XLA's FFI);
+`xla` (GEMMs that XLA compiles from quantized operands) for `fp8`,
+`fp8_delayed`, `mxfp8` and `mxfp4`. Packages can add more, in BF16, under the
+`jax_titan.ops_providers` entry-point group.
 """
 
 import importlib
@@ -20,6 +31,7 @@ from jax_titan.ops import registry
 from jax_titan.ops.registry import Impl
 from jax_titan.ops.registry import Policy
 from jax_titan.ops.registry import Provider
+from jax_titan.ops.registry import check_region
 from jax_titan.ops.registry import current_policy
 from jax_titan.ops.registry import for_stage
 from jax_titan.ops.registry import policy
@@ -45,20 +57,22 @@ def _lazy(module: str, factory: str):
 
 
 register(Provider(registry.NATIVE, _native_impls))
-for _name, _module, _factory in (
-    ("te", "jax_titan.ops.providers.te", "bf16"),
-    ("te_mxfp8", "jax_titan.ops.providers.te", "mxfp8"),
-    ("te_fp8", "jax_titan.ops.providers.te", "fp8"),
-    ("aiter", "jax_titan.ops.providers.aiter", "bf16"),
-    ("aiter_mxfp4", "jax_titan.ops.providers.aiter", "mxfp4"),
-    ("triton", "jax_titan.ops.providers.triton", "aiter"),
-    ("gluon", "jax_titan.ops.providers.triton", "gluon"),
-    ("flydsl", "jax_titan.ops.providers.flydsl", "bf16"),
-    ("xla_fp8", "jax_titan.ops.providers.xla", "fp8"),
-    ("xla_mxfp8", "jax_titan.ops.providers.xla", "mxfp8"),
-    ("xla_mxfp4", "jax_titan.ops.providers.xla", "mxfp4"),
+# JAX-AITER's MXFP4 GEMMs (providers/aiter.py) give wrong output, so no recipe takes them.
+for _name, _recipe, _module, _factory in (
+    ("te", None, "jax_titan.ops.providers.te", "bf16"),
+    ("te", "fp8", "jax_titan.ops.providers.te", "fp8"),
+    ("te", "fp8_delayed", "jax_titan.ops.providers.te", "fp8_delayed"),
+    ("te", "mxfp8", "jax_titan.ops.providers.te", "mxfp8"),
+    ("aiter", None, "jax_titan.ops.providers.aiter", "bf16"),
+    ("triton", None, "jax_titan.ops.providers.triton", "aiter"),
+    ("gluon", None, "jax_titan.ops.providers.triton", "gluon"),
+    ("flydsl", None, "jax_titan.ops.providers.flydsl", "bf16"),
+    ("xla", "fp8", "jax_titan.ops.providers.xla", "fp8"),
+    ("xla", "fp8_delayed", "jax_titan.ops.providers.xla", "fp8_delayed"),
+    ("xla", "mxfp8", "jax_titan.ops.providers.xla", "mxfp8"),
+    ("xla", "mxfp4", "jax_titan.ops.providers.xla", "mxfp4"),
 ):
-  register(Provider(_name, _lazy(_module, _factory)))
+  register(Provider(_name, _lazy(_module, _factory), _recipe))
 
 
 def attention(q, k, v, *, causal: bool = True, scale: float | None = None, mask=None):
@@ -75,14 +89,25 @@ def rms_norm(x, weight, eps: float):
   return registry.dispatch("rms_norm", x, weight, eps)
 
 
-def swiglu(x, w_gate, w_up, w_down):
-  """silu(x @ w_gate) * (x @ w_up), times w_down."""
-  return registry.dispatch("swiglu", x, w_gate, w_up, w_down)
+def swiglu(x, w_gate, w_up, w_down, *, name: str | None = None, state=None):
+  """silu(x @ w_gate) * (x @ w_up), times w_down.
+
+  `name` names the three linear layers in the policy's region, as one. `state`
+  is the state of each of the three GEMMs under `fp8_delayed`, as `linear`'s.
+  """
+  return registry.dispatch("swiglu", x, w_gate, w_up, w_down, name=name, state=state)
 
 
-def linear(x, w):
-  """x [..., in] times w [in, out]."""
-  return registry.dispatch("linear", x, w)
+def linear(x, w, *, name: str | None = None, state=None):
+  """x [..., in] times w [in, out].
+
+  `name` names the linear layer in the policy's region; a call without one
+  is never quantized. `state` is the state of the GEMM when `fp8_delayed`
+  quantizes the call, and None otherwise; its gradient is the state after the
+  step. Each state belongs to one call, once per step, whose output reaches the loss:
+  gradients add up, and an unused call's gradient is zero.
+  """
+  return registry.dispatch("linear", x, w, name=name, state=state)
 
 
 def rope(x, cos, sin):
@@ -95,7 +120,7 @@ def rope(x, cos, sin):
 
 
 __all__ = [
-    "Impl", "Policy", "Provider", "attention", "current_policy", "for_stage", "linear",
-    "policy", "register", "reset_selections", "rms_norm", "rope", "selections",
+    "Impl", "Policy", "Provider", "attention", "check_region", "current_policy", "for_stage",
+    "linear", "policy", "register", "reset_selections", "rms_norm", "rope", "selections",
     "set_policy", "summary", "swiglu",
 ]

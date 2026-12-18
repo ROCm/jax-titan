@@ -352,8 +352,8 @@ def _time_embedding(p: dict, timestep: jax.Array, dtype) -> jax.Array:
   freqs = jnp.exp(jnp.arange(half, dtype=jnp.float32) * -(math.log(1e4) / (half - 1)))
   angles = (1e4 * timestep.astype(jnp.float32))[..., None] * freqs
   x = jnp.concatenate([jnp.sin(angles), jnp.cos(angles)], axis=-1).astype(dtype)
-  x = jax.nn.silu(ops.linear(x, p["w_time_in"]) + p["b_time_in"])
-  return ops.linear(x, p["w_time_out"]) + p["b_time_out"]
+  x = jax.nn.silu(ops.linear(x, p["w_time_in"], name="embed.time.1") + p["b_time_in"])
+  return ops.linear(x, p["w_time_out"], name="embed.time.2") + p["b_time_out"]
 
 
 def _embed(cfg: IdeogramConfig, params: dict, x: dict, dtype):
@@ -366,14 +366,14 @@ def _embed(cfg: IdeogramConfig, params: dict, x: dict, dtype):
   text_mask = (indicator[:, :text_tokens] == TEXT_INDICATOR)[..., None].astype(dtype)
 
   img = jnp.pad(x["img"].astype(dtype), ((0, 0), (text_tokens, 0), (0, 0))) * image_mask
-  h = (ops.linear(img, p["w_in"]) + p["b_in"]) * image_mask
+  h = (ops.linear(img, p["w_in"], name="embed.image") + p["b_in"]) * image_mask
   txt = ops.rms_norm(x["txt"].astype(dtype) * text_mask, p["text_norm"], 1e-6)
-  txt = (ops.linear(txt, p["w_text"]) + p["b_text"]) * text_mask
+  txt = (ops.linear(txt, p["w_text"], name="embed.text") + p["b_text"]) * text_mask
   h = h + jnp.pad(txt, ((0, 0), (0, h.shape[1] - text_tokens), (0, 0)))
   h = h + p["image_embed"][image.astype(jnp.int32)]
 
   cond = _time_embedding(p, x["timestep"], dtype)[:, None]
-  cond = jax.nn.silu(ops.linear(cond, p["w_cond"]) + p["b_cond"])
+  cond = jax.nn.silu(ops.linear(cond, p["w_cond"], name="embed.cond") + p["b_cond"])
   cos, sin = _rope_tables(cfg, x["position_ids"])
   return h, x["segment_ids"], cos, sin, cond
 
@@ -381,20 +381,20 @@ def _embed(cfg: IdeogramConfig, params: dict, x: dict, dtype):
 def _block(cfg: IdeogramConfig, h: jax.Array, p: dict, mask, cos, sin, cond) -> jax.Array:
   b, s, e = h.shape
   heads = (b, s, cfg.num_attention_heads, cfg.attention_head_dim)
-  mod = ops.linear(cond, p["w_mod"]) + p["b_mod"]
+  mod = ops.linear(cond, p["w_mod"], name="mod") + p["b_mod"]
   attn_scale, attn_gate, mlp_scale, mlp_gate = jnp.split(mod, 4, axis=-1)
 
   x = ops.rms_norm(h, p["attn_norm"], cfg.norm_eps) * (1 + attn_scale)
-  q = ops.rms_norm(ops.linear(x, p["wq"]).reshape(heads), p["q_norm"], 1e-5)
-  k = ops.rms_norm(ops.linear(x, p["wk"]).reshape(heads), p["k_norm"], 1e-5)
-  v = ops.linear(x, p["wv"]).reshape(heads)
+  q = ops.rms_norm(ops.linear(x, p["wq"], name="attn.q").reshape(heads), p["q_norm"], 1e-5)
+  k = ops.rms_norm(ops.linear(x, p["wk"], name="attn.k").reshape(heads), p["k_norm"], 1e-5)
+  v = ops.linear(x, p["wv"], name="attn.v").reshape(heads)
   q, k = ops.rope(q, cos, sin), ops.rope(k, cos, sin)
   attn = ops.attention(q, k, v, causal=False, mask=mask).reshape(b, s, e)
-  attn = ops.rms_norm(ops.linear(attn, p["wo"]), p["attn_out_norm"], cfg.norm_eps)
+  attn = ops.rms_norm(ops.linear(attn, p["wo"], name="attn.o"), p["attn_out_norm"], cfg.norm_eps)
   h = h + jnp.tanh(attn_gate) * attn
 
   x = ops.rms_norm(h, p["mlp_norm"], cfg.norm_eps) * (1 + mlp_scale)
-  mlp = ops.swiglu(x, p["w_gate"], p["w_up"], p["w_down"])
+  mlp = ops.swiglu(x, p["w_gate"], p["w_up"], p["w_down"], name="mlp")
   return h + jnp.tanh(mlp_gate) * ops.rms_norm(mlp, p["mlp_out_norm"], cfg.norm_eps)
 
 
@@ -404,8 +404,8 @@ def _final(params: dict, h: jax.Array, cond: jax.Array, dtype) -> jax.Array:
   x = h.astype(jnp.float32)
   x = x - jnp.mean(x, axis=-1, keepdims=True)
   x = (x * jax.lax.rsqrt(jnp.mean(x * x, axis=-1, keepdims=True) + 1e-6)).astype(dtype)
-  scale = 1 + ops.linear(jax.nn.silu(cond), p["w_final_mod"]) + p["b_final_mod"]
-  return ops.linear(x * scale, p["w_out"]) + p["b_out"]
+  scale = 1 + ops.linear(jax.nn.silu(cond), p["w_final_mod"], name="final.mod") + p["b_final_mod"]
+  return ops.linear(x * scale, p["w_out"], name="final.out") + p["b_out"]
 
 
 class Model:
@@ -419,6 +419,10 @@ class Model:
 
   logical_axes = staticmethod(logical_axes)
   decays = staticmethod(decays)
+  # The linear layers that a recipe of quantization covers unless the run says otherwise: those
+  # of attention and the MLP in the blocks. The modulations, the embeddings and the final
+  # layer, mod, embed and final, compute in BF16.
+  default_region = ("attn", "mlp")
 
   def __init__(self, config: IdeogramConfig, *, num_stages: int,
                blocks: Sequence[int] | None = None, dtype=jnp.bfloat16, remat: bool = True,

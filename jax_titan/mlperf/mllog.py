@@ -27,9 +27,6 @@ import sys
 from jax_titan.mlperf import contract as contract_lib
 from jax_titan.observability import records
 
-# Operator providers that run GEMMs below bf16 (jax_titan.ops.providers).
-_LOW_PRECISION = ("fp8", "mxfp", "fp4")
-
 
 def run_shape(start: dict) -> dict:
   """A trainer run's global batch, gradient accumulation, per-GPU micro-batch and
@@ -164,9 +161,9 @@ class Listener:
     if args.get("target_eval_loss") != self.contract.quality_target:
       errors.append(f"target_eval_loss: the run stops at {args.get('target_eval_loss')}, not "
                     f"{self.contract.quality_target}")
-    if self._precision["linear"] == "bfloat16" and any(
-        p in args.get("ops", "") for p in _LOW_PRECISION):
-      errors.append(f"precision linear=bfloat16, but the run's --ops are {args['ops']!r}")
+    if self._precision["linear"] == "bfloat16" and args.get("quantization"):
+      errors.append(f"precision linear=bfloat16, but the run has "
+                    f"--quantization={args['quantization']}")
     if errors:
       raise ValueError("the MLLOG hyperparameters are not the run's: " + "; ".join(errors))
 

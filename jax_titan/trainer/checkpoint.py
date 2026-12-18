@@ -5,7 +5,8 @@ of the model, each on its stage's device mesh. Restoring places every array
 on the sharding of the target state, so a checkpoint is tied to the cut of the
 model into stages and to nothing else of a run's parallelism: it is restored
 with other degrees, and with or without a pipeline over the same stages.
-`stage_sizes` is the record of the cut that a checkpoint carries.
+`stage_sizes` is the record of the cut that a checkpoint carries. A run of
+`--quantization=fp8_delayed` also saves the state of the recipe, its own item.
 """
 
 import math
@@ -37,28 +38,26 @@ class Checkpointer:
             max_to_keep=keep,
             create=True,
         ),
-        item_names=("state", "meta"),
+        item_names=("state", "meta", "delayed_state"),
     )
     self._save_every = save_every
 
   def latest_step(self) -> int | None:
     return self._manager.latest_step()
 
-  def save(self, step: int, state, meta: dict, *, force: bool = False) -> bool:
+  def save(self, step: int, state, meta: dict, delayed_state=None, *,
+           force: bool = False) -> bool:
     """Saves if `step` is on the interval, or if `force`; returns whether it did.
 
-    Returns once the arrays are in host memory, so `state` may be donated
-    right after; writing to storage continues in the background.
+    Returns once the arrays are in host memory, so `state` and `delayed_state`
+    may be donated right after; writing to storage continues in the background.
     """
     if not force and (not self._save_every or step % self._save_every):
       return False
-    return self._manager.save(
-        step,
-        args=ocp.args.Composite(
-            state=ocp.args.StandardSave(state), meta=ocp.args.JsonSave(meta)
-        ),
-        force=True,
-    )
+    items = {"state": ocp.args.StandardSave(state), "meta": ocp.args.JsonSave(meta)}
+    if delayed_state is not None:
+      items["delayed_state"] = ocp.args.StandardSave(delayed_state)
+    return self._manager.save(step, args=ocp.args.Composite(**items), force=True)
 
   def meta(self, step: int) -> dict:
     """The `meta` saved at `step`, without reading an array."""
@@ -75,6 +74,12 @@ class Checkpointer:
         ),
     )
     return restored.state, restored.meta
+
+  def restore_delayed_state(self, step: int, target):
+    """The state of fp8_delayed saved at `step`, restored onto `target`."""
+    return self._manager.restore(
+        step, args=ocp.args.Composite(delayed_state=ocp.args.StandardRestore(target))
+    ).delayed_state
 
   def close(self):
     """Waits for pending saves to finish."""

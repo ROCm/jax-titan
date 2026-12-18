@@ -54,6 +54,7 @@ from jax_titan.models.config import AdapterConfig
 from jax_titan.trainer.layout import EVAL_STEPS
 from jax_titan.trainer.layout import Layout
 from jax_titan.trainer.layout import make_layout
+from jax_titan.trainer.layout import region_entries
 from jax_titan.trainer.layout import Workload
 
 
@@ -168,6 +169,45 @@ def _divides(model: str, degree: int, **counts: int):
     if count % degree:
       raise ValueError(
           f"--tensor_parallel={degree} does not divide the {count} {name} of {model}")
+
+
+def _quantization(args, parallelism):
+  """Refuses what `--quantization` does not take: a region without a recipe,
+  another `--dtype` than bfloat16, a model of another repository,
+  `fp8_delayed` with a pipeline, `fp8` on `te` with FSDP, and an entry of
+  `--quantization_include` or `--quantization_exclude` for a stage that the
+  run does not have. A model without the state of `fp8_delayed` is refused
+  where its layout is made."""
+  from jax_titan.ops import registry  # pylint: disable=g-import-not-at-top
+
+  if not args.quantization:
+    if args.quantization_include or args.quantization_exclude:
+      raise ValueError("--quantization_include and --quantization_exclude change the region of "
+                       "--quantization, which the run does not set")
+    return
+  if args.dtype not in ("", "bfloat16"):
+    raise ValueError(f"--quantization={args.quantization} takes --dtype=bfloat16, not {args.dtype}")
+  if models.module_of(args.model).startswith("adapters."):
+    raise NotImplementedError(
+        f"{args.model} runs its own linear layers, which no recipe reaches: no --quantization")
+  # A stage of a pipeline runs once per microbatch, and each run would write the state.
+  if args.quantization == "fp8_delayed" and parallelism.pipeline_parallel > 1:
+    raise NotImplementedError(
+        "--quantization=fp8_delayed has not run with a pipeline: use --quantization=fp8")
+  # TE decodes the gathered shards of a weight with one device's scale.
+  policy = registry.Policy.parse(args.ops)
+  te = any("te" in prefs.get(op, ())
+           for prefs in (policy.prefs, *policy.stages.values()) for op in ("linear", "swiglu"))
+  if args.quantization == "fp8" and te and parallelism.fsdp_parallel > 1:
+    raise NotImplementedError(
+        "--quantization=fp8 on te is wrong with FSDP (docs/design/quantization.md, 4.1): use "
+        "--data_parallel, or xla for linear and swiglu")
+  for flag in ("quantization_include", "quantization_exclude"):
+    for entry in region_entries(getattr(args, flag)):
+      stage = registry.entry_stage(entry)
+      if stage is not None and stage >= parallelism.num_stages:
+        raise ValueError(f"--{flag}={entry} names stage {stage}, and the run has "
+                         f"{parallelism.num_stages} stage(s)")
 
 
 def _ops(args, reached: bool):
@@ -694,4 +734,5 @@ def build(args, devices, make_optimizer) -> tuple[Layout, Workload]:
     raise ValueError(
         f"the {args.microbatches * args.microbatch_size} sequences of a step do not split "
         f"across the {size} devices of the data axis")
+  _quantization(args, parallelism)
   return BUILDERS[models.module_of(args.model)](args, parallelism, make_optimizer)

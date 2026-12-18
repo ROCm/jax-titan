@@ -11,8 +11,16 @@ class Model(Protocol):
   Besides the members below, a layout uses these of a model that has them:
   `load(path)`, for `--init_from`, the parameters of each stage from saved
   ones; `merge(stage_params)`, for `--save_params`, the parameters as `load`
-  reads them; and, of a model that trains only part of its parameters,
-  `is_frozen(path)` with `dtype`, and `place(path, targets)`.
+  reads them; of a model that trains only part of its parameters,
+  `is_frozen(path)` with `dtype`, and `place(path, targets)`; and, for
+  `--quantization`, `default_region`: the names, or prefixes of names, of the
+  linear layers that a recipe covers unless the run says otherwise, which the
+  calls of `ops.linear` and `ops.swiglu` give as `name`
+  (docs/design/quantization.md); for `--quantization=fp8_delayed`,
+  `delayed_state_layers(quantizes)`, the weights of each stage's linear layers
+  in the region with how many layers stack each, whose states the stage
+  function finds in `params["delayed_state"]` and hands to its calls as
+  `state`. A model of another repository has none.
 
   The stage parameters of such a model are nested dicts, and `is_frozen(path)`
   tells, for the tuple of dict keys that leads to a parameter in a stage's

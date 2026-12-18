@@ -3,13 +3,22 @@
 For each op, provider and case, the provider and `native` run in bf16 on the
 same inputs, and both are compared with `native` in float32: the output, and
 the gradient of every input for a random cotangent. The provider passes when
-its error is at most twice native bf16's, or below its quantization tolerance
-(MXFP8, FP8 and MXFP4 GEMMs). Modes:
+its error is at most twice native bf16's, or below the tolerance of its
+recipe. With `--recipe`, only `linear` and `swiglu` run, quantized by that
+recipe on the providers, and a provider that cannot run a call is skipped.
+Under `fp8_delayed`, which keeps a state, a first call with a new state
+records the amaxes of its tensors: the state must be the same on every device
+and, for `linear`, hold the amaxes of the whole tensors. A second call, scaled
+by that state, is compared as above, and a third, with scales four times too
+large, must stay finite. Modes:
 
   single   one device, under jax.jit
   vmap     under jax.vmap over a leading axis, as stages run when gradients
            are reduced once per step
   sharded  batch-major inputs sharded over 4 devices
+  fsdp_k   as sharded, with the weights of linear and swiglu sharded too, along
+           K, their first dimension, as FSDP places them
+  fsdp_n   the same with the weights sharded along N, their second dimension
   manual   inside a shard_map over those 4 devices, on local shards, as stages
            run with --per_device=shard_map
   mpmd     inside a 2-stage Shardy MPMD train step on 2 meshes of 4 devices;
@@ -17,6 +26,7 @@ its error is at most twice native bf16's, or below its quantization tolerance
   bench    forward plus backward time on one device, against native
 
   python -m jax_titan.ops.conformance --platform=rocm --providers=te,aiter,triton,gluon
+  python -m jax_titan.ops.conformance --platform=rocm --providers=xla,te --recipe=mxfp8
 """
 
 import argparse
@@ -29,11 +39,13 @@ from collections.abc import Callable
 
 import numpy as np
 
-# Relative error allowed per quantized GEMM; ops multiply it by their GEMM count.
-TOLERANCE = {"te_mxfp8": 0.06, "te_fp8": 0.06, "aiter_mxfp4": 0.25,
-             "xla_fp8": 0.06, "xla_mxfp8": 0.06, "xla_mxfp4": 0.25}
+# Relative error allowed per quantized GEMM, by recipe; ops multiply it by their GEMM count.
+TOLERANCE = {"fp8": 0.06, "fp8_delayed": 0.06, "mxfp8": 0.06, "mxfp4": 0.25}
 GEMMS = {"swiglu": 2}
-MODES = ("single", "vmap", "sharded", "manual", "mpmd", "bench")
+MODES = ("single", "vmap", "sharded", "fsdp_k", "fsdp_n", "manual", "mpmd", "bench")
+# The calls that a recipe quantizes, each named after its op.
+QUANTIZED = ("linear", "swiglu")
+_SPREAD = ("sharded", "fsdp_k", "fsdp_n", "manual", "mpmd")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -139,10 +151,12 @@ class _Runner:
     self.jax, self.jnp, self.ops = jax, jnp, ops
 
   def _op(self, case, kwargs):
-    return lambda *a: getattr(self.ops, case.op)(*a, **kwargs)
+    named = {"name": case.op} if case.op in QUANTIZED else {}
+    return lambda *a, **extra: getattr(self.ops, case.op)(*a, **kwargs, **named, **extra)
 
-  def _forward_backward(self, case, kwargs, args):
-    """fb(arrays, ct) -> (output, gradients of `arrays`).
+  def _forward_backward(self, case, kwargs, args, stateful=False):
+    """fb(arrays, ct) -> (output, gradients of `arrays`), or with `stateful`
+    fb(arrays, ct, state) -> (output, gradients of `arrays`, state after).
 
     `arrays` are the array arguments; the others (such as eps) stay static.
     """
@@ -158,20 +172,33 @@ class _Runner:
     def fb(arrays, ct):
       y, pullback = jax.vjp(lambda *a: fn(*full(a)), *arrays)
       return y, pullback(ct)
-    return fb
 
-  def traced(self, provider, build):
-    """Runs `build()` (which traces) under `provider` and reports what ran.
+    def fb_state(arrays, ct, state):
+      y, pullback = jax.vjp(lambda a, s: fn(*full(a), state=s), arrays, state)
+      grads, after = pullback(ct)
+      return y, grads, after
+    return fb_state if stateful else fb
 
-    Returns (result, selection or None, reason it fell back or None).
+  def traced(self, provider, build, recipe=None):
+    """Runs `build()` (which traces) under `provider`, with the calls of
+    `QUANTIZED` in the region of `recipe`, and reports what ran.
+
+    Returns (result, selection or None, reason it fell back or None); the
+    result is None when the provider cannot run a quantized call.
     """
     from jax_titan.ops import registry  # pylint: disable=g-import-not-at-top
 
     registry.reset_selections()
-    with registry.policy(registry.Policy({op: (provider,) for op in OPS})):
-      result = build()
+    policy = registry.Policy({op: (provider,) for op in OPS}, recipe=recipe,
+                             default_region=QUANTIZED if recipe else ())
+    with registry.policy(policy):
+      try:
+        result = build()
+      except registry.CannotRun as e:
+        backend, reason = e.skipped[0]
+        return None, None, f"{backend}: {reason}"
     chosen = registry.selections()
-    hit = [s for s in chosen if s.provider == provider]
+    hit = [s for s in chosen if s.provider == provider and s.recipe == recipe]
     if hit:
       return result, hit[0], None
     reasons = [r for s in chosen for p, r in s.skipped if p == provider]
@@ -188,92 +215,145 @@ class _Runner:
     return tuple(a.astype(jnp.float32) if hasattr(a, "dtype") else a for a in args)
 
 
-def _check(errs, native_errs, provider, op):
-  floor = TOLERANCE.get(provider, 0.0) * GEMMS.get(op, 1)
+def _check(errs, native_errs, recipe, op):
+  floor = TOLERANCE.get(recipe, 0.0) * GEMMS.get(op, 1)
   bad = [(e, n) for e, n in zip(errs, native_errs) if e > max(2.0 * n, floor, 1e-6)]
   return not bad
 
 
-def _compare(runner, case, provider, mode, rng, devices):
+def _compare(runner, case, provider, mode, rng, devices, recipe=None):
   """One case in one mode: a result row."""
   jax, jnp = runner.jax, runner.jnp
-  row = {"op": case.op, "case": case.name, "provider": provider, "mode": mode}
-  batch = 4 if mode in ("sharded", "manual", "mpmd") else None
+  row = {"op": case.op, "case": case.name, "provider": provider, "recipe": recipe, "mode": mode}
+  stateful = recipe == "fp8_delayed"
+  batch = 4 if mode in _SPREAD else None
   args, kwargs = runner.inputs(case, rng, batch)
 
   if mode == "mpmd":
-    return {**row, **_mpmd(runner, case, provider, args, kwargs, devices)}
+    if stateful:
+      return {**row, "status": "skip", "reason": f"--quantization={recipe} refuses a pipeline"}
+    return {**row, **_mpmd(runner, case, provider, args, kwargs, devices, recipe)}
 
   y0 = jax.eval_shape(runner._op(case, kwargs), *args)
   ct = jnp.asarray(rng.standard_normal(y0.shape).astype(np.float32), y0.dtype)
   positions = _array_positions(args)
+  arrays = tuple(args[i] for i in positions)
 
-  def run(p, args, ct):
-    fb = runner._forward_backward(case, kwargs, args)
+  def run(p, args, ct, recipe=None, state=None):
+    fb = runner._forward_backward(case, kwargs, args, stateful=state is not None)
     arrays = tuple(args[i] for i in positions)
+    extra = () if state is None else (state,)
 
     def build():
       if mode == "vmap":
         stacked = tuple(jnp.stack([a, a[::-1]]) for a in arrays)
-        return jax.jit(jax.vmap(fb))(stacked, jnp.stack([ct, ct * 0.5]))
-      if mode in ("sharded", "manual"):
+        # The arrays and the cotangent are mapped; a state is one for all copies.
+        axes = (0, 0) + (None,) * len(extra)
+        return jax.jit(jax.vmap(fb, in_axes=axes))(stacked, jnp.stack([ct, ct * 0.5]), *extra)
+      if mode in ("sharded", "fsdp_k", "fsdp_n", "manual"):
         mesh = jax.sharding.Mesh(np.asarray(devices[:4]), ("data",))
         P = jax.sharding.PartitionSpec  # pylint: disable=invalid-name
-        specs = tuple(P("data") if i in case.batched else P() for i in positions)
+        weight = {"fsdp_k": P("data", None), "fsdp_n": P(None, "data")}.get(mode, P())
+        specs = tuple(P("data") if i in case.batched else
+                      weight if args[i].ndim == 2 else P() for i in positions)
         placed = tuple(jax.device_put(a, jax.sharding.NamedSharding(mesh, s))
                        for a, s in zip(arrays, specs))
         ct_placed = jax.device_put(ct, jax.sharding.NamedSharding(mesh, P("data")))
-        if mode == "sharded":
-          return jax.jit(fb)(placed, ct_placed)
+        extra_placed = tuple(jax.device_put(s, jax.sharding.NamedSharding(mesh, P()))
+                             for s in extra)
+        if mode != "manual":
+          return jax.jit(fb)(placed, ct_placed, *extra_placed)
 
-        def local(arrays, ct):
-          y, grads = fb(arrays, ct)
+        def local(arrays, ct, *extra):
+          y, grads, *after = fb(arrays, ct, *extra)
           grads = tuple(g if s == P("data") else jax.lax.psum(g, "data")
                         for g, s in zip(grads, specs))
-          return y, grads
+          return (y, grads, *after)
+        state_specs = tuple(jax.tree.map(lambda _: P(), s) for s in extra)
         return jax.jit(jax.shard_map(
             local, mesh=mesh, axis_names={"data"}, check_vma=False,
-            in_specs=(specs, P("data")), out_specs=(P("data"), specs)))(placed, ct_placed)
-      return jax.jit(fb)(arrays, ct)
-    return runner.traced(p, build)
+            in_specs=(specs, P("data"), *state_specs),
+            out_specs=(P("data"), specs, *state_specs)))(placed, ct_placed, *extra_placed)
+      return jax.jit(fb)(arrays, ct, *extra)
+    return runner.traced(p, build, recipe)
 
-  (y, g), sel, reason = run(provider, args, ct)
+  state = None
+  if stateful:
+    state, state_ok = _first_state(lambda s: run(provider, args, ct, recipe, s), case, arrays, ct)
+    if state is None:
+      return {**row, "status": "skip", "reason": state_ok}
+  result, sel, reason = run(provider, args, ct, recipe, state)
   if sel is None:
     return {**row, "status": "skip", "reason": reason}
+  y, g = result[:2]
   (yn, gn), _, _ = run("native", args, ct)
   (yr, gr), _, _ = run("native", runner.f32(args), ct.astype(jnp.float32))
   errs = [_rel(y, yr)] + [_rel(a, b) for a, b in zip(g, gr)]
   native_errs = [_rel(yn, yr)] + [_rel(a, b) for a, b in zip(gn, gr)]
-  ok = _check(errs, native_errs, provider, case.op)
+  ok = _check(errs, native_errs, recipe, case.op)
+  if stateful:
+    row["state_ok"] = state_ok
+    ok = ok and state_ok
   row.update(status="pass" if ok else "FAIL", kernel_origin=sel.kernel_origin,
              fwd_err=errs[0], native_fwd_err=native_errs[0],
              grad_err=max(errs[1:]), native_grad_err=max(native_errs[1:]))
   if mode == "bench":
-    row.update(_bench(runner, case, provider, args, kwargs, ct))
+    row.update(_bench(runner, case, provider, args, kwargs, ct, recipe, state))
   return row
 
 
-def _bench(runner, case, provider, args, kwargs, ct, iters=20):
+def _first_state(run, case, arrays, ct):
+  """The state of fp8_delayed after a first call of `run(state)` with a new one, and whether
+  it is right: the same on every device, with positive, finite amaxes in the last entry of
+  its histories and nothing before; for `linear`, exactly the amaxes of X, W and G; and a
+  call with its scales four times too large, which puts values above the range, stays finite.
+  (None, reason) when the provider cannot run the call."""
+  from jax_titan.ops import delayed  # pylint: disable=g-import-not-at-top
+
+  gemms = 1 if case.op == "linear" else 3
+  result, sel, reason = run(delayed.new() if gemms == 1 else (delayed.new(),) * gemms)
+  if sel is None:
+    return None, reason
+  state = result[2]
+  ok = True
+  for s in (state,) if gemms == 1 else state:
+    copies = [np.asarray(shard.data) for shard in s["history"].addressable_shards]
+    history = copies[0]
+    ok = (ok and all(np.array_equal(c, history) for c in copies) and not history[:, :-1].any()
+          and bool(np.isfinite(history).all() and (history[:, -1] > 0).all()))
+  if gemms == 1:
+    seen = [np.abs(np.asarray(a, np.float32)).max() for a in (*arrays, ct)]
+    ok = ok and np.array_equal(np.asarray(state["history"])[:, -1], np.float32(seen))
+  over = ({**state, "scale": state["scale"] * 4} if gemms == 1 else
+          tuple({**s, "scale": s["scale"] * 4} for s in state))
+  y, grads, _ = run(over)[0]
+  finite = all(np.isfinite(np.asarray(a, np.float32)).all() for a in (y, *grads))
+  return state, bool(ok and finite)
+
+
+def _bench(runner, case, provider, args, kwargs, ct, recipe, state=None, iters=20):
   jax = runner.jax
   arrays = tuple(args[i] for i in _array_positions(args))
   times = {}
-  for p in (provider, "native"):
+  for name, its_recipe, its_state in ((provider, recipe, state), ("native", None, None)):
     # A new function per provider: jit caches traces by function object.
-    fb = runner._forward_backward(case, kwargs, args)
-    f, _, _ = runner.traced(p, lambda: jax.jit(fb).lower(arrays, ct).compile())
+    fb = runner._forward_backward(case, kwargs, args, stateful=its_state is not None)
+    extra = () if its_state is None else (its_state,)
+    f, _, _ = runner.traced(
+        name, lambda: jax.jit(fb).lower(arrays, ct, *extra).compile(), its_recipe)
     for _ in range(3):
-      jax.block_until_ready(f(arrays, ct))
+      jax.block_until_ready(f(arrays, ct, *extra))
     samples = []
     for _ in range(iters):
       t0 = time.perf_counter()
-      jax.block_until_ready(f(arrays, ct))
+      jax.block_until_ready(f(arrays, ct, *extra))
       samples.append(time.perf_counter() - t0)
-    times[p] = float(np.median(samples)) * 1e3
+    times[name] = float(np.median(samples)) * 1e3
   return {"ms": times[provider], "native_ms": times["native"],
           "speedup": times["native"] / times[provider]}
 
 
-def _mpmd(runner, case, provider, args, kwargs, devices):
+def _mpmd(runner, case, provider, args, kwargs, devices, recipe=None):
   """The op inside stage 0 of a 2-stage train step; SGD(1) recovers gradients."""
   jax, jnp = runner.jax, runner.jnp
   import optax  # pylint: disable=g-import-not-at-top
@@ -331,7 +411,7 @@ def _mpmd(runner, case, provider, args, kwargs, devices):
   x_sh = NamedSharding(meshes[0], P(None, jt_mpmd.DATA_AXIS))
   t_sh = NamedSharding(meshes[1], P(None, jt_mpmd.DATA_AXIS))
 
-  def run(p):
+  def run(p, recipe=None):
     def build():
       step = jt_mpmd.make_train_step([stage0, stage1], opt)
       scalar = NamedSharding(meshes[1], P())
@@ -342,20 +422,25 @@ def _mpmd(runner, case, provider, args, kwargs, devices):
                               jax.device_put(xs, x_sh), jax.device_put(ts, t_sh))
       grads = jax.tree.map(lambda a, b: np.asarray(a) - np.asarray(b), params, new)
       return float(loss), jax.tree.leaves(grads)
-    return runner.traced(p, build)
+    return runner.traced(p, build, recipe)
 
-  (loss, grads), sel, reason = run(provider)
+  result, sel, reason = run(provider, recipe)
   if sel is None:
     return {"status": "skip", "reason": reason}
+  loss, grads = result
   (loss_n, grads_n), _, _ = run("native")
   err = max([_rel(loss, loss_n)] + [_rel(a, b) for a, b in zip(grads, grads_n)])
-  ok = err <= max(TOLERANCE.get(provider, 0.0) * GEMMS.get(case.op, 1), 3e-2)
+  ok = err <= max(TOLERANCE.get(recipe, 0.0) * GEMMS.get(case.op, 1), 3e-2)
   return {"status": "pass" if ok else "FAIL", "kernel_origin": sel.kernel_origin,
           "loss": loss, "native_loss": loss_n, "grad_err": err}
 
 
+def _who(row) -> str:
+  return row["provider"] + (f" {row['recipe']}" if row.get("recipe") else "")
+
+
 def _format(row) -> str:
-  head = f"{row['op']:9s} {row['case']:15s} {row['provider']:11s} {row['mode']:7s} {row['status']:5s}"
+  head = f"{row['op']:9s} {row['case']:15s} {_who(row):15s} {row['mode']:7s} {row['status']:5s}"
   if row["status"] in ("skip", "ERROR"):
     return f"{head}  {row['reason']}"
   if row["mode"] == "mpmd":
@@ -363,6 +448,8 @@ def _format(row) -> str:
             f"grads within {row['grad_err']:.1e}  [{row['kernel_origin']}]")
   text = (f"{head}  fwd {row['fwd_err']:.1e} (native {row['native_fwd_err']:.1e}), "
           f"grad {row['grad_err']:.1e} (native {row['native_grad_err']:.1e})")
+  if "state_ok" in row:
+    text += ", state " + ("ok" if row["state_ok"] else "WRONG")
   if "ms" in row:
     text += f", {row['ms']:.2f} ms vs native {row['native_ms']:.2f} ms ({row['speedup']:.2f}x)"
   return f"{text}  [{row['kernel_origin']}]"
@@ -377,8 +464,8 @@ def speedups(rows) -> list[dict]:
   timed = [r for r in rows if r.get("mode") == "bench" and r.get("status") == "pass" and "ms" in r]
   groups = {}
   for r in timed:
-    groups.setdefault((r["provider"], None), []).append(r)
-    groups.setdefault((r["provider"], r["op"]), []).append(r)
+    groups.setdefault((_who(r), None), []).append(r)
+    groups.setdefault((_who(r), r["op"]), []).append(r)
   out = []
   for (provider, op), rs in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")):
     out.append({
@@ -390,7 +477,8 @@ def speedups(rows) -> list[dict]:
   return out
 
 
-def run(providers, modes, *, quick=False, ops_filter=None, cases_filter=None, out=None) -> list[dict]:
+def run(providers, modes, *, quick=False, ops_filter=None, cases_filter=None, out=None,
+        recipe=None) -> list[dict]:
   import jax  # pylint: disable=g-import-not-at-top
 
   runner = _Runner()
@@ -403,15 +491,17 @@ def run(providers, modes, *, quick=False, ops_filter=None, cases_filter=None, ou
       continue
     for provider in providers:
       for mode in modes:
-        if mode in ("sharded", "manual", "mpmd") and len(devices) < (8 if mode == "mpmd" else 4):
+        if mode in _SPREAD and len(devices) < (8 if mode == "mpmd" else 4):
+          continue
+        if (recipe or mode in ("fsdp_k", "fsdp_n")) and case.op not in QUANTIZED:
           continue
         try:
-          row = _compare(runner, case, provider, mode, np.random.default_rng(0), devices)
+          row = _compare(runner, case, provider, mode, np.random.default_rng(0), devices, recipe)
         except Exception as e:  # pylint: disable=broad-exception-caught
           message = str(e).strip().splitlines()
           reason = next((l for l in reversed(message) if "Error" in l), message[-1] if message else "")
-          row = {"op": case.op, "case": case.name, "provider": provider, "mode": mode,
-                 "status": "ERROR", "reason": f"{type(e).__name__}: {reason[:300]}"}
+          row = {"op": case.op, "case": case.name, "provider": provider, "recipe": recipe,
+                 "mode": mode, "status": "ERROR", "reason": f"{type(e).__name__}: {reason[:300]}"}
         rows.append(row)
         print(_format(row), flush=True)
         if out:
@@ -425,7 +515,9 @@ def main(argv=None):
                                    formatter_class=argparse.RawDescriptionHelpFormatter)
   parser.add_argument("--platform", default="rocm", choices=["cpu", "rocm"])
   parser.add_argument("--providers", default="te,aiter")
-  parser.add_argument("--modes", default="single,vmap,sharded,mpmd")
+  parser.add_argument("--recipe", default=None, choices=sorted(TOLERANCE),
+                      help="Quantize the calls of linear and swiglu by this recipe.")
+  parser.add_argument("--modes", default="single,vmap,sharded,fsdp_k,fsdp_n,mpmd")
   parser.add_argument("--ops", default="", help="Comma-separated ops; default all.")
   parser.add_argument("--cases", default="", help="Comma-separated case names; default all.")
   parser.add_argument("--quick", action="store_true", help="Only the small cases.")
@@ -443,10 +535,10 @@ def main(argv=None):
   out = open(args.out, "a") if args.out else None
   rows = run(args.providers.split(","), modes, quick=args.quick,
              ops_filter=set(filter(None, args.ops.split(","))),
-             cases_filter=set(filter(None, args.cases.split(","))), out=out)
+             cases_filter=set(filter(None, args.cases.split(","))), out=out, recipe=args.recipe)
   failed = [r for r in rows if r["status"] in ("FAIL", "ERROR")]
   for s in speedups(rows):
-    print(f"speedup {s['provider']:11s} {s['op']:9s} over {s['cases']} shapes: geomean "
+    print(f"speedup {s['provider']:15s} {s['op']:9s} over {s['cases']} shapes: geomean "
           f"{s['geomean']:.2f}x, time-weighted {s['time_weighted']:.2f}x "
           f"({s['min']:.2f}-{s['max']:.2f}x)")
     if out:

@@ -73,6 +73,17 @@ def test_resume_after_a_synthetic_warmup_is_exact(tmp_path):
     assert resumed[step] == full[step], (step, resumed[step], full[step])
 
 
+def test_fp8_delayed_resume_is_exact(tmp_path):
+  flags = (*DP, "--quantization=fp8_delayed")
+  full, _ = _train(tmp_path / "full", tmp_path / "full.jsonl", *flags)
+  assert (tmp_path / "full" / "3" / "delayed_state").is_dir()
+  # A state that did not resume would scale steps 3 to 5 otherwise.
+  for name, extra in (("resumed", ()), ("warm", ("--synthetic_warmup=2",))):
+    resumed = _resume(tmp_path, name, *flags, *extra)
+    for step in (3, 4, 5):
+      assert resumed[step] == full[step], (name, step, resumed[step], full[step])
+
+
 def test_restore_into_fsdp(tmp_path):
   full, resumed = _resume_from_step_3(tmp_path, "fsdp")
   for step in (3, 4, 5):

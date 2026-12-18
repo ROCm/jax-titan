@@ -1,6 +1,6 @@
 # Quantized recipes: JAX-Titan against MaxText (2026-11-12, 8x MI350X)
 
-JAX-Titan's `xla_fp8`, `xla_mxfp8` and `xla_mxfp4` providers against the
+JAX-Titan's recipes `fp8`, `mxfp8` and `mxfp4` on the backend `xla` against the
 recipes of MaxText they follow, on Llama 3.1 8B: throughput on one GPU and
 with FSDP over 8 GPUs, and the loss of a 500-step training from scratch. The
 JAX-Titan numbers are new runs, with rows in
@@ -34,8 +34,8 @@ measurements on the same node and were not run again.
 | Model | JAX-Titan's Llama 3.1 8B, vocabulary 128,256 | MaxText Llama3-8B | MaxText Llama3-8B, vocabulary 151,936 |
 | Data | WikiText-103, Llama 3 tokenizer | synthetic | C4, Qwen3 tokenizer |
 | BF16 | native JAX | no quantization | the same |
-| Scalar FP8 | `xla_fp8`: per-tensor, scale from the current tensor | `quantization=fp8`: per-tensor, delayed scaling over the last 1024 maxima | the same |
-| MXFP8, MXFP4 | `xla_mxfp8`, `xla_mxfp4`: `jax.nn.scaled_dot_general` | `jax_mxfp8`, `jax_mxfp4`: the same call and configuration | the same |
+| Scalar FP8 | `fp8`: per-tensor, scale from the current tensor | `quantization=fp8`: per-tensor, delayed scaling over the last 1024 maxima | the same |
+| MXFP8, MXFP4 | `mxfp8`, `mxfp4`: `jax.nn.scaled_dot_general` | `jax_mxfp8`, `jax_mxfp4`: the same call and configuration | the same |
 
 No XLA in this comparison has the swizzled scale layout chosen or any later
 MX performance work: every hipBLASLt MX GEMM takes the natural scale layout.
@@ -157,15 +157,19 @@ dequantized.
 ## Reproduction
 
 ```bash
-# Throughput, one GPU and FSDP over 8 (add --ops for a quantized recipe)
+# Throughput, one GPU and FSDP over 8 (add --quantization for a quantized recipe)
 python -m jax_titan.trainer.train --microbatches=1 --microbatch_size=8 --steps=40
 python -m jax_titan.trainer.train --microbatches=8 --microbatch_size=8 --steps=40 \
-    --ops=linear=xla_mxfp8,swiglu=xla_mxfp8
+    --quantization=mxfp8
 
 # Loss
 python -m jax_titan.trainer.train --microbatches=8 --microbatch_size=2 --steps=500 \
-    --lr=1e-4 --warmup_steps=50 --eval_every=100 --ops=linear=xla_mxfp4,swiglu=xla_mxfp4
+    --lr=1e-4 --warmup_steps=50 --eval_every=100 --quantization=mxfp4
 ```
+
+The runs wrote the provider names of the time,
+`--ops=linear=xla_<recipe>,swiglu=xla_<recipe>`, which `--quantization=<recipe>`
+replaced with the same training-step programs, compared on CPU.
 
 MX runs with FSDP need `--step_timeout=0` and, in `XLA_FLAGS`,
 `--xla_gpu_executable_terminate_timeout` and

@@ -170,7 +170,7 @@ def test_mllog_refuses_hyperparameters_the_run_does_not_use():
   bench, argv, hparams = run.prepare(config, data_dir="/data", seed=1)
   listener = run.listener(config, bench, hparams, config_filename=CONFIG.name)
   args = _args(argv + ["--adam_eps=1e-8", "--lr_schedule=cosine", "--eval_every=100",
-                       "--target_eval_loss=3.4", "--ops=attention=te,linear=te_fp8"])
+                       "--target_eval_loss=3.4", "--ops=attention=te", "--quantization=fp8"])
   with pytest.raises(ValueError) as error:
     listener({"event": "start", "time": 1.0, "main_start": 0.0, "num_devices": 8,
               "args": args})

@@ -24,7 +24,8 @@ Backends (flags are added to $XLA_FLAGS, so later ones win):
   xla_autotune         level 4, Triton GEMMs off: XLA times hipBLASLt's candidates
   xla_triton           level 4, Triton GEMMs only, with the exhaustive tiling search
   xla_auto             level 4, XLA picks between Triton and hipBLASLt
-  ops:PROVIDER         JAX-Titan's `linear` op from PROVIDER (MK,KN problems only)
+  ops:BACKEND[:RECIPE] JAX-Titan's `linear` op with BACKEND first, quantized by RECIPE
+                       when given (ops:xla:mxfp8; MK,KN problems only)
   triton_gemm          AITER's Triton BF16 GEMM through jax-triton, reading either
                        operand transposed in place, with AITER's tiles for the shape
   jax_aiter            JAX-AITER's BF16 ASM GEMM, a [M,K] times b [N,K] transposed;
@@ -129,7 +130,10 @@ def _worker(spec_path: str, backend: str, out_path: str, iters: int, rounds: int
   provider = backend.split(":", 1)[1] if backend.startswith("ops:") else None
   if provider:
     from jax_titan import ops  # pylint: disable=g-import-not-at-top
-    ops.set_policy(f"linear={provider}")
+    from jax_titan.ops import delayed  # pylint: disable=g-import-not-at-top
+    provider, _, recipe = provider.partition(":")
+    ops.set_policy(ops.Policy({"linear": (provider,)}, recipe=recipe or None,
+                              default_region=("gemm",)))
   direct = backend in DIRECT
   results = []
   for spec in json.loads(pathlib.Path(spec_path).read_text()):
@@ -156,7 +160,9 @@ def _worker(spec_path: str, backend: str, out_path: str, iters: int, rounds: int
     ws = [jax.random.normal(keys[2 * i + 1], b_shape, jnp.float32).astype(dtype) for i in range(sets)]
     x0, w0 = xs[0], ws[0]
     if provider:
-      fn = jax.jit(lambda x, w: ops.linear(x, w))
+      # fp8_delayed is timed with a new state.
+      state = {"state": delayed.new()} if recipe == "fp8_delayed" else {}
+      fn = jax.jit(lambda x, w: ops.linear(x, w, name="gemm", **state))
     elif direct:
       call, rec["transposes"], prepare = _direct(backend, a_layout, b_layout)
       fn = jax.jit(call)

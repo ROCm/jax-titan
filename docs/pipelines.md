@@ -112,12 +112,12 @@ axis's size.
 
 ## Checkpoints
 
-`--checkpoint_dir=DIR` saves parameters and optimizer state with Orbax after
-the last step, and every `--checkpoint_every` steps; rerunning the same
-command resumes from the latest checkpoint in `DIR`, including the data
-position. Each stage's state is saved from, and restored onto, its own
-device mesh. Restoring places arrays on the tensor placements of the current
-command.
+`--checkpoint_dir=DIR` saves parameters and optimizer state, and the state of
+`--quantization=fp8_delayed`, with Orbax after the last step, and every
+`--checkpoint_every` steps; rerunning the same command resumes from the latest
+checkpoint in `DIR`, including the data position. Each stage's state is saved
+from, and restored onto, its own device mesh. Restoring places arrays on the
+tensor placements of the current command.
 
 A checkpoint records the model's configuration, and a run that resumes with
 another one is refused, with the fields that differ. It also records the
@@ -183,6 +183,19 @@ A checkpoint of that version is converted once with `convert_checkpoint`
 ([Checkpoints](#checkpoints)), which prints the stages of every step it
 converts. A seed gives other initial weights than it did in that version, and
 the same weights for every cut of a model into stages.
+
+Quantized GEMMs were operator providers of `--ops` before `--quantization`
+set the recipe apart from the backend
+([design/quantization.md](design/quantization.md#34-the-earlier-provider-names)).
+The earlier names are refused, with the new form in the message:
+
+| Earlier command | Now |
+|---|---|
+| `--ops=linear=xla_fp8,swiglu=xla_fp8` | `--quantization=fp8` |
+| `--ops=linear=xla_mxfp8,swiglu=xla_mxfp8` | `--quantization=mxfp8` |
+| `--ops=linear=xla_mxfp4,swiglu=xla_mxfp4` | `--quantization=mxfp4` |
+| `--ops=linear=te_fp8,swiglu=te_fp8` | `--quantization=fp8 --ops=linear=te,swiglu=te` |
+| `--ops=linear=te_mxfp8,swiglu=te_mxfp8` | `--quantization=mxfp8 --ops=linear=te,swiglu=te` |
 
 ## Results (2026-11-05, 8x MI355X)
 
@@ -345,8 +358,8 @@ rows are in [results/2026-11-06](results/2026-11-06) and
 | rms_norm | TE (not offered) | pass | wrong forward and gradient | wrong weight gradient | pass | wrong weight gradient | 0.72x |
 | swiglu | `aiter` (SiLU-and-mul) | pass | pass | pass | pass | pass | 0.94x |
 | linear | `te`, `aiter` (BF16) | pass | no batching rule | pass | pass | pass | 0.93-1.05x |
-| linear, swiglu | `te_fp8`, `te_mxfp8` | pass (FP8 error) | broken batching rule | pass | pass | pass | 0.6-1.3x |
-| linear, swiglu | `aiter_mxfp4` | wrong (uncorrelated output) | | wrong | wrong | wrong | |
+| linear, swiglu | `te`, recipes `fp8`, `mxfp8` (its gradient then in E5M2) | pass (FP8 error) | broken batching rule | pass | pass | pass | 0.6-1.3x |
+| linear, swiglu | `aiter`'s MXFP4 GEMMs, which no recipe takes | wrong (uncorrelated output) | | wrong | wrong | wrong | |
 | rms_norm | `triton` (AITER Triton) | pass | no batching rule | pass | pass | pass | 0.68x |
 | rope | `triton` (AITER Triton) | pass | no batching rule | pass | pass | pass | 0.94x |
 | swiglu | `triton` (AITER SiLU-and-mul) | pass | no batching rule | pass | pass | pass | 0.96x |
@@ -354,7 +367,9 @@ rows are in [results/2026-11-06](results/2026-11-06) and
 | swiglu | `gluon` (three Gluon GEMMs) | pass | no batching rule | pass | pass | pass | 0.50x |
 
 Providers decline what failed (vmap cases, and JAX-AITER attention in a
-process with TE), so those calls fall back to native. The FP8 and MXFP8
+process with TE), so those calls fall back to native; a GEMM that a recipe of
+`--quantization` covers stops the run instead
+([design/quantization.md](design/quantization.md#33-a-linear-layer-the-recipe-cannot-run-on)). The FP8 and MXFP8
 GEMMs are within 3.7-3.8% of BF16 per GEMM and 6.7% for SwiGLU's three.
 
 Training with the same layouts and batches as above:
@@ -366,8 +381,8 @@ Training with the same layouts and batches as above:
 | Llama 3.1 8B, 2 stages | per step (shard_map) | native | 1.688 s | 38.8k tokens/s | 9.1% |
 | Llama 3.1 8B, 2 stages | per step (shard_map) | `attention=te` | 1.491 s | 44.0k tokens/s | 10.3% |
 | Llama 3.1 8B, 2 stages | per step (shard_map) | `attention=aiter` | 1.529 s | 42.9k tokens/s | 10.0% |
-| Llama 3.1 8B, 2 stages | per step (shard_map) | `attention=te` + `te_fp8` GEMMs | 1.676 s | 39.1k tokens/s | 9.1% |
-| Llama 3.1 8B, 2 stages | per step (shard_map) | `attention=te` + `te_mxfp8` GEMMs | 1.747 s | 37.5k tokens/s | 8.7% |
+| Llama 3.1 8B, 2 stages | per step (shard_map) | `attention=te` + TE's `fp8` GEMMs | 1.676 s | 39.1k tokens/s | 9.1% |
+| Llama 3.1 8B, 2 stages | per step (shard_map) | `attention=te` + TE's MXFP8 GEMMs, gradient in E5M2 | 1.747 s | 37.5k tokens/s | 8.7% |
 | Llama 3.1 8B, 2 stages | per step (shard_map) | native, 2026-11-07 | 1.689 s | 38.8k tokens/s | 9.0% |
 | Llama 3.1 8B, 2 stages | per step (shard_map) | `rms_norm=triton,rope=triton,swiglu=triton` | 1.696 s | 38.6k tokens/s | 9.0% |
 | Llama 3.1 8B, 2 stages | per step (shard_map) | `linear=gluon,swiglu=gluon` | 2.372 s | 27.6k tokens/s | 6.4% |
@@ -410,8 +425,8 @@ Training with the same layouts and batches as above:
 
 ## Quantized GEMMs compiled by XLA (2026-11-11, 8x MI350X)
 
-`xla_fp8`, `xla_mxfp8` and `xla_mxfp4` quantize `linear` and the three GEMMs
-of `swiglu` in JAX and leave the kernels to XLA, which runs each GEMM on
+The backend `xla`, with `--quantization=fp8`, `mxfp8` or `mxfp4`, quantizes
+`linear` and the three GEMMs of `swiglu` in JAX and leaves the kernels to XLA, which runs each GEMM on
 hipBLASLt or on its Triton GEMMs: per-tensor current-scaling FP8 (E4M3
 operands, E5M2 gradients), and MaxText's `jax_mxfp8` and `jax_mxfp4` recipes
 through `jax.nn.scaled_dot_general` (E4M3 or E2M1 data in blocks of 32 with an
@@ -420,18 +435,21 @@ library. These runs check that the recipes are correct. They ran on 8x
 MI350X with the stack of the 2026-11-05 results, whose XLA has no swizzled MX
 scale layout, one run per configuration, and they are not a performance
 comparison with the MI355X tables above. Rows are in
-[results/2026-11-11](results/2026-11-11).
+[results/2026-11-11](results/2026-11-11). They ran with the provider names of
+the time, `--ops=linear=xla_<recipe>,swiglu=xla_<recipe>`, which
+`--quantization=<recipe>` replaced with the same training-step programs,
+compared on CPU.
 
-The MX recipe, and how to turn it on and check its kernels, is in
-[mx_quantization.md](mx_quantization.md). The comparison with MaxText's
+How to turn a recipe on, what it needs and what it runs with is in
+[quantization.md](quantization.md). The comparison with MaxText's
 recipes, in throughput and in loss, is in
 [quantization_vs_maxtext.md](quantization_vs_maxtext.md).
 
 | Op | Provider | One GPU | vmap | Sharded | shard_map | MPMD step | Forward plus backward |
 |---|---|---|---|---|---|---|---|
-| linear, swiglu | `xla_fp8` | pass (FP8 error) | pass | pass | pass | pass | 1.11-1.30x |
-| linear, swiglu | `xla_mxfp8` | pass (MXFP8 error) | pass | pass | pass | pass | 0.62-0.85x |
-| linear, swiglu | `xla_mxfp4` | pass (MXFP4 error) | pass | pass | pass | pass | 0.17-0.96x |
+| linear, swiglu | `xla`, recipe `fp8` | pass (FP8 error) | pass | pass | pass | pass | 1.11-1.30x |
+| linear, swiglu | `xla`, recipe `mxfp8` | pass (MXFP8 error) | pass | pass | pass | pass | 0.62-0.85x |
+| linear, swiglu | `xla`, recipe `mxfp4` | pass (MXFP4 error) | pass | pass | pass | pass | 0.17-0.96x |
 
 One GPU and the timings are from an MI350X at the Llama 3.1 8B shapes; vmap,
 Sharded, shard_map and the MPMD step ran on 8 CPU devices at the small shapes
@@ -442,12 +460,12 @@ and 16% and 16% with MXFP4; `swiglu`, with three GEMMs, 1.6 to 1.9 times that.
 Llama 3.1 8B with FSDP over 8 GPUs, 8 sequences of 2,048 tokens per GPU and
 step, WikiText-103, 40 steps:
 
-| `--ops` | Tokens/s per GPU | vs BF16 | First step | Peak HBM per GPU | Loss at step 39 |
+| `--quantization` | Tokens/s per GPU | vs BF16 | First step | Peak HBM per GPU | Loss at step 39 |
 |---|---|---|---|---|---|
-| native (BF16) | 9,786 | | 14 s | 42.6 GiB | 7.427 |
-| `linear=xla_fp8,swiglu=xla_fp8` | 11,208 | 1.15x | 12 s | 42.2 GiB | 7.407 |
-| `linear=xla_mxfp8,swiglu=xla_mxfp8` | 9,581 | 0.98x | 479 s | 44.6 GiB | 7.440 |
-| `linear=xla_mxfp4,swiglu=xla_mxfp4` | 10,132 | 1.04x | 2,170 s | 42.4 GiB | 7.398 |
+| none (BF16) | 9,786 | | 14 s | 42.6 GiB | 7.427 |
+| `fp8` | 11,208 | 1.15x | 12 s | 42.2 GiB | 7.407 |
+| `mxfp8` | 9,581 | 0.98x | 479 s | 44.6 GiB | 7.440 |
+| `mxfp4` | 10,132 | 1.04x | 2,170 s | 42.4 GiB | 7.398 |
 
 - **Every projection GEMM runs on quantized data**, read from XLA's optimized
   HLO: with FP8 on hipBLASLt's and Triton's FP8 GEMMs, with MXFP8 on hipBLASLt
@@ -461,7 +479,7 @@ step, WikiText-103, 40 steps:
   `--xla_gpu_first_collective_call_terminate_timeout_seconds` and
   `--xla_gpu_executable_terminate_timeout` are raised (to 3600 here) and the
   trainer runs with `--step_timeout=0`.
-- **`xla_mxfp8` cannot train on CPU:** `jax.nn.scaled_dot_general` gives an
+- **`mxfp8` cannot train on CPU:** `jax.nn.scaled_dot_general` gives an
   all-zero block the E8M0 scale 2^-127, a float32 subnormal that XLA:CPU
   flushes to zero, so the block divides 0 by 0. A train step has such blocks;
   in causal attention, for example, the query gradient of the first token is

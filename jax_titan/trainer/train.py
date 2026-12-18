@@ -17,6 +17,10 @@ Ideogram 4, `maxdiffusion:ideogram4` and Command A+ take a pipeline with data
 parallelism inside; FLUX.1 and the models of other repositories run on one
 device mesh, with FSDP or data parallelism (see docs/pipelines.md).
 
+`--quantization` computes the GEMMs of the model's linear layers in 8 or 4
+bits, those of its default region unless `--quantization_include` and
+`--quantization_exclude` say otherwise (docs/quantization.md).
+
 With `--checkpoint_dir`, training resumes from the latest checkpoint there.
 """
 
@@ -83,6 +87,24 @@ def parse_args(argv=None):
       help="Operator providers per op, e.g. 'attention=te,rms_norm=aiter:te' "
       "(see jax_titan.ops); 'stageN.op=...' overrides one stage. Default: "
       "native JAX everywhere.",
+  )
+  parser.add_argument(
+      "--quantization", default="", choices=["fp8", "fp8_delayed", "mxfp8", "mxfp4"],
+      help="The recipe of the GEMMs of the linear layers in the region: fp8 (E4M3, the gradient "
+      "in E5M2, a scale for each tensor), fp8_delayed (the same, each scale from the amaxes of "
+      "the last 1,024 steps; Llama without a pipeline), mxfp8 (E4M3) or mxfp4 (E2M1), both "
+      "with an E8M0 scale for each block of 32 values. They run on xla unless --ops names "
+      "other backends for linear and swiglu. Default: BF16. JAX-Titan's own models only.",
+  )
+  parser.add_argument(
+      "--quantization_include", default="",
+      help="Comma-separated linear layers added to the model's default region: a name (attn.o), "
+      "a prefix of names (attn), stageN.name for one stage, or stageN for all of a stage.",
+  )
+  parser.add_argument(
+      "--quantization_exclude", default="",
+      help="Comma-separated linear layers taken out of the region, which compute in BF16; "
+      "entries as for --quantization_include.",
   )
   parser.add_argument(
       "--pipeline_parallel", type=int, default=1,
@@ -428,7 +450,6 @@ def main(argv=None, listeners=()):
       device_kind=devices[0].device_kind, jax_version=jax.__version__, args=vars(args),
   )
 
-  ops.set_policy(args.ops)
   decay_steps = (args.lr_decay_steps
                  or max(args.steps, args.warmup_steps + 1) - args.warmup_steps)
   lr = schedules.SCHEDULES[args.lr_schedule](args.lr, args.warmup_steps, decay_steps,
@@ -453,6 +474,8 @@ def main(argv=None, listeners=()):
   description = parallelism.describe()
   if args.ops:
     description += f" | ops {args.ops}"
+  if args.quantization:
+    description += f" | quantization {args.quantization}"
   print(
       f"jax {jax.__version__} | {len(devices)} x {devices[0].device_kind} | "
       f"{args.model} ({work.num_params / 1e9:.2f}B params) | {description}",
@@ -546,10 +569,32 @@ def main(argv=None, listeners=()):
     print(f"initialized params and optimizer state in {state_s:.1f}s", flush=True)
   log.event("state", seconds=state_s, restored_step=start)
   frozen = (layout.frozen(),) if layout.frozen else ()
+  # The weights whose linear layers keep a state under fp8_delayed, by stage: a checkpoint
+  # holds the state of the linear layers in its run's region.
+  delayed_keys = ([sorted(s) for s in layout.abstract_delayed_state]
+                  if layout.init_delayed_state else None)
+  restore_delayed = bool(layout.init_delayed_state and start
+                         and ckpt.meta(start).get("delayed_state_keys") == delayed_keys)
+  if layout.init_delayed_state and start and not restore_delayed:
+    print("fp8_delayed: the checkpoint holds no state for these linear layers, so it starts "
+          "new", flush=True)
+
+  def delayed_at_start():
+    """The state of fp8_delayed that the run starts with, as the step takes it: none under
+    another recipe."""
+    if not layout.init_delayed_state:
+      return ()
+    if restore_delayed:
+      return (ckpt.restore_delayed_state(start, layout.abstract_delayed_state),)
+    return (layout.init_delayed_state(),)
+
+  delayed = delayed_at_start()
 
   t0 = time.time()
   ops.reset_selections()
-  lowered = layout.step.lower(params, opt_states, *frozen, layout.input_spec, layout.target_spec)
+  lowered = layout.step.lower(params, opt_states, *delayed, *frozen, layout.input_spec,
+                              layout.target_spec)
+  ops.check_region()
   t1 = time.time()
   compiled = lowered.compile()
   t2 = time.time()
@@ -624,6 +669,11 @@ def main(argv=None, listeners=()):
           raise ValueError(f"{eval_path} has token ids beyond the vocabulary")
         eval_batches = [held_out.next(eval_batch) for _ in range(num_eval)]
   log.event("data", seconds=time.time() - t0)
+  if args.quantization and (eval_batches or load_eval):
+    # A validation batch of another size than a step's may hold a linear layer that the recipe
+    # cannot run on: trace the evaluation step before training, not at the first validation.
+    first = eval_batches[0] if eval_batches else np.zeros((eval_batch, seq + 1), np.int32)
+    layout.eval_step.lower(params, *delayed, *frozen, *layout.put_batch(first))
 
   def meta(step):
     return {
@@ -631,6 +681,7 @@ def main(argv=None, listeners=()):
         "stages": checkpoint.stage_sizes(layout.abstract_state[0]),
         "data": {"seed": args.seed, "step": step}, "ops": selected,
         **({"frozen_from": frozen_from} if layout.frozen else {}),
+        **({"delayed_state_keys": delayed_keys} if layout.init_delayed_state else {}),
     }
 
   profile = [int(s) for s in args.profile_steps.split(":")] if args.profile_steps else None
@@ -657,11 +708,12 @@ def main(argv=None, listeners=()):
       return layout.put_batch(rng.integers(0, work.vocab_size, (batch, seq + 1), dtype=np.int32))
 
     for _ in range(args.synthetic_warmup):
-      params, opt_states, _, _ = compiled(params, opt_states, *frozen, *synthetic(num_mb * mb))
+      params, opt_states, *delayed, _, _ = compiled(
+          params, opt_states, *delayed, *frozen, *synthetic(num_mb * mb))
     if load_eval or eval_batches:
       placed = synthetic(eval_batch)
-      compiled_eval = layout.eval_step.lower(params, *frozen, *placed).compile()
-      jax.block_until_ready(compiled_eval(params, *frozen, *placed))
+      compiled_eval = layout.eval_step.lower(params, *delayed, *frozen, *placed).compile()
+      jax.block_until_ready(compiled_eval(params, *delayed, *frozen, *placed))
     jax.block_until_ready((params, opt_states))
     # The warm-up changed the state: start again from the initial or restored one.
     params = opt_states = None
@@ -669,6 +721,7 @@ def main(argv=None, listeners=()):
       (params, opt_states), _ = ckpt.restore(start, layout.abstract_state)
     else:
       params, opt_states = layout.init()
+    delayed = delayed_at_start()
     print(f"warmed up on {args.synthetic_warmup} synthetic steps in {time.time() - t0:.1f}s",
           flush=True)
     log.event("warmup", seconds=time.time() - t0, steps=args.synthetic_warmup)
@@ -685,8 +738,8 @@ def main(argv=None, listeners=()):
       if watchdog:
         watchdog.start(step)
       with jax.profiler.StepTraceAnnotation("train_step", step_num=step):
-        params, opt_states, loss, grad_norm = compiled(
-            params, opt_states, *frozen, tokens, targets)
+        params, opt_states, *delayed, loss, grad_norm = compiled(
+            params, opt_states, *delayed, *frozen, tokens, targets)
         loss, grad_norm = float(loss), float(grad_norm)
       if watchdog:
         watchdog.stop()
@@ -736,12 +789,13 @@ def main(argv=None, listeners=()):
         placed = [layout.put_batch(b) for b in eval_batches]
         compile_s = 0.0
         if compiled_eval is None:
-          compiled_eval = layout.eval_step.lower(params, *frozen, *placed[0]).compile()
+          compiled_eval = layout.eval_step.lower(params, *delayed, *frozen, *placed[0]).compile()
           compile_s = time.time() - t0
         t1 = time.time()
         # Every batch has eval_batch sequences of seq tokens, so the mean of the batch means
         # is the mean loss over every validation token.
-        eval_loss = float(np.mean([float(compiled_eval(params, *frozen, x, t)) for x, t in placed]))
+        eval_loss = float(np.mean(
+            [float(compiled_eval(params, *delayed, *frozen, x, t)) for x, t in placed]))
         eval_s = time.time() - t1
         reached = bool(args.target_eval_loss) and eval_loss <= args.target_eval_loss
         print(f"step {done:4d} | validation loss {eval_loss:.4f} over {len(placed)} batches "
@@ -752,7 +806,7 @@ def main(argv=None, listeners=()):
       if ckpt:
         t0 = time.time()
         force = step + 1 == args.steps or reached
-        if ckpt.save(step + 1, (params, opt_states), meta(step + 1), force=force):
+        if ckpt.save(step + 1, (params, opt_states), meta(step + 1), *delayed, force=force):
           blocking = time.time() - t0
           print(f"saved step {step + 1} in {blocking:.1f}s", flush=True)
           log.event("save", step=step + 1, blocking_s=blocking)

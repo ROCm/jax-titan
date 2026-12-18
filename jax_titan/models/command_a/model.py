@@ -271,7 +271,7 @@ def _rope_tables(cfg: CommandAConfig, tokens: int) -> tuple[np.ndarray, np.ndarr
 
 def _mlp(cfg: CommandAConfig, x: jax.Array, p: dict) -> jax.Array:
   """The routed experts and the shared MLP on the normed input, averaged."""
-  top, chosen = jax.lax.top_k(ops.linear(x, p["w_router"]), cfg.num_experts_per_tok)
+  top, chosen = jax.lax.top_k(ops.linear(x, p["w_router"], name="router"), cfg.num_experts_per_tok)
   share = jax.nn.sigmoid(top)
   share = share / jnp.sum(share, axis=-1, keepdims=True)
   # [batch, tokens, experts]: a token's share of each expert, zero for those not chosen.
@@ -280,7 +280,7 @@ def _mlp(cfg: CommandAConfig, x: jax.Array, p: dict) -> jax.Array:
   gate = jnp.einsum("bte,xef->btxf", x, p["w_gate"])
   up = jnp.einsum("bte,xef->btxf", x, p["w_up"])
   routed = jnp.einsum("btxf,xfe->bte", jax.nn.silu(gate) * up * share[..., None], p["w_down"])
-  shared = ops.swiglu(x, p["shared_gate"], p["shared_up"], p["shared_down"])
+  shared = ops.swiglu(x, p["shared_gate"], p["shared_up"], p["shared_down"], name="mlp")
   return (routed + shared) / 2
 
 
@@ -288,12 +288,12 @@ def _layer(cfg: CommandAConfig, h: jax.Array, p: dict, mask, cos, sin) -> jax.Ar
   b, s, _ = h.shape
   d = cfg.head_dim
   x = _layer_norm(h, p["norm"], cfg.layer_norm_eps)
-  q = ops.linear(x, p["wq"]).reshape(b, s, cfg.num_attention_heads, d)
-  k = ops.linear(x, p["wk"]).reshape(b, s, cfg.num_key_value_heads, d)
-  v = ops.linear(x, p["wv"]).reshape(b, s, cfg.num_key_value_heads, d)
+  q = ops.linear(x, p["wq"], name="attn.q").reshape(b, s, cfg.num_attention_heads, d)
+  k = ops.linear(x, p["wk"], name="attn.k").reshape(b, s, cfg.num_key_value_heads, d)
+  v = ops.linear(x, p["wv"], name="attn.v").reshape(b, s, cfg.num_key_value_heads, d)
   q, k = ops.rope(q, cos, sin), ops.rope(k, cos, sin)
   attn = ops.attention(q, k, v, causal=True, mask=mask).reshape(b, s, -1)
-  return h + ops.linear(attn, p["wo"]) + _mlp(cfg, x, p)
+  return h + ops.linear(attn, p["wo"], name="attn.o") + _mlp(cfg, x, p)
 
 
 def image_features(cfg: CommandAConfig, params: dict, pixels: jax.Array,
@@ -308,17 +308,17 @@ def image_features(cfg: CommandAConfig, params: dict, pixels: jax.Array,
   side, eps = size // patch, cfg.vision_layer_norm_eps
   x = pixels.astype(dtype).reshape(b * tiles, c, side, patch, side, patch)
   x = x.transpose(0, 2, 4, 1, 3, 5).reshape(b * tiles, side * side, c * patch * patch)
-  x = ops.linear(x, p["w_patch"]) + p["b_patch"] + p["positions"]
+  x = ops.linear(x, p["w_patch"], name="vision.patch") + p["b_patch"] + p["positions"]
 
   def body(x, w):
     y = _layer_norm(x, w["norm1"], eps, w["norm1_bias"])
-    q, k, v = ((ops.linear(y, w["w" + n]) + w["b" + n]).reshape(*y.shape[:2], heads, -1)
-               for n in "qkv")
+    q, k, v = ((ops.linear(y, w["w" + n], name=f"vision.attn.{n}") + w["b" + n])
+               .reshape(*y.shape[:2], heads, -1) for n in "qkv")
     attn = ops.attention(q, k, v, causal=False).reshape(y.shape)
-    x = x + ops.linear(attn, w["wo"]) + w["bo"]
+    x = x + ops.linear(attn, w["wo"], name="vision.attn.o") + w["bo"]
     y = _layer_norm(x, w["norm2"], eps, w["norm2_bias"])
-    y = jax.nn.gelu(ops.linear(y, w["w1"]) + w["b1"], approximate=True)
-    return x + ops.linear(y, w["w2"]) + w["b2"], None
+    y = jax.nn.gelu(ops.linear(y, w["w1"], name="vision.mlp.1") + w["b1"], approximate=True)
+    return x + ops.linear(y, w["w2"], name="vision.mlp.2") + w["b2"], None
 
   x, _ = jax.lax.scan(body, x, p["layers"])
   x = _layer_norm(x, p["final_norm"], eps, p["final_norm_bias"])
@@ -327,8 +327,8 @@ def image_features(cfg: CommandAConfig, params: dict, pixels: jax.Array,
   x = x.reshape(b * tiles, part, f, part, f, -1).transpose(0, 1, 3, 2, 4, 5)
   x = x.reshape(b * tiles, part * part, -1)
   w = {k: v.astype(dtype) for k, v in params["projector"].items()}
-  first, second = jnp.split(ops.linear(x, w["w1"]) + w["b1"], 2, axis=-1)
-  x = ops.linear(first * jax.nn.silu(second), w["w2"]) + w["b2"]
+  first, second = jnp.split(ops.linear(x, w["w1"], name="projector.1") + w["b1"], 2, axis=-1)
+  x = ops.linear(first * jax.nn.silu(second), w["w2"], name="projector.2") + w["b2"]
   return x.reshape(b, tiles * part * part, -1)
 
 
@@ -375,7 +375,7 @@ def hidden(cfg: CommandAConfig, layers: dict, h: jax.Array, valid: jax.Array | N
 def logits(cfg: CommandAConfig, params: dict, h: jax.Array) -> jax.Array:
   """The scores of every token of the vocabulary from the last layer's hidden states."""
   h = _layer_norm(h, params["final_norm"], cfg.layer_norm_eps)
-  return ops.linear(h, params["embed"].astype(h.dtype).T)
+  return ops.linear(h, params["embed"].astype(h.dtype).T, name="lm_head")
 
 
 def forward(cfg: CommandAConfig, params: dict, tokens: jax.Array, pixels: jax.Array | None = None,
@@ -422,6 +422,10 @@ class Model:
 
   logical_axes = staticmethod(logical_axes)
   decays = staticmethod(decays)
+  # The linear layers that a recipe of quantization covers unless the run says otherwise:
+  # attention and the shared MLP. router, lm_head, vision and projector compute in BF16; the
+  # routed experts are einsums, which no recipe reaches.
+  default_region = ("attn", "mlp")
 
   def __init__(self, config: CommandAConfig, *, num_stages: int = 1,
                layers: Sequence[int] | None = None, dtype=jnp.bfloat16, remat: bool = True,

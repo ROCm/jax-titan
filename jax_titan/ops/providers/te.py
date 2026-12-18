@@ -2,9 +2,12 @@
 
 `bf16()` gives fused attention and GEMMs. `mxfp8()` and `fp8()` give GEMMs
 (`linear`, and the three in `swiglu`) quantized with TE's stateless recipes:
-MXFP8 block scaling and per-tensor current scaling. TE's GEMMs and RMSNorm
-have no working batching rule, so they decline under jax.vmap; with
-gradients reduced per step they need `--per_device=shard_map`.
+MXFP8 block scaling, the gradient in E4M3 too, and per-tensor current scaling,
+the gradient in E5M2. `fp8_delayed()` gives them with TE's delayed scaling,
+from the state of each GEMM (`jax_titan.ops.delayed`), which TE updates and
+returns as its gradient. TE's GEMMs and RMSNorm have no working batching
+rule, so they decline under jax.vmap; with gradients reduced per step they
+need `--per_device=shard_map`.
 """
 
 import jax
@@ -16,6 +19,7 @@ from transformer_engine.jax import layernorm as te_layernorm
 from transformer_engine.jax import quantize as te_quantize
 from transformer_engine.jax import sharding as te_sharding
 
+from jax_titan.ops import delayed
 from jax_titan.ops import registry
 from jax_titan.ops.registry import Impl
 
@@ -88,12 +92,12 @@ def _rms_norm_supports(x, weight, eps):
   return None
 
 
-def _gemm(scaling_mode):
+def _gemm(scaling_mode, bwd_dtype=None):
   def linear(x, w):
     quantizers = (te_quantize.noop_quantizer_set if scaling_mode is None else
                   te_quantize.QuantizerFactory.create_set(
                       scaling_mode=scaling_mode, fwd_dtype=jnp.float8_e4m3fn,
-                      bwd_dtype=jnp.float8_e5m2))
+                      bwd_dtype=bwd_dtype))
     return te_dense.dense(x, w.astype(x.dtype), contracting_dims=((x.ndim - 1,), (0,)),
                           quantizer_set=quantizers)
   return linear
@@ -146,12 +150,16 @@ def bf16():
   }
 
 
-def _quantized(mode, origin, block):
+def _require_mode(mode):
   _require_gpu()
   supported, reason = te_quantize.is_scaling_mode_supported(mode)
   if not supported:
     raise RuntimeError(f"{mode.name} is not supported here: {reason}")
-  linear = _gemm(mode)
+
+
+def _quantized(mode, origin, block, bwd_dtype):
+  _require_mode(mode)
+  linear = _gemm(mode, bwd_dtype)
   return {
       "linear": Impl(linear, origin, _gemm_supports(block)),
       "swiglu": Impl(_swiglu(linear), origin, _gemm_supports(block)),
@@ -159,9 +167,39 @@ def _quantized(mode, origin, block):
 
 
 def mxfp8():
-  return _quantized(te_quantize.ScalingMode.MXFP8_1D_SCALING, "TE MXFP8 GEMM (hipBLASLt)", 32)
+  return _quantized(te_quantize.ScalingMode.MXFP8_1D_SCALING, "TE MXFP8 GEMM (hipBLASLt)", 32,
+                    jnp.float8_e4m3fn)
 
 
 def fp8():
   return _quantized(te_quantize.ScalingMode.CURRENT_TENSOR_SCALING,
-                    "TE FP8 current-scaling GEMM (hipBLASLt)", 16)
+                    "TE FP8 current-scaling GEMM (hipBLASLt)", 16, jnp.float8_e5m2)
+
+
+def _delayed_meta(state, row):
+  return te_quantize.QuantizeMeta(scale=state["scale"][row:row + 1],
+                                  amax_history=state["history"][row])
+
+
+def _delayed_linear(x, w, *, state):
+  quantizers = te_quantize.QuantizerFactory.create_set(
+      scaling_mode=te_quantize.ScalingMode.DELAYED_TENSOR_SCALING,
+      fwd_dtype=jnp.float8_e4m3fn, bwd_dtype=jnp.float8_e5m2,
+      quantize_meta_set=te_quantize.QuantizeMetaSet(
+          x=_delayed_meta(state, 0), kernel=_delayed_meta(state, 1),
+          grad=_delayed_meta(state, 2)))
+  return te_dense.dense(x, w.astype(x.dtype), contracting_dims=((x.ndim - 1,), (0,)),
+                        quantizer_set=quantizers)
+
+
+def _delayed_supports(x, *ws):
+  if registry.in_manual_computation():
+    return "inside a manual computation its amax would be one device's"
+  return _gemm_supports(16)(x, *ws)
+
+
+def fp8_delayed():
+  _require_mode(te_quantize.ScalingMode.DELAYED_TENSOR_SCALING)
+  origin = "TE FP8 delayed-scaling GEMM (hipBLASLt)"
+  return {"linear": Impl(_delayed_linear, origin, _delayed_supports),
+          "swiglu": Impl(delayed.swiglu(_delayed_linear), origin, _delayed_supports)}
