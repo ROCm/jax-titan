@@ -1,0 +1,381 @@
+"""JaxActorWorker, JAX-Titan as AtomRL's actor, on 8 CPU devices: the calls of
+AtomRL's controller on DataProtos, the update's loss against AtomRL's own, the
+weight exports and the checkpoints. Needs the maxtext extra, torch and AtomRL."""
+
+import importlib.util
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tomllib
+import types
+import urllib.request
+
+import numpy as np
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    any(importlib.util.find_spec(m) is None for m in ("maxtext", "torch", "atomrl")),
+    reason="needs the maxtext extra, torch and AtomRL")
+
+SMALL = {
+    "base_emb_dim": 64, "base_mlp_dim": 128, "base_num_query_heads": 4, "base_num_kv_heads": 2,
+    "head_dim": 16, "base_num_decoder_layers": 2, "vocab_size": 256, "dtype": "float32",
+    "weight_dtype": "float32", "matmul_precision": "highest",
+}
+ROWS, WIDTH = 6, 20
+LENGTHS = [20, 13, 7, 16, 9, 18]
+TEMPERATURE = 0.7
+GRPO = {"grpo": {"clip_ratio": 0.2, "kl_coeff": 0.05}, "kl_penalty": "low_var_kl",
+        "loss_agg_mode": "token-mean"}
+
+
+def _hf_config(cfg) -> dict:
+  return {
+      "architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "vocab_size": cfg.vocab_size,
+      "hidden_size": cfg.emb_dim, "intermediate_size": cfg.mlp_dim,
+      "num_hidden_layers": cfg.num_decoder_layers, "num_attention_heads": cfg.num_query_heads,
+      "num_key_value_heads": cfg.num_kv_heads, "head_dim": cfg.head_dim,
+      "rms_norm_eps": cfg.normalization_layer_epsilon, "rope_theta": float(cfg.rope_max_timescale),
+      "tie_word_embeddings": bool(cfg.logits_via_embedding), "max_position_embeddings": 4096,
+      "attention_bias": False, "torch_dtype": "float32",
+  }
+
+
+@pytest.fixture(scope="module")
+def model_dir(tmp_path_factory):
+  from jax_titan.models.adapters import maxtext as mt  # pylint: disable=g-import-not-at-top
+
+  path = tmp_path_factory.mktemp("qwen3")
+  (path / "config.json").write_text(json.dumps(_hf_config(mt.config("qwen3-8b", **SMALL))))
+  return path
+
+
+def _config(model_dir, **actor) -> dict:
+  return {
+      "policy": {"model_name": str(model_dir), "learning_rate": 1e-3, "lr_warmup_steps": 2,
+                 "max_total_sequence_length": 32, "max_token_len_per_gpu": 8,
+                 "max_grad_norm": 1.0, "seed": 0},
+      "algorithm": {"name": "grpo", "grpo": {"kl_coeff": 0.05}},
+      "controller": {"ray": {"ref_in_actor": True}},
+      "assembly": {"role_options": {"actor": {
+          "maxtext_model": "qwen3-8b", "random_init": True, "maxtext_overrides": SMALL, **actor}}},
+  }
+
+
+def _worker(config):
+  from jax_titan.rl.atomrl_worker import JaxActorWorker  # pylint: disable=g-import-not-at-top
+
+  worker = JaxActorWorker(0, 1, config)
+  assert worker.setup_distributed(0, 1, "127.0.0.1", 29500)
+  worker.init_model()
+  return worker
+
+
+@pytest.fixture(scope="module")
+def shared(model_dir):
+  """A worker the tests read without changing."""
+  worker = _worker(_config(model_dir))
+  yield worker
+  worker.cleanup()
+
+
+@pytest.fixture
+def fresh(model_dir):
+  worker = _worker(_config(model_dir))
+  yield worker
+  worker.cleanup()
+
+
+def _proto(tensors, meta=None):
+  import torch  # pylint: disable=g-import-not-at-top
+  from atomrl.core.protocol import DataProto  # pylint: disable=g-import-not-at-top
+
+  return DataProto(tensors={k: torch.from_numpy(np.asarray(v)) for k, v in tensors.items()},
+                   meta=dict(meta or {}))
+
+
+def _rollouts(seed=0):
+  """Left-padded sequences, and each one's response: all but its first third."""
+  rng = np.random.default_rng(seed)
+  ids = np.zeros((ROWS, WIDTH), np.int64)
+  mask = np.zeros((ROWS, WIDTH), np.int64)
+  response = np.zeros((ROWS, WIDTH - 1), np.float32)
+  for b, n in enumerate(LENGTHS):
+    ids[b, WIDTH - n:] = rng.integers(1, 256, n)
+    mask[b, WIDTH - n:] = 1
+    response[b, WIDTH - n + n // 3 - 1:] = 1  # entry j is about token j + 1
+  return ids, mask, response
+
+
+def _alone(worker, ids):
+  """Each sequence's log-probs and entropies with the model run on it alone."""
+  import jax  # pylint: disable=g-import-not-at-top
+
+  params = worker.policy.params
+  lp = np.zeros((ROWS, WIDTH - 1), np.float32)
+  ent = np.zeros((ROWS, WIDTH - 1), np.float32)
+  for b, n in enumerate(LENGTHS):
+    tokens = ids[b, WIDTH - n:].astype(np.int32)
+    logits, _ = worker.policy.logits_fn(params, tokens[None], np.arange(n)[None], np.ones((1, n)))
+    logp = np.asarray(jax.nn.log_softmax(np.asarray(logits[0], np.float32) / TEMPERATURE))
+    lp[b, WIDTH - n:] = logp[np.arange(n - 1), tokens[1:]]
+    ent[b, WIDTH - n:] = -(np.exp(logp) * logp).sum(-1)[:-1]
+  return lp, ent
+
+
+def test_a_driver_without_jax_imports_the_actor():
+  # A module that is None in sys.modules fails to import.
+  code = "\n".join([
+      "import sys",
+      "for name in ('jax', 'jaxlib', 'torch'):",
+      "  sys.modules[name] = None",
+      "from jax_titan.rl import atomrl_rdma, atomrl_worker, sync",
+      "from jax_titan.rl.sync import shared_folder, vllm_nccl",
+      "print(sorted(atomrl_worker.JaxActorWorker.capabilities))",
+  ])
+  out = subprocess.run([sys.executable, "-c", code], env=dict(os.environ), check=True,
+                       capture_output=True, text=True).stdout
+  assert "weight_sync:generic" in out
+
+
+def test_the_actor_takes_atomrls_trainer_contract():
+  """AtomRL's conformance check: every call its controller makes, for what the
+  actor declares, binds to the actor's signatures."""
+  from atomrl.architecture.abc.worker_roles import actor_contract_gaps  # pylint: disable=g-import-not-at-top
+  from atomrl.controller.worker_group_factory import resolve_worker_class  # pylint: disable=g-import-not-at-top
+  from jax_titan.rl.atomrl_worker import JaxActorWorker  # pylint: disable=g-import-not-at-top
+
+  assert actor_contract_gaps(JaxActorWorker) == []
+  # As the entry point actor.jax_titan names it.
+  assert resolve_worker_class("jax_titan.rl.atomrl_worker:JaxActorWorker") is JaxActorWorker
+
+
+def test_atomrls_example_run_of_the_actor_passes_its_setup_checks(monkeypatch, tmp_path):
+  """AtomRL's example run of this actor names it by its entry point, sets only
+  options it reads, and asks only for what it declares."""
+  # pylint: disable=g-import-not-at-top
+  import atomrl
+  from atomrl.core.config import AtomRLConfig
+  from atomrl.trainer.option_paths import TrainerPath, check_setup
+  from jax_titan.rl import atomrl_worker
+
+  path = (pathlib.Path(atomrl.__file__).parents[1] / "examples" / "JaxTitan" / "configs" /
+          "grpo_qwen3_8b_base_jax_titan_vllm_tp4.yaml")
+  if not path.is_file():
+    pytest.skip(f"AtomRL at {path.parents[3]} has no examples directory")
+  monkeypatch.setenv("DATA_ROOT", str(tmp_path))
+  monkeypatch.setenv("MAXTEXT_CKPT", str(tmp_path / "qwen3-8b" / "0" / "items"))
+  cfg = AtomRLConfig.from_yaml(path)
+  project = tomllib.loads((pathlib.Path(__file__).parents[1] / "pyproject.toml").read_text())
+  roles = project["project"]["entry-points"]["atomrl.worker_roles"]
+  assert roles[cfg.assembly.role_impl_keys["actor"]] == (
+      "jax_titan.rl.atomrl_worker:JaxActorWorker")
+  assert set(cfg.assembly.role_options["actor"]) <= set(atomrl_worker.OPTIONS)
+  check_setup(cfg, TrainerPath("rl", rollout="ray_http",
+                               actor_capabilities=atomrl_worker.JaxActorWorker.capabilities,
+                               actor="JaxActorWorker"))
+
+
+def test_log_probs_are_each_sequence_alone_and_the_reference_starts_equal(fresh):
+  ids, mask, _ = _rollouts()
+  out = fresh.compute_log_probs(_proto({"input_ids": ids, "attention_mask": mask},
+                                       {"calculate_entropy": True, "temperature": TEMPERATURE}))
+  assert set(out.tensors) == {"log_probs", "input_ids", "entropy"}
+  assert out.meta["temperature"] == TEMPERATURE
+  lp, ent = _alone(fresh, ids)
+  np.testing.assert_allclose(out["log_probs"].numpy(), lp, rtol=1e-5, atol=1e-5)
+  np.testing.assert_allclose(out["entropy"].numpy(), ent, rtol=1e-5, atol=1e-5)
+  ref = fresh.compute_ref_log_probs(_proto({"input_ids": ids, "attention_mask": mask},
+                                           {"temperature": TEMPERATURE}))
+  assert set(ref.tensors) == {"log_probs", "input_ids"}
+  np.testing.assert_array_equal(ref["log_probs"].numpy(), out["log_probs"].numpy())
+
+
+def _atomrl_loss(log_probs, tensors, meta):
+  """AtomRL's actor loss and metrics on the whole batch."""
+  import torch  # pylint: disable=g-import-not-at-top
+  from atomrl.algorithms.score_centering import NO_SCORE_CENTERING  # pylint: disable=g-import-not-at-top
+  from atomrl.workers.actor_worker import AtomActorWorker  # pylint: disable=g-import-not-at-top
+
+  owner = types.SimpleNamespace(_pol_meta=meta, _sc=NO_SCORE_CENTERING, _engine=None,
+                                _mismatch_metrics=AtomActorWorker._mismatch_metrics)
+  data = {k: torch.from_numpy(np.asarray(v)) for k, v in tensors.items()}
+  loss, metrics = AtomActorWorker._policy_loss_fn(
+      owner, {"log_probs": torch.from_numpy(log_probs)}, data)
+  return float(loss), metrics
+
+
+def test_the_update_takes_atomrls_loss_of_the_algorithm_in_its_meta(fresh):
+  from jax_titan.rl import optim  # pylint: disable=g-import-not-at-top
+
+  ids, mask, response = _rollouts()
+  rng = np.random.default_rng(1)
+  current, _ = _alone(fresh, ids)
+  noise = rng.standard_normal(current.shape).astype(np.float32)
+  tensors = {
+      "input_ids": ids, "attention_mask": mask, "response_mask": response,
+      "old_log_probs": (current + 0.3 * noise * response).astype(np.float32),
+      "advantages": rng.standard_normal(ROWS).astype(np.float32),
+      "ref_log_probs": (current - 0.2 * np.abs(noise) * response).astype(np.float32),
+      "rollout_log_probs": (current + 0.1 * noise * response).astype(np.float32),
+  }
+  meta = {"algorithm": "grpo", "algo_config": GRPO, "dp_size": 1,
+          "batch_num_tokens": float(response.sum()), "global_batch_size": ROWS,
+          "temperature": TEMPERATURE}
+  want_loss, want = _atomrl_loss(current, tensors, meta)
+
+  metrics = fresh.update_policy(_proto(tensors, meta))
+  assert set(metrics) == {"loss", "ppo_kl_sum", "ppo_kl_tok", "rollout_corr_kl_sum",
+                          "rollout_corr_kl_tok", "mismatch_abs_sum", "mismatch_k3_sum",
+                          "mismatch_chi2_tok_sum", "mismatch_chi2_seq_sum", "mismatch_seq_n",
+                          "mismatch_tail_sum", "mismatch_tok", "grad_norm", "lr"}
+  np.testing.assert_allclose(metrics["loss"], want_loss, rtol=1e-4, atol=1e-6)
+  for key in ("ppo_kl_sum", "rollout_corr_kl_sum", "mismatch_abs_sum", "mismatch_k3_sum"):
+    np.testing.assert_allclose(metrics[key], want[key], rtol=1e-4, atol=1e-5)
+  for key in ("ppo_kl_tok", "rollout_corr_kl_tok", "mismatch_tok", "mismatch_seq_n"):
+    assert metrics[key] == want[key]
+  assert np.isfinite(metrics["grad_norm"]) and metrics["grad_norm"] > 0
+  schedule = optim.Schedule.from_policy(fresh.config["policy"])
+  assert metrics["lr"] == schedule(1) == 1e-3
+
+  # The policy moved; the reference stayed with the initial weights.
+  query = _proto({"input_ids": ids, "attention_mask": mask}, {"temperature": TEMPERATURE})
+  after = fresh.compute_log_probs(query)["log_probs"].numpy()
+  assert np.abs(after - current).max() > 1e-4
+  np.testing.assert_allclose(fresh.compute_ref_log_probs(query)["log_probs"].numpy(), current,
+                             rtol=1e-5, atol=1e-5)
+
+
+def test_per_token_arrays_align_as_atomrls_loss_reads_them():
+  from jax_titan.rl.atomrl_worker import _aligned  # pylint: disable=g-import-not-at-top
+
+  full = np.arange(12).reshape(2, 6)
+  np.testing.assert_array_equal(_aligned("response_mask", full, 5), full[:, 1:])
+  np.testing.assert_array_equal(_aligned("old_log_probs", full, 5), full[:, :5])
+  np.testing.assert_array_equal(_aligned("advantages", np.ones(2), 5), np.ones(2))
+  np.testing.assert_array_equal(_aligned("advantages", full, 5), full[:, :5])
+
+
+def test_tensors_a_driver_pickles_on_its_gpu_unpickle_on_the_cpu(monkeypatch):
+  import pickle  # pylint: disable=g-import-not-at-top
+
+  import torch  # pylint: disable=g-import-not-at-top
+  from jax_titan.rl.atomrl_worker import _restore_cuda_storages_on_cpu  # pylint: disable=g-import-not-at-top
+
+  if torch.cuda.is_available():
+    pytest.skip("a torch with a GPU restores them there")
+  tensor = torch.arange(6, dtype=torch.float32).reshape(2, 3)
+  with monkeypatch.context() as patch:
+    patch.setattr(torch.serialization, "location_tag", lambda storage: "cuda:0")
+    pickled = pickle.dumps(tensor)
+  assert b"cuda:0" in pickled
+  _restore_cuda_storages_on_cpu()
+  restored = pickle.loads(pickled)
+  assert restored.device.type == "cpu" and torch.equal(restored, tensor)
+
+
+def test_the_file_export_is_atomrls_and_served_over_http(shared, tmp_path):
+  from jax_titan.models import weights  # pylint: disable=g-import-not-at-top
+  from jax_titan.rl import hf  # pylint: disable=g-import-not-at-top
+
+  (tmp_path / "model-00009-of-00009.safetensors").write_bytes(b"stale")
+  out = shared.export_state_dict_safetensors(str(tmp_path), max_shard_bytes=64 << 10)
+  config = hf.hf_config(shared.config["policy"]["model_name"])
+  want = dict(hf.Export(shared._cfg, config).tensors(shared.policy.params))
+  assert out["writer"] and out["num_params"] == len(want)
+  assert out["total_bytes"] == sum(v.nbytes for v in want.values())
+  assert out["num_shards"] == len(list(tmp_path.glob("model-*.safetensors"))) > 1
+  assert not (tmp_path / "model-00009-of-00009.safetensors").exists()
+  read = weights.read(tmp_path)
+  assert set(read) == set(want)
+  for name, value in want.items():
+    assert str(read[name].dtype) == "bfloat16"
+    np.testing.assert_array_equal(read[name], value)
+  with urllib.request.urlopen(out["weight_url"] + "/model.safetensors.index.json") as response:
+    served = json.loads(response.read())
+  assert served == json.loads((tmp_path / "model.safetensors.index.json").read_text())
+
+  name = sorted(want)[0]
+  only = shared.export_state_dict_safetensors(str(tmp_path / "one"), include_names=[name])
+  assert (only["num_params"], only["num_shards"]) == (1, 1)
+  assert list(weights.read(tmp_path / "one")) == [name]
+
+
+def test_the_generic_calls_drive_a_sender(shared, tmp_path):
+  from jax_titan.models import weights  # pylint: disable=g-import-not-at-top
+
+  configs = shared.weight_sync_setup("shared_folder", [{"ranks": 2}, {"ranks": 2}],
+                                     {"path": str(tmp_path)})
+  assert configs == [{"path": str(tmp_path)}] * 2
+  assert shared.weight_sync_connect()
+  with pytest.raises(RuntimeError, match=r"weight_sync_prepare\(4\)"):
+    shared.weight_sync_send(4)
+  assert shared.weight_sync_prepare(4) == {"path": str(tmp_path), "version": 4}
+  stats = shared.weight_sync_send(4)
+  assert stats["writer"] and stats["version"] == 4 and stats["tensors"] > 0
+  assert len(weights.read(tmp_path)) == stats["tensors"]
+  assert shared.weight_sync_close()
+  with pytest.raises(RuntimeError, match="weight_sync_setup"):
+    shared.weight_sync_prepare(5)
+
+
+def test_checkpoints_restore_the_policy_and_return_the_step(fresh, tmp_path):
+  import jax  # pylint: disable=g-import-not-at-top
+
+  ids, mask, response = _rollouts(2)
+  current, _ = _alone(fresh, ids)
+  update = _proto({"input_ids": ids, "attention_mask": mask, "response_mask": response,
+                   "old_log_probs": current, "advantages": np.linspace(-1, 1, ROWS, dtype=np.float32)},
+                  {"algorithm": "grpo", "algo_config": {"loss_agg_mode": "token-mean"},
+                   "batch_num_tokens": float(response.sum()), "temperature": TEMPERATURE})
+  fresh.update_policy(update)
+  root = tmp_path / "ckpt"
+  assert fresh.save_checkpoint(str(root / "global_step_1" / "actor"), global_step=1)
+  saved = jax.device_get(fresh.policy.params)
+  fresh.update_policy(update)
+  assert fresh.policy.step == 2
+  assert fresh.load_checkpoint(str(root / "global_step_1" / "actor")) == 1
+  assert fresh.policy.step == 1
+  jax.tree.map(np.testing.assert_array_equal, jax.device_get(fresh.policy.params), saved)
+
+  for step in (2, 3):
+    (root / f"global_step_{step}" / "actor").mkdir(parents=True)
+  assert fresh.prune_checkpoints(str(root), 2) == [str(root / "global_step_1")]
+  with pytest.raises(FileNotFoundError, match="no JAX actor checkpoint"):
+    fresh.load_checkpoint(str(root / "global_step_2" / "actor"))
+
+
+def test_what_the_jax_actor_refuses(shared, model_dir):
+  ids, mask, response = _rollouts()
+  with pytest.raises(NotImplementedError, match="CUDA IPC"):
+    shared.update_weights_ipc_send(bucket_size_mb=64, use_shm=False, version=1)
+  with pytest.raises(NotImplementedError, match="task_type=sft"):
+    shared.update_policy(_proto({"input_ids": ids}, {"task_type": "sft"}))
+  with pytest.raises(NotImplementedError, match="without old_log_probs"):
+    shared.update_policy(_proto({"input_ids": ids, "attention_mask": mask}))
+  with pytest.raises(NotImplementedError, match="routing replay"):
+    shared.compute_log_probs(_proto({"input_ids": ids, "attention_mask": mask,
+                                     "rollout_routed_experts": np.zeros((ROWS, WIDTH - 1, 2, 2))}))
+  with pytest.raises(NotImplementedError, match="one worker with every GPU"):
+    shared.setup_distributed(0, 2, "127.0.0.1", 29500)
+  shared.setup_distributed(0, 1, "127.0.0.1", 29500)
+
+  from jax_titan.rl.atomrl_worker import JaxActorWorker  # pylint: disable=g-import-not-at-top
+
+  bare = JaxActorWorker(0, 1, _config(model_dir, lora_rank=8))
+  with pytest.raises(ValueError, match=r"\['lora_rank'\]"):
+    bare.init_model()
+  with pytest.raises(RuntimeError, match=r"init_model\(\) must be called before update_policy"):
+    bare.update_policy(_proto({"input_ids": ids}))
+  assert bare.get_memory_stats()["max_allocated_bytes"] == 0.0
+
+
+def test_memory_figures_have_atomrls_keys(shared):
+  assert set(shared.get_memory_stats()) == {
+      "max_reserved_bytes", "max_allocated_bytes", "reserved_bytes", "allocated_bytes",
+      "cpu_memory_used_bytes"}
+  assert set(shared.free_cached_memory()) == {"reserved_before_bytes", "reserved_after_bytes"}
+  assert shared.reset_memory_stats()
+  assert shared.get_mp_info()["dp_size"] == 1 and shared.get_is_collect()
