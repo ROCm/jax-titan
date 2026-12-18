@@ -14,6 +14,7 @@ def test_reads_what_it_wrote(tmp_path):
       "b": rng.standard_normal(7).astype(ml_dtypes.bfloat16),
       "c": np.arange(6, dtype=np.int64).reshape(2, 3),
       "d": np.float32(2.5),
+      "e": rng.standard_normal((4, 3)).astype(ml_dtypes.bfloat16).T,
   }
   weights.write(tmp_path / "x.safetensors", tensors)
   for path in (tmp_path / "x.safetensors", tmp_path):

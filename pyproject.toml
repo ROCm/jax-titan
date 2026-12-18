@@ -82,6 +82,22 @@ command_a = ["jinja2>=3.1.6", "pillow", "tokenizers"]
 # MLPerf Training v6.1's MLLOG and its compliance and RCP checkers
 # (jax_titan.mlperf.mllog, scripts/mlperf_run_and_time.sh).
 mlperf = ["mlperf-logging @ git+https://github.com/mlcommons/logging.git@6.1.0-rc2"]
+# JAX-Titan as AtomRL's actor (jax_titan.rl.atomrl_worker), with the maxtext
+# extra. AtomRL's batches are torch tensors, for which PyTorch's CPU build is
+# enough; AtomRL itself comes from the atomrl directory of ROCm/ATOM. AtomRL's
+# `rdma` weight sync (jax_titan.rl.atomrl_rdma) needs PyTorch for ROCm and ATOM.
+atomrl = ["huggingface_hub", "ray[default]", "torch"]
+
+# Weight-sync senders by name (jax_titan.rl.sync); another package adds one by
+# registering it in this group.
+[project.entry-points."jax_titan.weight_sync"]
+shared_folder = "jax_titan.rl.sync.shared_folder:SharedFolderSender"
+vllm_nccl = "jax_titan.rl.sync.vllm_nccl:VllmNcclSender"
+rdma = "jax_titan.rl.atomrl_rdma:RdmaSender"
+
+# The actor AtomRL's `assembly.role_impl_keys.actor: actor.jax_titan` selects.
+[project.entry-points."atomrl.worker_roles"]
+"actor.jax_titan" = "jax_titan.rl.atomrl_worker:JaxActorWorker"
 
 [tool.setuptools.dynamic]
 version = {attr = "jax_titan.__version__"}

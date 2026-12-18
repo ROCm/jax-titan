@@ -295,27 +295,49 @@ class AdapterModel:
         path, abstract, self.cfg.checkpoint_storage_concurrent_gb)
     return (_pure_dict(restored),)
 
-  def _loss(self, params: dict, tokens: jax.Array, targets: jax.Array) -> jax.Array:
+  def _forward(self, params: dict, tokens, positions, segments, targets, target_mask, routed):
+    """MaxText's logits, and the load-balance term a mixture of experts sows
+    (None for a dense model)."""
     cfg = self.cfg
     model = nnx.merge(self._graph, params, self._rest)
+    with nn.logical_axis_rules(cfg.logical_axis_rules), routed:
+      logits = model(
+          decoder_input_tokens=tokens.astype(jnp.int32), decoder_positions=positions,
+          decoder_segment_ids=segments, enable_dropout=False,
+          decoder_target_tokens=targets, decoder_target_mask=target_mask,
+      )
+    sown = nnx.pop(model, nnx.Intermediate).to_pure_dict()
+    balance = maxtext_utils.collect_intermediates_by_suffix(sown, "moe_lb_loss")
+    if not balance:
+      return logits, None
+    balance = jnp.concatenate(balance)
+    return logits, jnp.sum(balance) if moe.uses_megatron_seq_aux_loss(cfg) else jnp.mean(balance)
+
+  def _loss(self, params: dict, tokens: jax.Array, targets: jax.Array) -> jax.Array:
     batch, length = tokens.shape
     positions = jnp.broadcast_to(jnp.arange(length, dtype=jnp.int32), (batch, length))
     segments = jnp.ones((batch, length), jnp.int32)
     routed = (_attention_through(self._attention) if self._attention
               else contextlib.nullcontext())
-    with nn.logical_axis_rules(cfg.logical_axis_rules), routed:
-      logits = model(
-          decoder_input_tokens=tokens.astype(jnp.int32), decoder_positions=positions,
-          decoder_segment_ids=segments, enable_dropout=False,
-          decoder_target_tokens=targets, decoder_target_mask=segments,
-      )
+    logits, balance = self._forward(params, tokens, positions, segments, targets, segments, routed)
     loss = losses.cross_entropy(logits, targets)
-    sown = nnx.pop(model, nnx.Intermediate).to_pure_dict()
-    balance = maxtext_utils.collect_intermediates_by_suffix(sown, "moe_lb_loss")
-    if balance:
-      balance = jnp.concatenate(balance)
-      loss += jnp.sum(balance) if moe.uses_megatron_seq_aux_loss(cfg) else jnp.mean(balance)
+    if balance is not None:
+      loss += balance
     return loss
+
+  def logits(self, params: dict, tokens: jax.Array, positions: jax.Array,
+             segments: jax.Array) -> tuple[jax.Array, jax.Array | None]:
+    """The logits of rows that may each hold several sequences, `[batch,
+    length, vocab]`, and the load-balance term a mixture of experts sows, None
+    for a dense model.
+
+    `segments` numbers the sequences of a row from 1, 0 for padding, and
+    `positions` count from 0 in each sequence. Attention stays within a
+    segment, so it runs in MaxText's attention op: the constructor's
+    `attention` is for unsegmented rows.
+    """
+    return self._forward(params, tokens, positions.astype(jnp.int32), segments.astype(jnp.int32),
+                         None, None, contextlib.nullcontext())
 
   def stage_fns(self) -> list[Callable[..., jax.Array]]:
     """The one stage function, `fn(params, tokens, targets)`, which returns the loss."""
