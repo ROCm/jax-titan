@@ -54,6 +54,14 @@ RUN python3 -m venv --system-site-packages /opt/venv && \
       "accelerate>=1.16,<2" "omegaconf>=2.3,<2.4" \
       -c /tmp/constraints.txt --extra-index-url https://download.pytorch.org/whl/cpu && \
     rm -rf wheels /tmp/constraints.txt
+# Tunix's policy losses (jax_titan.rl.tunix_loss) need its Python sources at the
+# commit tunix_loss.TUNIX_COMMIT names, not its dependencies, which pin JAX
+# below this image's, nor its native extensions, which those losses do not load.
+ARG TUNIX_COMMIT=edfb3fec0678ded22012e1b3aec58f1911ef0f54
+RUN curl --fail --silent --show-error --location \
+      "https://github.com/google/tunix/archive/${TUNIX_COMMIT}.tar.gz" | \
+    tar -xz -C /opt/venv/lib/python3.12/site-packages --strip-components=1 \
+      "tunix-${TUNIX_COMMIT}/tunix"
 # Ray counts a node's AMD GPUs through amdsmi; without it, Ray takes them for
 # NVIDIA's and ignores HIP_VISIBLE_DEVICES. TheRock's package finds its library
 # from its own path.

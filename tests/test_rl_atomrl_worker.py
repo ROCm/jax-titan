@@ -248,6 +248,66 @@ def test_the_update_takes_atomrls_loss_of_the_algorithm_in_its_meta(fresh):
                              rtol=1e-5, atol=1e-5)
 
 
+def test_the_update_can_take_tunixs_loss(model_dir):
+  """`policy_loss: tunix` takes Tunix's loss of the config named: here GRPO's
+  with a token mean and no reference KL, AtomRL's loss for GRPO, so the same
+  step from the same weights, with Tunix's figures besides. The reference's
+  log-probs reach it only where AtomRL computes them, with a KL; without, it
+  sends zeros."""
+  pytest.importorskip("tunix.rl.algo.algo_core")
+  tunix_config = {"beta": 0.0, "epsilon_high": 0.28, "loss_agg_mode": "token-mean",
+                  "use_rollout_logps": False}
+  without_kl = _config(model_dir, policy_loss="tunix", tunix_config=tunix_config)
+  without_kl["algorithm"]["grpo"]["kl_coeff"] = 0.0
+  workers = [_worker(_config(model_dir, policy_loss="tunix", tunix_config=tunix_config)),
+             _worker(without_kl), _worker(_config(model_dir))]
+  try:
+    ids, mask, response = _rollouts()
+    rng = np.random.default_rng(1)
+    current, _ = _alone(workers[0], ids)
+    noise = rng.standard_normal(current.shape).astype(np.float32)
+    tensors = {
+        "input_ids": ids, "attention_mask": mask, "response_mask": response,
+        "old_log_probs": (current + 0.3 * noise * response).astype(np.float32),
+        "advantages": rng.standard_normal(ROWS).astype(np.float32),
+        "ref_log_probs": (current - 0.2 * np.abs(noise) * response).astype(np.float32),
+    }
+    meta = {"algorithm": "grpo", "algo_config": {"grpo": {"clip_ratio": 0.2},
+                                                 "loss_agg_mode": "token-mean"},
+            "dp_size": 1, "batch_num_tokens": float(response.sum()), "global_batch_size": ROWS,
+            "temperature": TEMPERATURE}
+    got, got_without_kl, want = (w.update_policy(_proto(tensors, meta)) for w in workers)
+    assert got["tunix/kl"] > 0 and got_without_kl["tunix/kl"] == 0
+    for key in ("loss", "grad_norm", "ppo_kl_sum", "ppo_kl_tok", "lr"):
+      for metrics in (got, got_without_kl):
+        np.testing.assert_allclose(metrics[key], want[key], rtol=1e-5, atol=1e-7, err_msg=key)
+    query = _proto({"input_ids": ids, "attention_mask": mask}, {"temperature": TEMPERATURE})
+    after = [w.compute_log_probs(query)["log_probs"].numpy() for w in workers]
+    assert np.abs(after[-1] - current).max() > 1e-4
+    for each in after[:-1]:
+      np.testing.assert_allclose(each, after[-1], rtol=1e-5, atol=1e-5)
+  finally:
+    for w in workers:
+      w.cleanup()
+
+
+def test_what_the_tunix_loss_option_refuses(model_dir):
+  pytest.importorskip("tunix.rl.algo.algo_core")
+  from jax_titan.rl.atomrl_worker import JaxActorWorker  # pylint: disable=g-import-not-at-top
+
+  without_reference = _config(model_dir, policy_loss="tunix")  # GRPOConfig's beta is 0.04
+  without_reference["algorithm"]["grpo"]["kl_coeff"] = 0.0
+  for config, error, match in [
+      (_config(model_dir, policy_loss="verl"), ValueError, "atomrl or tunix"),
+      (_config(model_dir, tunix_algorithm="dapo"), ValueError, "only policy_loss: tunix"),
+      (_config(model_dir, policy_loss="tunix", tunix_algorithm="drgrpo"), NotImplementedError,
+       "sequence-mean-token-scale"),
+      (without_reference, ValueError, "kl_coeff above 0"),
+  ]:
+    with pytest.raises(error, match=match):
+      JaxActorWorker(0, 1, config).init_model()
+
+
 def test_per_token_arrays_align_as_atomrls_loss_reads_them():
   from jax_titan.rl.atomrl_worker import _aligned  # pylint: disable=g-import-not-at-top
 

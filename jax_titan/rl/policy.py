@@ -8,7 +8,9 @@ left-padded layout (`jax_titan.rl.packing`):
 
 * `log_probs`: the token log-probs, and entropies, of the policy or the reference;
 * `train_step`: one optimizer step on a batch with a loss of `jax_titan.rl.losses`,
-  its gradient summed over the packed micro-batches, the step counted, and so
+  its gradient summed over the packed micro-batches, or with one that runs the
+  model itself and returns its loss summed (`jax_titan.rl.tunix_loss`), its
+  summed gradient divided by the summed denominators; the step counted, and so
   the learning rate advanced, whether the update is taken or skipped;
 * `save` and `restore`: the parameters, the optimizer state and the step count;
 * `params`: what the weight exports read (`jax_titan.rl.hf`).
@@ -86,7 +88,12 @@ class Policy:
 
     self._forward = jax.jit(self._forward_impl, static_argnames=("entropy",))
     self._grad = jax.jit(self._grad_impl, static_argnames=("loss_fn", "count"))
+    self._grad_owned = jax.jit(self._grad_owned_impl, static_argnames=("loss_fn",))
     self._add = jax.jit(lambda a, b: jax.tree.map(jnp.add, a, b), donate_argnums=0)
+    self._divide = jax.jit(
+        lambda grads, den: jax.tree.map(
+            lambda g: g * jnp.where(den > 0, 1.0 / den, 0.0).astype(g.dtype), grads),
+        donate_argnums=0)
     self._update = jax.jit(
         lambda params, state, grads, lr: optim.apply_update(
             self.optimizer, params, state, grads, lr, self.max_grad_norm),
@@ -113,6 +120,11 @@ class Policy:
       return loss_fn(lp, loss_arrays, rows=(rows["seq"], count), seq_len=seq_len)
 
     (_, metrics), grads = jax.value_and_grad(loss_of, has_aux=True)(params)
+    return grads, metrics
+
+  def _grad_owned_impl(self, params, rows, loss_arrays, *, loss_fn):
+    (_, metrics), grads = jax.value_and_grad(
+        lambda p: loss_fn(self.logits_fn, p, rows, loss_arrays), has_aux=True)(params)
     return grads, metrics
 
   # -- host side ---------------------------------------------------------------
@@ -161,6 +173,12 @@ class Policy:
     the first, each micro-batch's own tokens, as in AtomRL. Returns the loss
     metrics summed over the micro-batches, the gradient norm before clipping
     and, as AtomRL reports it, the learning rate of the next step.
+
+    A loss with `owns_forward`, such as `tunix_loss.TunixLoss`, lays out each
+    micro-batch's arrays itself (`loss_fn.lay`), is called with the model, and
+    returns its loss as a sum, with the denominators among its metrics
+    (`loss/den`); the summed gradient is divided by the summed denominators, and
+    `loss_fn.reduce` makes the metrics. The two counts above go unused.
     """
     input_ids = np.asarray(batch["input_ids"])
     width = input_ids.shape[1]
@@ -175,8 +193,15 @@ class Policy:
     temperature, seq_len = jnp.float32(temperature), jnp.float32(width - 1)
     advantages = np.asarray(batch["advantages"], np.float32)
 
-    grads, totals = None, {}
+    owns_forward = getattr(loss_fn, "owns_forward", False)
+    grads, totals, per_micro = None, {}, []
     for m in micros:
+      if owns_forward:
+        g, metrics = self._grad_owned(self.params, self._rows_of(m),
+                                      self._place(loss_fn.lay(m, batch)), loss_fn=loss_fn)
+        per_micro.append(metrics)
+        grads = g if grads is None else self._add(grads, g)
+        continue
       arrays = {"mask": m.lay(np.asarray(batch["response_mask"], np.float32)),
                 "old_log_probs": m.lay(np.asarray(batch["old_log_probs"], np.float32)),
                 "advantages": m.lay(advantages) if advantages.ndim == 2 else m.lay_rows(advantages)}
@@ -190,11 +215,14 @@ class Policy:
                               seq_len, loss_fn=loss_fn, count=m.bucket.tokens)
       grads = g if grads is None else self._add(grads, g)
       totals = metrics if not totals else jax.tree.map(jnp.add, totals, metrics)
+    if owns_forward:
+      grads = self._divide(grads, sum(m["loss/den"] for m in per_micro))
 
     self.params, self.opt_state, norm = self._update(
         self.params, self.opt_state, grads, jnp.float32(self.schedule(self.step)))
     self.step += 1
-    out = {k: float(v) for k, v in jax.device_get(totals).items()}
+    out = (loss_fn.reduce(jax.device_get(per_micro)) if owns_forward else
+           {k: float(v) for k, v in jax.device_get(totals).items()})
     out["grad_norm"] = float(norm)
     out["lr"] = self.schedule(self.step)
     out["micro_batches"] = len(micros)
