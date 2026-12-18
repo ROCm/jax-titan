@@ -140,9 +140,14 @@ train() {
   local data=${DATA_ROOT}/data_cached/qwen3-8b-maxprompt1024 run
   local model=${MODEL_PATH:-${DATA_ROOT}/models/Qwen3-8B-Base}
   run=jax-titan-$(basename "${model,,}")-$(date +%Y%m%d-%H%M%S)
-  docker exec "${ROLLOUT}" mkdir -p "${DATA_ROOT}/logs"
-  if ! docker exec "${ROLLOUT}" test -w "${DATA_ROOT}/logs"; then
-    echo "${DATA_ROOT}/logs is not writable by $(id -un), as whom the containers run" >&2
+  # run_grpo.sh writes its log under DATA_ROOT/logs and the Hugging Face cache under
+  # DATA_ROOT/hf_home, where runs as root may have left what the containers can't write.
+  docker exec "${ROLLOUT}" mkdir -p "${DATA_ROOT}/logs" "${DATA_ROOT}/hf_home"
+  local unwritable
+  unwritable=$(docker exec "${ROLLOUT}" find "${DATA_ROOT}/logs" "${DATA_ROOT}/hf_home" \
+                 ! -writable -print -quit 2>/dev/null || true)
+  if [[ -n "${unwritable}" ]]; then
+    echo "${unwritable} is not writable by $(id -un), as whom the containers run" >&2
     exit 1
   fi
   # The environment of the baseline's run (atomrl/examples/JaxTitan/examples.yaml).

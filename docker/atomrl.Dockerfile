@@ -22,8 +22,9 @@ FROM ${BASE}
 # The release of scripts/publish_ci_wheels.sh that CI installs (WHEELS in ci.yml).
 ARG WHEELS=jax-wheels-2026-11-10-6b39d49-rocm
 ARG REPOSITORY=ROCm/jax-titan
-# AtomRL's image runs Ray 2.61.0 under Python 3.12; the nodes of a cluster match.
-ARG RAY_VERSION=2.61.0
+# AtomRL's release image, the BASE of docker/atomrl-rollout.Dockerfile, runs Ray
+# 2.60.1 under Python 3.12; the nodes of a cluster match.
+ARG RAY_VERSION=2.60.1
 # What `rocm-sdk path --root` names in BASE: the ROCm plugin wheels bundle no
 # ROCm and load TheRock's libraries from there.
 ARG ROCM_SDK_ROOT=/usr/local/lib/python3.12/dist-packages/_rocm_sdk_devel

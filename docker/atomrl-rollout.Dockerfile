@@ -20,6 +20,10 @@ COPY jax_titan jax_titan
 RUN python3 -m pip install --no-cache-dir --no-deps -e .
 
 # Not root by default. scripts/atomrl_run.sh runs the container as the host's user,
-# who owns what it writes to its mounts.
+# who owns what it writes to its mounts. The PATH is the base's without root's
+# ~/.cargo/bin, which other users can't enter: a program missing from PATH would fail
+# to start with a PermissionError, and torch's inductor, which probes for nvcc
+# whenever vLLM compiles, handles only FileNotFoundError.
+ENV PATH=/opt/venv/bin:/usr/local/go/bin:/opt/rocm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 RUN useradd --create-home --user-group atomrl
 USER atomrl
