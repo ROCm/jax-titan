@@ -9,7 +9,6 @@ tree does not implement, and 5 says what a prototype of it has shown.
 
 ## Contents
 
-- [Open questions](#open-questions)
 - [Overview](#overview)
 - [1. Recipes](#1-recipes)
   - [1.1 The flag](#11-the-flag)
@@ -34,23 +33,6 @@ tree does not implement, and 5 says what a prototype of it has shown.
   - [4.3 MPMD: PP](#43-mpmd-pp)
 - [5. Evidence](#5-evidence)
 - [6. Limits](#6-limits)
-
-## Open questions
-
-The proposal takes a position on each of these, and each can change without the rest:
-
-- **The default region is a rule** (2.2): every parameter that a model stacks over its layers and
-  that is a matrix for each layer. The rule takes three kinds of linear layer that a run may have
-  to leave out: the modulation linear layers of Ideogram 4 and FLUX.1, which the MX recipes run
-  only with a multiple of 32 samples in a GEMM; the MLP of Command A+'s vision tower, which they
-  cannot run; and the router of Command A+, whose choice of experts a recipe can change. The
-  alternative is a list of paths in each model.
-- **A linear layer is named by the path of its weight** (2.1), such as `layers/wq`, the form that
-  `--show_placement` prints. The alternative is a name that a model gives where it calls the
-  operator, which is a change to every model.
-- **JAX-Titan intercepts its own operators,** and replaces no function of JAX (2.3.3). A GEMM that
-  a model computes without the two operators is out of reach (6). The alternative, which Qwix
-  takes for Flax models, replaces `jax.lax.dot_general` while the model is traced.
 
 ## Overview
 
