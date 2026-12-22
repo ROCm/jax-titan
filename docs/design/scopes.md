@@ -122,7 +122,8 @@ def current_scope() -> str:
 ```
 
 - **The author of a model chooses the name,** such as `attn`. It need not be the key of a
-  parameter. By convention a name holds no `/`, and `ops.scope` does not check it.
+  parameter. By convention a name holds no `/` and is not `stage` with a number, which a reader
+  writes in front of a path (1.2). `ops.scope` checks neither.
 - **Scopes nest across calls.** A function that is called inside a scope opens its own scopes
   inside it, and `with ops.scope("attn"), ops.scope("o"):` is the scope `o` inside the scope
   `attn`. A model can open a scope of one name in more than one place.
@@ -256,7 +257,7 @@ with `a` and one with `b`:
 | Llama | `layers/attn/{q,k,v,o}`, `layers/mlp` | 8 |
 | Command A+ | `layers/attn/{q,k,v,o}`, `layers/router`, `layers/mlp`, `head`; trained on images, also `vision/patch`, `vision/layers/attn/{q,k,v,o}`, `vision/layers/mlp/{in,out}`, `projector/{in,out}` | 20 |
 | Ideogram 4 | `embed/{img,txt,cond}`, `embed/time/{in,out}`, `layers/mod`, `layers/attn/{q,k,v,o}`, `layers/mlp`, `head/{mod,out}` | 18 |
-| FLUX.1 | `embed/{time,pooled}/{in,out}`, `embed/{img,txt}`, `layers/double/{img,txt}/mod`, `layers/double/{img,txt}/attn/{q,k,v,o}`, `layers/double/{img,txt}/mlp/{in,out}`, `layers/single/mod`, `layers/single/attn/{q,k,v}`, `layers/single/mlp/in`, `layers/single/out`, `head/{mod,out}`; FLUX.1 dev, also `embed/guidance/{in,out}` | 29 |
+| FLUX.1 | `embed/{time,pooled}/{in,out}`, `embed/{img,txt}`, `layers/double/{img,txt}/mod`, `layers/double/{img,txt}/attn/{q,k,v,o}`, `layers/double/{img,txt}/mlp/{in,out}`, `layers/single/mod`, `layers/single/attn/{q,k,v}`, `layers/single/mlp/{in,out}`, `head/{mod,out}`; FLUX.1 dev, also `embed/guidance/{in,out}` | 29 |
 
 - **The last column counts the `with` lines that a model gains.** One line can open two scopes
   (1.1), and a line in a function serves every call of the function.
@@ -272,8 +273,8 @@ with `a` and one with `b`:
 - **A double block of FLUX.1 has one attention over two streams.** The linear layers of a stream
   are in `layers/double/img/attn` and `layers/double/txt/attn`, and the `ops.rope` and the
   `ops.attention` over both are in `layers/double/attn`.
-- **A single block of FLUX.1 has one linear layer after its attention and its MLP together,**
-  `layers/single/out`, so its `attn` has no `o` and its `mlp` no `out`.
+- **A single block of FLUX.1 has no `o` in its `attn`.** The `out` of its MLP takes the output of
+  the attention beside that of `in`, so one linear layer ends both.
 - **Some statements are rewritten.** Where one statement holds several linear layers today, it
   is split, or becomes a loop or a small function that opens the scope of each: in the embedders
   and the double block of FLUX.1, and in the decoder layer and the vision tower of Command A+. In
@@ -393,7 +394,8 @@ Not in this design:
   part of this design uses it.
 - **One block of a stack.** A path names its place in every block that one scan runs (1.3).
 - **A check of the paths in a run.** Nothing reports a scope that a model has left out, a name
-  that holds a `/`, a path that two calls of `ops.linear` share, or a function that has the path
-  of its first use (1.3). The `ops:` lines mark none of them: two calls that share a path print as
-  one line, and the others show only as a line that is missing or a path that is shorter than
-  expected. The test of 2.2 covers the four models.
+  against the convention of 1.1, a path that two calls of `ops.linear` share, or a function that
+  has the path of its first use (1.3). The `ops:` lines mark none of them: two calls that share a
+  path print as one line, a name against the convention reads as two scopes or as a stage, and the
+  others show only as a line that is missing or a path that is shorter than expected. The test of
+  2.2 covers the four models.
