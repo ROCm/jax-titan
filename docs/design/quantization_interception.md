@@ -1,11 +1,13 @@
 # RFC: quantization by interception
 
-How a training run computes the GEMMs of its linear layers in 8 or 4 bits with no change to its
-model: the formats and scales that a recipe fixes, the linear layers it applies to, and the kernel
-library that runs them. A JAX-Titan model computes its linear layers with the operators
-`ops.linear` and `ops.swiglu`, with two exceptions (6). JAX-Titan intercepts the calls of these two
-operators and decides, for each one, whether its GEMM is quantized. This is a proposal that the
-tree does not implement, and 5 says what a prototype of it has shown.
+How a training run computes the GEMMs of its linear layers in 8 or 4 bits with no code for
+quantization in its model: the formats and scales that a recipe fixes, the linear layers it applies
+to, and the kernel library that runs them. A JAX-Titan model computes its linear layers with the
+operators `ops.linear` and `ops.swiglu`, with two exceptions (6), and names the pieces of its code
+with scopes ([scopes.md](scopes.md)). JAX-Titan intercepts the calls of these two operators and
+decides for each call, by the path of the scopes around it, whether its GEMMs are quantized. This
+is a proposal: the tree implements neither this design nor the scopes. Section 5 says what a
+prototype of both has shown.
 
 ## Contents
 
@@ -18,9 +20,9 @@ tree does not implement, and 5 says what a prototype of it has shown.
   - [2.1 The names and the flags](#21-the-names-and-the-flags)
   - [2.2 The default region](#22-the-default-region)
   - [2.3 From the flags to the program](#23-from-the-flags-to-the-program)
-    - [2.3.1 The box](#231-the-box)
-    - [2.3.2 The way through a model](#232-the-way-through-a-model)
-    - [2.3.3 The dispatch](#233-the-dispatch)
+    - [2.3.1 The policy](#231-the-policy)
+    - [2.3.2 The dispatch](#232-the-dispatch)
+    - [2.3.3 The place of interception](#233-the-place-of-interception)
   - [2.4 The checks and the printout of a run](#24-the-checks-and-the-printout-of-a-run)
 - [3. Backends](#3-backends)
   - [3.1 The registry](#31-the-registry)
@@ -45,7 +47,7 @@ A run that quantizes says three things, each with flags of its own:
 The table below gives who says each, and with which flag.
 
 <p align="center">
-  <img src="../images/quantization_interception.png" width="760" alt="Overview of the design. The JAX-Titan trainer takes a model's name and the flags of quantization. Quantization is what a run says, each with flags of its own: the recipe, which is the numbers; the region, which is the linear layers; and the backend, which is the library. The model is unchanged: its linear layers call the operators, as without quantization. The operators run, for every linear layer, a quantized GEMM or the BF16 one. The step is one program of JAX JIT or Shardy MPMD, which XLA, Transformer Engine and AITER run on ROCm.">
+  <img src="../images/quantization_interception.png" width="760" alt="Overview of the design. The JAX-Titan trainer takes a model's name and the flags of quantization. Quantization is what a run says, each with flags of its own: the recipe, which is the numbers; the region, which is the linear layers; and the backend, which is the library. The model's scopes name its linear layers, and nothing in it is for quantization. The operators run, for every linear layer, a quantized GEMM or the BF16 one. The step is one program of JAX JIT or Shardy MPMD, which XLA, Transformer Engine and AITER run on ROCm.">
 </p>
 
 | | What it says | Who says it | Flag |
@@ -58,14 +60,21 @@ A linear layer is a layer with a weight of its own, a matrix that it multiplies 
 as the query projection of attention or the output head. It is one GEMM in the forward pass and
 three in training (1.2). Without `--quantization` a run computes in BF16.
 
-**A model says nothing about quantization.** It calls the operators as it does today, here in
-Llama's decoder layer:
+**A model has no code for quantization.** It calls the operators as it does today, inside the
+scopes that name its parts, here in Llama's decoder layer:
 
 ```python
-# jax_titan/models/llama.py, two of its lines
+# jax_titan/models/llama.py, proposed and shortened: two calls inside the scopes of scopes.md
+with ops.scope("q"):                     # inside the scopes layers and attn: layers/attn/q
   q = ops.linear(x, p["wq"]).reshape(b, s, cfg.num_query_heads, cfg.head_dim)
+
+with ops.scope("mlp"):                   # inside the scope layers: layers/mlp
+  x = ops.rms_norm(h, p["mlp_norm"], cfg.norm_eps)
   return h + ops.swiglu(x, p["w_gate"], p["w_up"], p["w_down"])
 ```
+
+The scopes are a design of their own, which names nothing of quantization
+([scopes.md](scopes.md)). This design reads the path that they give to a call.
 
 **Today** the recipe and the backend are one provider name of `--ops`, as in
 `--ops=linear=xla_fp8,swiglu=xla_fp8` (3.4). Every call of an operator takes it, in a run or in one
@@ -74,7 +83,8 @@ call that the provider declines runs in BF16 without an error (3.3).
 
 ## 1. Recipes
 
-A linear layer computes `Y = XW` from an activation X [M, K] and a weight W [K, N]. With G the
+A linear layer computes `Y = XW` from an activation X [M, K] and a weight W [K, N]. The M rows of X
+are, for most linear layers, the tokens of all the samples of a batch. With G the
 gradient of the loss with respect to Y, its backward pass computes the input gradient `dX = GWᵀ`
 and the weight gradient `dW = XᵀG`. A recipe fixes, for X, W and G, the format each is cast to
 before a GEMM and the scale it is divided by first. The GEMM runs on the cast values and
@@ -144,58 +154,39 @@ configured the same way: the framework sets a default, and a user names what dif
 
 ### 2.1 The names and the flags
 
-A linear layer is named by the path of its weight: the keys that lead to the weight in the
-parameters of a stage, joined by `/`. A stage is a part that a model is cut into, with consecutive
-layers: `--num_stages` and `--stage_layers` set the cut, and a model that is not cut is one stage.
-`--show_placement` prints the path of every parameter, so it lists what a run can name. For Llama
-3.1 8B with FSDP over 8 devices it prints these lines:
-
-```
-stage 0 on mesh:
-  embed             [128256, 4096]         float32  P('data',)
-  final_norm        [4096]                 float32  P('data',)
-  layers/attn_norm  [32, 4096]             float32  P(None, 'data')
-  layers/mlp_norm   [32, 4096]             float32  P(None, 'data')
-  layers/w_down     [32, 14336, 4096]      float32  P(None, 'data')
-  layers/w_gate     [32, 4096, 14336]      float32  P(None, 'data')
-  layers/w_up       [32, 4096, 14336]      float32  P(None, 'data')
-  layers/wk         [32, 4096, 1024]       float32  P(None, 'data')
-  layers/wo         [32, 4096, 4096]       float32  P(None, 'data')
-  layers/wq         [32, 4096, 4096]       float32  P(None, 'data')
-  layers/wv         [32, 4096, 1024]       float32  P(None, 'data')
-  lm_head           [4096, 128256]         float32  P('data',)
-```
-
-Seven of these are the weights of the linear layers that Llama computes with `ops.linear` and
-`ops.swiglu`:
+A linear layer is named by the path of its call: the names of the scopes around the call of
+`ops.linear` or `ops.swiglu` that computes it, joined by `/`
+([scopes.md](scopes.md#12-the-path)). The scopes of the four models use one set of names, and the
+`ops:` lines of a run print the path of every call (2.4). The linear layers of Llama:
 
 | Path | Linear layer |
 |---|---|
-| `layers/wq`, `layers/wk`, `layers/wv` | the query, key and value projections of attention |
-| `layers/wo` | the output projection of attention |
-| `layers/w_gate`, `layers/w_up`, `layers/w_down` | the three of the MLP, which `ops.swiglu` computes in one call |
+| `layers/attn/q`, `layers/attn/k`, `layers/attn/v` | the query, key and value projections of attention |
+| `layers/attn/o` | the output projection of attention |
+| `layers/mlp` | the three of the MLP, which `ops.swiglu` computes in one call |
 
-`lm_head` is the weight of the output head, which Llama computes with an `einsum` (6).
+Llama computes its output head with an `einsum`, which is no call of an operator and has no path
+(6). The paths of the four models are in [scopes.md](scopes.md#23-the-four-models).
 
-Both flags take paths:
+Both flags take paths. The last two columns give the nearest options of Megatron-Core and of
+MaxText:
 
 | Flag | Default | What it sets | Megatron-Core | MaxText |
 |---|---|---|---|---|
 | `--quantization_include=PATHS` | none | linear layers added to the default region, such as the output head of Command A+ | `fp8_output_proj`, an MXFP8 output head | `quantize_logits_proj`, with `fp8_full` |
-| `--quantization_exclude=PATHS` | none | linear layers taken out of the region, which compute in BF16 | a rule for a module with no recipe; `first_last_layers_bf16` | `unquantized_modules`; `quantize_router_proj`, in its Qwix recipes |
+| `--quantization_exclude=PATHS` | none | linear layers taken out of the region, which compute in BF16 | a rule for a module with no recipe; `first_last_layers_bf16` | `unquantized_modules`; `quantize_router_proj`, in its recipes on Qwix (2.3.3) |
 
 An entry is a path, a prefix of paths or a stage:
 
-- **`layers/wo`** is the weight of that path, in every stage.
-- **`layers`** is every weight whose path begins with `layers/`.
-- **`stage0`** is every weight of stage 0, and **`stage0/layers/wo`** that one in stage 0 alone.
+- **`layers/attn/o`** is the linear layer of that path, in every stage.
+- **`layers/attn`** is every linear layer whose path begins with `layers/attn/`.
+- **`stage0`** is every linear layer of stage 0, and **`stage0/layers/attn/o`** that one in stage 0
+  alone.
 
-An entry covers the parameters that are a matrix, or a matrix for each layer where a model stacks
-them over its layers, and no others. So `layers` and `stage0` pass over the scales of the norms, a
-prefix passes over the biases beside its weights, and no entry covers the routed experts of
-Command A+, which are a matrix for each expert of each layer. A matrix that is no weight of a
-linear layer is covered too, such as an embedding that a model looks its tokens up in, and 2.4
-says what a run does with it.
+A stage is one of the parts that a model is cut into along its stack of layers: `--num_stages` and
+`--stage_layers` set the cut, and a model that is not cut is one stage. An entry covers calls of
+`ops.linear` and `ops.swiglu` and no others: the scope `layers/attn` also holds the norm, the
+rotary embedding and `ops.attention`, which no recipe reaches (6).
 
 The region of a stage is the default region, plus what `--quantization_include` covers, minus what
 `--quantization_exclude` covers. Each flag takes its entries separated by commas, and there are no
@@ -204,190 +195,144 @@ wildcards. Either flag without `--quantization` is refused.
 After `python -m jax_titan.trainer.train --model=llama3.1-8b`:
 
 ```
---quantization=mxfp8                                    Llama's default region (2.2)
---quantization=mxfp8 --quantization_exclude=layers/wo   the output projection of attention stays BF16
---quantization=mxfp8 --quantization_exclude=layers/w_gate,layers/w_up,layers/w_down
-                                                        the projections of attention alone
+--quantization=mxfp8
+    Llama's default region (2.2)
+--quantization=mxfp8 --quantization_exclude=layers/attn/o
+    the output projection of attention stays BF16
+--quantization=mxfp8 --quantization_exclude=layers/mlp
+    the projections of attention alone
 --quantization=mxfp4 --num_stages=3 --stage_layers=2,22,8 --quantization_exclude=stage0,stage2
-                                                        the first 2 and the last 8 decoder layers stay BF16
+    the first 2 and the last 8 decoder layers stay BF16
 ```
 
-- **A path names the weight of every layer of a stage,** since a model stacks the weights of its
-  layers in one parameter: `layers/wq` is the query projection of all 32 decoder layers. To treat
-  some decoder layers differently, a run cuts the model into stages and names a stage, as in the
-  last line. A checkpoint is tied to the cut, so a run resumes with the same one. Two models
-  cannot be cut, so a run of them cannot do this: FLUX.1, and Command A+ unless `--freeze=embed`
-  freezes its embedding.
-- **The three weights of `ops.swiglu` are in the region together or not at all.** A run whose
-  entries take one of them out and leave another in stops (2.4).
+- **A path names the linear layer of every block that a scan runs,** since a scan traces its body
+  once. A block of a model is one of the repeated units that it stacks, in Llama a decoder layer,
+  and not the block of 32 values of 1.1. So `layers/attn/q` is the query projection of all 32
+  decoder layers. To treat some decoder layers differently, a run cuts the model into stages and
+  names a stage, as in the last line. A checkpoint is tied to the cut, so a run resumes with the
+  same one. Two models cannot be cut, so a run of them cannot do this: FLUX.1, and Command A+
+  unless `--freeze=embed` freezes its embedding.
+- **The three linear layers of `ops.swiglu` have one path,** so they are in the region together
+  or not at all.
 
 ### 2.2 The default region
 
-With neither flag, the region is every weight that a model stacks over its layers: a parameter
-whose first logical axis is `layers` and that is a matrix for each layer. A model names the
-logical axes of its parameters already, for their placement on the devices
-([../adding_a_model.md](../adding_a_model.md)), and writes nothing for quantization. MaxText's
-newer models (`m3`) choose their default the same way, by structure: every projection under the
-decoder stack.
+With neither flag, the region is the attention and the MLP of a model's blocks: every linear layer
+whose path begins with `layers/` and has `attn` or `mlp` among its names. The rule is in the
+policy, the same for every model, and it reads the names that the scopes of the four models share
+([scopes.md](scopes.md#22-the-names)). A model writes nothing for it. MaxText's newer models (`m3`)
+choose their default by a rule over the structure too: every projection under the decoder stack.
 
 What the rule gives for each JAX-Titan model, and what is outside it:
 
-| Model | In the default region | Outside it, added with `--quantization_include` | No recipe reaches |
+| Model | In the default region | In BF16 unless `--quantization_include` adds it | No recipe reaches |
 |---|---|---|---|
-| Llama | under `layers/`: `wq`, `wk`, `wv`, `wo`, `w_gate`, `w_up`, `w_down` | | the output head `lm_head`, an `einsum` |
-| Command A+ | under `layers/`: `wq`, `wk`, `wv`, `wo`, the router `w_router`, and the shared MLP `shared_gate`, `shared_up`, `shared_down`; trained on images (`--image_tiles`), under `vision/layers/`: `wq`, `wk`, `wv`, `wo`, `w1`, `w2` | `embed`, whose transpose is the weight of the output head; trained on images, `vision/w_patch` and `projector` | the routed experts `layers/w_gate`, `layers/w_up`, `layers/w_down`, three `einsum`s |
-| Ideogram 4 | under `layers/`: `wq`, `wk`, `wv`, `wo`, `w_gate`, `w_up`, `w_down`, and the modulation `w_mod` | `w_in`, `w_text`, `w_time_in`, `w_time_out`, `w_cond`, `w_final_mod`, `w_out` | the text encoder and the autoencoder, which a training step does not run |
-| FLUX.1 | under `double/img/` and `double/txt/`: `wq`, `wk`, `wv`, `wo`, `mlp_w1`, `mlp_w2`, and the modulation `mod_w`; under `single/`: `wq`, `wk`, `wv`, `mlp_w`, `out_w`, `mod_w` | the embedders (`timestep_embedder`, `text_embedder`, `x_embedder`, `context_embedder`, and `guidance_embedder` in FLUX.1 dev), `norm_out`, `proj_out` | |
+| Llama | `layers/attn/{q,k,v,o}`, `layers/mlp` | none | the output head, an `einsum` |
+| Command A+ | `layers/attn/{q,k,v,o}`, and `layers/mlp`, its shared MLP | `layers/router`; `head`, the output head; trained on images, `vision` and `projector` | the routed experts, three `einsum`s |
+| Ideogram 4 | `layers/attn/{q,k,v,o}`, `layers/mlp` | `layers/mod`, `embed`, `head` | the text encoder and the autoencoder, which a training step does not run |
+| FLUX.1 | the `attn` and the `mlp` of `layers/double/img`, of `layers/double/txt` and of `layers/single` | the `mod` of these three, `embed`, `head` | none |
 
-The rule takes three kinds of linear layer that a run may have to leave out:
+`{q,k,v,o}` stands for four paths. The rule leaves four kinds of linear layer in BF16. A run can
+add each by its path:
 
-- **A modulation linear layer has one row for each sample of its GEMM:** `layers/w_mod` of
-  Ideogram 4, and `mod_w` of FLUX.1. The samples are those of a step, or of a microbatch in a
-  pipeline (4.3). The MX recipes need a multiple of 32 rows (1.2) and `fp8` on `te` one of 16, so
-  with 8 samples in a step the run stops and names the linear layer (3.3).
+- **A linear layer of the conditioning has one row for each sample,** where a linear layer of a
+  block has one for each token: the `mod` of a block and of the head, which turns the conditioning
+  into the factors that modulate them, and the linear layers of `embed` that make the
+  conditioning, such as `embed/time` and `embed/cond`. The samples are those of a step or, in a
+  pipeline, of a microbatch or of a device's share of it (4.3). For `mxfp8` on `te` they are
+  always those of a device's share (4.2). The MX recipes need a multiple of 32 rows (1.2) and
+  `fp8` on `te` one of 16, so with 8 samples in a step a run of either that includes such a linear
+  layer stops and names it (3.3). `fp8` on `xla` takes it.
 - **The router of Command A+ picks the experts of every token** from the output of its GEMM, so a
   quantized router can pick other experts.
-- **The MLP of Command A+'s vision tower has 4,304 columns,** which is no multiple of 32:
-  `vision/layers/w1` and `vision/layers/w2`.
+- **The output head and the embedders are outside the blocks.** Megatron-Core and MaxText leave
+  the output head in BF16 by default too, and add it with the options of 2.1.
+- **The vision tower of Command A+ is a transformer of its own,** under `vision`, and the two
+  linear layers of `projector` follow it. The MLP of the vision tower has 4,304 columns, which is
+  no multiple of 32: `vision/layers/mlp/in` and `vision/layers/mlp/out`.
+
+A linear layer outside the rule, whose path does not begin with `layers/` or has neither name,
+stays in BF16, and no error says so: the `ops:` lines show it without a recipe (2.4). In the other
+direction the rule takes whatever is inside the `attn` or the `mlp` of a block, so a model opens no
+scope there for a linear layer that is to stay outside, such as a router. Where no linear layer of
+a model is in the region, the run stops (2.4).
 
 ### 2.3 From the flags to the program
 
 For every call of `ops.linear` and `ops.swiglu` JAX-Titan decides, while it traces the model,
-whether the call takes the recipe or computes in BF16. Three parts make that decision, and the
-model is none of them:
+whether the call takes the recipe or computes in BF16. Three parts make that decision:
 
 | Who | Does what | Code |
 |---|---|---|
-| **The policy** | decides for each path whether the recipe applies | `Policy.quantizes` |
-| **The trainer** | boxes the weights of the region with their paths, in the parameters it hands to a stage function of the model (2.3.1) | `ops.for_stage`, which wraps every stage function today |
-| **The dispatch** | runs a call whose weight arrives boxed on the recipe's GEMM, and any other call on the BF16 one (2.3.3, 3.2) | `registry.dispatch` |
+| **The model** | names its parts with scopes, and says nothing of quantization | `ops.scope` ([scopes.md](scopes.md)) |
+| **The policy** | decides for each path whether the recipe applies | `Policy.quantizes` (2.3.1) |
+| **The dispatch** | takes the path of a call, asks the policy, and runs the call on the recipe's GEMM or on the BF16 one | `registry.dispatch` (2.3.2, 3.2) |
 
 One command, down to the program:
 
 ```
-flags        --model=llama3.1-8b --quantization=mxfp8 --quantization_exclude=layers/wo
-region       layers/wq  layers/wk  layers/wv  layers/w_gate  layers/w_up  layers/w_down
+flags        --model=llama3.1-8b --quantization=mxfp8 --quantization_exclude=layers/attn/o
+region       layers/attn/q  layers/attn/k  layers/attn/v  layers/mlp
              the default region, minus the exclude
-the trainer  boxes these six weights in the parameters of the stage
-the model    casts and scans its parameters and calls the operators, as without the flags (2.3.2)
-calls        ops.linear(x, p["wq"])                      the weight arrives boxed, as layers/wq: mxfp8
-             ops.linear(attn, p["wo"])                   the weight arrives as an array: BF16
+calls        ops.linear(x, p["wq"])                      at layers/attn/q, in the region: mxfp8
+             ops.linear(attn, p["wo"])                   at layers/attn/o, excluded: BF16
 backend      xla for mxfp8, native for BF16              --ops names none (3.2)
-program      layers/wq   a scaled dot on E4M3 blocks of 32 with E8M0 scales, on the kernel XLA picks
-             layers/wo   a BF16 GEMM
+program      layers/attn/q   a scaled dot on E4M3 blocks of 32 with E8M0 scales
+             layers/attn/o   a BF16 GEMM
 ```
 
-#### 2.3.1 The box
+#### 2.3.1 The policy
 
-A box holds a weight and its path. It is a pytree node whose one child is the array, so the tree
-functions of JAX work on the array and keep the path. Where a model uses a boxed weight as an
-array, the members of the box answer:
+The policy is what the dispatch asks about every call of an operator. It holds what `--ops` names
+for each operator, as today, and with this design the recipe and the two lists of entries:
 
 ```python
-# jax_titan/ops/box.py, proposed
-class Box:                          # a pytree node: `array` is its one child, `path` is static
-  array: jax.Array                  # the weight
-  path: str                         # "layers/wq"
+# jax_titan/ops/registry.py, proposed and shortened
+DEFAULT_REGION = ("attn", "mlp")            # under the scope `layers`
 
-  def astype(self, dtype): ...      # a box of the cast array, with the same path
-  T = ...                           # a box of the transposed array, with the same path
-  shape = ...                       # the shape of the array
-  def __getitem__(self, key): ...   # the indexed array, with no path
-  def __jax_array__(self): ...      # the array, for jax.numpy and for an expression with an array
+
+@dataclasses.dataclass(frozen=True)
+class Policy:
+  ...                                       # prefs and stages: the backends of --ops
+  recipe: str | None = None                 # --quantization
+  include: tuple[str, ...] = ()             # --quantization_include, as it reads in this stage
+  exclude: tuple[str, ...] = ()             # --quantization_exclude, the same
+
+  def quantizes(self, path: str) -> bool:
+    """Whether a call of `linear` or `swiglu` at `path` takes the recipe: in the default
+    region or covered by `include`, and not covered by `exclude`."""
+    names = path.split("/")
+    default = names[0] == "layers" and any(n in DEFAULT_REGION for n in names[1:])
+    return (self.recipe is not None and (default or _covers(self.include, path))
+            and not _covers(self.exclude, path))
 ```
 
-`ops.for_stage` wraps every stage function of a model today, to trace it under the policy of its
-stage. With a recipe it also boxes the weights of the region:
-
-```python
-# jax_titan/ops/registry.py, proposed and simplified
-def for_stage(fn, stage, logical_axes):
-  policy = current_policy().for_stage(stage)
-
-  def wrapped(params, *inputs):
-    params = box(params, policy.quantizes, logical_axes)   # the weights of the region, each in a box
-    with scoped(policy):
-      return fn(params, *inputs)                            # the model's own stage function
-
-  return wrapped
-```
-
-The policy holds the backends to try for each operator, as today, and with this design the recipe
-and the two lists of entries. `policy.quantizes(path, stacked)` says whether the recipe takes a
-weight: in the default region, which is what `stacked` says, or covered by an include, and covered
-by no exclude. `box` leaves every parameter that an entry cannot cover as it is (2.1). Each stage
-has a policy of its own, which keeps the entries that reach it:
+`_covers(entries, path)` says whether one of the entries is the path or a prefix of it. Each stage
+has a policy of its own, which `ops.for_stage` sets around the stage function as it does today,
+and which keeps the entries that reach the stage:
 
 | Entry | Policy of stage 0 | Policy of the other stages |
 |---|---|---|
-| `layers/wo` | `layers/wo` | `layers/wo` |
-| `stage0/layers/wo` | `layers/wo` | dropped |
+| `layers/attn/o` | `layers/attn/o` | `layers/attn/o` |
+| `stage0/layers/attn/o` | `layers/attn/o` | dropped |
 | `stage0` | every path | dropped |
 
-The first key of an entry is a stage when it is `stage` and a number, as in `--ops`, and no
-parameter of a JAX-Titan model has such a key.
+The first name of an entry is a stage when it is `stage` and a number, as in `--ops`, and a model
+gives no scope such a name. The recipe is the same in every stage, and the region can differ.
 
-#### 2.3.2 The way through a model
-
-A box goes through a model's own code to the operator. Llama casts the parameters of its decoder
-layers to BF16, scans them and calls the operators, and none of these lines changes:
-
-```python
-# jax_titan/models/llama.py
-def _run_layers(
-    cfg: LlamaConfig, layers: dict, h: jax.Array, remat: bool, compute_dtype
-):
-  def body(carry, p):
-    return _decoder_layer(cfg, carry, p), None
-
-  if remat:
-    body = jax.checkpoint(body, policy=jax.checkpoint_policies.nothing_saveable)
-  # Casting inside the rematerialized body instead costs a second cast in
-  # the backward pass: on MI355X, 2-3% slower and 5-10 GiB more per GPU.
-  layers = jax.tree.map(lambda w: w.astype(compute_dtype), layers)
-  h, _ = jax.lax.scan(body, h, layers)
-  return h
-```
-
-- **`jax.tree.map`** casts the array in a box and returns a box of the same path.
-- **`jax.lax.scan`** hands the body one decoder layer of every array, so `p["wq"]` is a box of that
-  path around the weight of one decoder layer.
-- **`jax.checkpoint`** takes and returns the same tree.
-- **`ops.linear(x, p["wq"])`** receives the box.
-
-These are the uses of a matrix as an array in the four models, and what a box gives for each:
-
-| Use | Where | A box gives |
-|---|---|---|
-| `w.astype(dtype)` | the output heads of Llama and Command A+, the projector of Command A+, the first and the last linear layers of Ideogram 4 | a box of the cast array |
-| `w.T` | the output head of Command A+, whose weight is the transposed embedding | a box of the transposed array |
-| `w.shape` | the time embedding of Ideogram 4 | the shape |
-| `w[ids]` | the embeddings that a model looks up: `embed` of Llama and Command A+, `image_embed` of Ideogram 4 | the array, with no path |
-| `x + w` | `vision/positions` of Command A+ | the array, with no path |
-| `jnp.einsum(..., w)` | the output head of Llama | the array, with no path |
-
-None of these matrices is in the default region, whose weights go from the scan to their operator
-as in Llama. So each of these uses meets a box only where an entry covers the matrix. In the first
-three the box keeps the path up to the operator. In the last three the model computes with the
-array, as without a box: an embedding under `embed` or `stage0`, the positions under `vision`, the
-output head of Llama under `lm_head`. 2.4 says what the run reports for them.
-
-#### 2.3.3 The dispatch
+#### 2.3.2 The dispatch
 
 Every operator goes through the dispatch, which picks its implementation. For `ops.linear` and
-`ops.swiglu`, a weight that arrives in a box is a linear layer of the region, and any other is not:
+`ops.swiglu` it asks the policy with the path of the call:
 
 ```python
 # jax_titan/ops/registry.py, proposed and simplified
 def dispatch(op, *args):
-  paths = [a.path for a in args if isinstance(a, Box)]
-  args = [a.array if isinstance(a, Box) else a for a in args]
-  if op in ("linear", "swiglu") and paths:
-    if len(paths) != len(args) - 1:                            # ops.swiglu with some weights boxed
-      raise ValueError(...)                                    # 2.4
-    impl = implementation(op, current_policy().recipe, args, paths)   # the GEMM of "fp8", ...
+  policy, path = current_policy(), current_scope()
+  if op in ("linear", "swiglu") and policy.quantizes(path):
+    impl = implementation(op, policy.recipe, args, path)   # the GEMM of "fp8", ...
   else:
-    impl = implementation(op, None, args)                      # as without a recipe
+    impl = implementation(op, None, args)                  # as without a recipe
   return impl(*args)
 ```
 
@@ -395,69 +340,81 @@ Every backend registers an implementation for each recipe it has, and the format
 in that implementation (3.1). The choice is made while the model is traced, so it is fixed in the
 compiled program.
 
-**A call outside a stage function** has no box unless its caller makes one:
+**A call outside a model** takes the recipe the same way, under a policy and a scope:
 
 ```python
-# a call outside a stage function, proposed
-with ops.policy(ops.Policy(recipe="mxfp8")):
-  y = ops.linear(x, ops.Box(w, "w"))     # the GEMM of mxfp8
-  z = ops.linear(x, w)                   # BF16
+# a call outside a model, proposed
+with ops.policy(ops.Policy(recipe="mxfp8", include=("w",))), ops.scope("w"):
+  y = ops.linear(x, w)                   # the GEMM of mxfp8
+z = ops.linear(x, w)                     # BF16
 ```
 
 `ops.conformance`, which compares one operator of a backend with plain JAX, calls the operators
 this way, and takes the recipes to test beside the backends.
 
-JAX-Titan intercepts its own operators, and replaces no function of JAX:
+#### 2.3.3 The place of interception
 
-- **A model computes its linear layers with the operators already,** all but two (6). This is the
-  rule for a JAX-Titan model: operators come from `jax_titan.ops`, never from a kernel library.
+JAX-Titan intercepts its own operators, and replaces no function of JAX. Qwix, the library that
+quantizes MaxText's models, replaces functions of JAX such as `jax.lax.dot_general` while a Flax
+model runs, and tells its calls apart by the path of the Flax module that makes them. A JAX-Titan
+model has no Flax modules, and the path of the scopes takes the place of the module's path. The
+place of interception differs, for three reasons:
+
+- **A backend can run a GEMM on a kernel of its own.** The forward GEMM of `ops.linear` on `te`,
+  `aiter`, `triton` or `flydsl` is one call of the library's kernel, which never reaches
+  `jax.lax.dot_general`. So which backend and which recipe run a linear layer is decided before
+  the backend is called, in the dispatch.
 - **A function of JAX is called by more than linear layers.** `jax.lax.dot_general` also computes
-  the two products of attention and the product inside a quantized GEMM. Qwix tells its calls
-  apart by the path of the Flax module that makes them, and a JAX-Titan model is functions over
-  dictionaries, with no modules.
+  the two products of attention and the product inside a quantized GEMM.
 - **A replaced `jax.lax.dot_general` sees `x @ w` once for each pair of shapes,** since
-  `jax.numpy.matmul` is a jitted function whose trace JAX caches. Two linear layers of the same
-  shapes, such as Llama's `layers/wq` and `layers/wo`, could not differ.
+  `jax.numpy.matmul` is a jitted function whose trace JAX caches (5). The BF16 implementations of
+  `ops.linear` and `ops.swiglu` are written with `@`. So of two linear layers of the same shapes,
+  such as `layers/attn/q` and `layers/attn/o` of Llama, it would see the first alone.
 
 ### 2.4 The checks and the printout of a run
 
-- **An entry that covers nothing is refused when the run starts,** with the paths that the model
-  has. Such an entry is a path that no parameter has, the path of a norm or of a bias, or a stage
-  that the run does not have.
-- **A call of `ops.swiglu` with some of its three weights in the region and some outside** is an
-  error, raised while the model is traced, with the paths of those in the region.
-- **An entry of `--quantization_include` is an error when nothing that it covers reaches
-  `ops.linear` or `ops.swiglu`,** which is known once the step is traced: the model computes with
-  it outside the two operators (6). `--quantization_include=lm_head` for Llama is such an entry.
+- **A stage that the run does not have is refused when the run starts:** `stage5` in a run of two
+  stages.
+- **An entry that covers no linear layer is an error, raised once the step is traced,** with the
+  paths that the model has. A path exists only when the model is traced, so the check cannot come
+  earlier. Such an entry is a mistyped path, or a scope that holds no call of the two operators:
+
+  ```
+  ValueError: --quantization_exclude=layers/atn covers no linear layer; the model has:
+    layers/attn/k layers/attn/o layers/attn/q layers/attn/v layers/mlp
+  ```
+
+  `--quantization_include=head` for Llama is such an entry too: its output head is an `einsum`.
+  An entry without a stage has to cover a linear layer in one stage at least. In a run of several
+  stages the message gives the paths with their stages, as the `ops:` lines do.
 - **A run in which no linear layer takes the recipe is an error.**
-- **A run prints under `ops:` what every linear layer of the region ran on,** with its path. For
-  the command of 2.3:
+- **A run prints under `ops:` what every call ran on,** with its path
+  ([scopes.md](scopes.md#32-the-ops-lines)) and, for a linear layer of the region, its backend and
+  its recipe. For the command of 2.3:
 
   ```
   ops:
-    rms_norm -> native (XLA)
-    linear layers/wq -> xla mxfp8 (XLA MXFP8 scaled dot (hipBLASLt or Triton))
-    linear layers/wk -> xla mxfp8 (XLA MXFP8 scaled dot (hipBLASLt or Triton))
-    linear layers/wv -> xla mxfp8 (XLA MXFP8 scaled dot (hipBLASLt or Triton))
-    rope -> native (XLA)
-    attention -> native (XLA)
-    linear -> native (XLA)
-    swiglu layers/w_gate layers/w_up layers/w_down -> xla mxfp8 (XLA MXFP8 scaled dot (hipBLASLt or Triton))
+    rms_norm layers/attn -> native (XLA)
+    linear layers/attn/q -> xla mxfp8 (XLA MXFP8 scaled dot (hipBLASLt or Triton))
+    linear layers/attn/k -> xla mxfp8 (XLA MXFP8 scaled dot (hipBLASLt or Triton))
+    linear layers/attn/v -> xla mxfp8 (XLA MXFP8 scaled dot (hipBLASLt or Triton))
+    rope layers/attn -> native (XLA)
+    attention layers/attn -> native (XLA)
+    linear layers/attn/o -> native (XLA)
+    rms_norm layers/mlp -> native (XLA)
+    swiglu layers/mlp -> xla mxfp8 (XLA MXFP8 scaled dot (hipBLASLt or Triton))
+    rms_norm head -> native (XLA)
   ```
 
-  A call outside the region prints without a path, as today: here the output projection of
-  attention. In a run of several stages a path begins with its stage, as in `stage1/layers/wq`.
-  Which kernel XLA picked for each GEMM is in the compiled program
-  ([../metrics.md](../metrics.md#gemms-in-the-compiled-program)).
-- **A boxed matrix that no call of `ops.linear` or `ops.swiglu` receives is listed** under these
-  lines, and computes as without the flag. The default region of the four models has none. An
-  entry can cover one: `vision` covers the positions that Command A+ adds to its patches, and
-  `embed` covers the copy of the embedding that the first stage of a Command A+ pipeline looks its
-  tokens up in.
-- **The trainer traces the evaluation step before the first step,** right after the training
-  step, in a run that has one. Today it traces it after steps have run: at the first validation,
-  or after the steps of `--synthetic_warmup`. The checks of this section and the error of 3.3 then
-  cover both steps before any step runs.
+  In a run of several stages a line has the stage in front of the path, as in
+  `stage1/layers/attn/q`. The words in parentheses are the backend's description of its
+  implementation: a scaled dot is JAX's product of two tensors with a scale for each block, and
+  XLA picks hipBLASLt or Triton for it. Which kernel it picked for each GEMM is in the compiled
+  program ([../metrics.md](../metrics.md#gemms-in-the-compiled-program)).
+- **In a run with an evaluation step, the trainer traces that step right after the training
+  step,** before any step runs. Today the evaluation step is traced later: at the first
+  validation, or after the steps of `--synthetic_warmup`. The checks of this section and the error
+  of 3.3 then cover both steps before any step runs.
 
 ## 3. Backends
 
@@ -466,8 +423,9 @@ the kernel library that quantizes the operands and runs the GEMM.
 
 ### 3.1 The registry
 
-The dispatch has an operator and a recipe, and needs an implementation (2.3.3). The registry holds
-them by backend and recipe, where one provider name holds both today:
+The dispatch has an operator and a recipe, and needs an implementation (2.3.2). The registry holds
+them by backend and recipe, where one provider name holds both today. A backend is what the code
+and [scopes.md](scopes.md#overview) call a provider, without the recipe in its name:
 
 ```python
 # jax_titan/ops/__init__.py, proposed and simplified
@@ -514,6 +472,7 @@ Without it a quantized GEMM runs on `xla` and a BF16 one on `native`. A call of 
 | not written | `xla` | `native` |
 | `linear=te` | `te` | `te` |
 | `linear=aiter:xla` | `xla`, since `aiter` has no `mxfp8` | `aiter` |
+| `linear=native:te` | `te`, since `native` has no `mxfp8` | `native` |
 
 The flag works operator by operator. Llama's MLP is `ops.swiglu`, so TE for all the linear layers
 of its region is `--ops=linear=te,swiglu=te`.
@@ -521,8 +480,8 @@ of its region is `--ops=linear=te,swiglu=te`.
 The first backend that can run the call takes it:
 
 ```python
-# jax_titan/ops/registry.py, proposed and simplified: what the dispatch of 2.3.3 calls
-def implementation(op, recipe, args, paths=()):
+# jax_titan/ops/registry.py, proposed and simplified: what the dispatch of 2.3.2 calls
+def implementation(op, recipe, args, path=""):
   for backend in order(op, recipe):            # of --ops, else xla; a BF16 call ends on native
     impl = registered(backend, recipe, op)
     if impl is not None and impl.supports(*args) is None:
@@ -537,20 +496,25 @@ a linear layer stays in BF16 by `--quantization_exclude`.
 
 ### 3.3 A linear layer the recipe cannot run on
 
-The policy may say yes to a linear layer that no backend of the order can run under the recipe. The
+The region can hold a linear layer that none of the backends of 3.2 can run under the recipe. The
 run then stops with an error: a quantized call never falls back to BF16. Today such a call runs in
 BF16, and the `ops:` lines and the metadata of a checkpoint are where it shows. Command A+ trained
-on images, with `--quantization=mxfp8`:
+on images, with 16 tiles in a step and `--quantization=mxfp8 --quantization_include=vision/layers`:
 
 ```
-ValueError: --quantization=mxfp8 cannot run on vision/layers/w1:
+ValueError: --quantization=mxfp8 cannot run on vision/layers/mlp/in:
   xla: 16384 rows and a weight of [1152, 4304] are not all multiples of 32
-Leave it in BF16 with --quantization_exclude=vision/layers/w1.
+Leave it in BF16 with --quantization_exclude=vision/layers/mlp/in.
 ```
 
 The error comes while a step is traced, before the first step runs (2.4). It names the first such
-linear layer. Here `vision/layers/w2` is the next one, and `--quantization_exclude=vision` leaves
-the whole vision tower in BF16.
+linear layer. Here `vision/layers/mlp/out` is the next one, and
+`--quantization_exclude=vision/layers/mlp` leaves the MLP of the vision tower in BF16.
+
+The message gives the reason of every backend that was tried, and a reason can be other than a
+size. A backend can have no implementation of the recipe, as `te` under `mxfp4`. A backend can
+decline a layout, as `te` under `jax.vmap`, whose reason names `--per_device=shard_map` (4.3). The
+advice to leave the linear layer in BF16 follows a reason of size alone.
 
 ### 3.4 The provider names of today
 
@@ -565,7 +529,7 @@ with the new form in its message. For Llama:
 | `--ops=linear=te_fp8,swiglu=te_fp8` | `--quantization=fp8 --ops=linear=te,swiglu=te`, refused with FSDP (4.2) |
 | `--ops=linear=te_mxfp8,swiglu=te_mxfp8` | `--quantization=mxfp8 --ops=linear=te,swiglu=te` |
 | `--ops=linear=aiter_mxfp4,swiglu=aiter_mxfp4` | none: its output is wrong, and it is not registered (3.1) |
-| `--ops=linear=xla_mxfp8`, without `swiglu` | `--quantization=mxfp8 --quantization_exclude=layers/w_gate,layers/w_up,layers/w_down` |
+| `--ops=linear=xla_mxfp8`, without `swiglu` | `--quantization=mxfp8 --quantization_exclude=layers/mlp` |
 | `--ops=linear=xla_fp8,swiglu=xla_fp8,stage1.linear=native,stage1.swiglu=native` | `--quantization=fp8 --quantization_exclude=stage1` |
 
 - **A row of `xla` is the same program on both sides** (5).
@@ -590,14 +554,15 @@ recipe, and the one layout where it would not, `fp8` on `te` with FSDP, is refus
 - **`fp8` with a pipeline:** X and G take a scale for each microbatch, or for each device's share
   of it (4.3).
 - **`mxfp8` and `mxfp4`:** on `xla` nothing changes, since a block of 32 values is the same in
-  every layout. On `te`, which has `mxfp8` alone, the share of a device needs a multiple of 32
+  every layout. On `te`, which has no `mxfp4`, the share of a device needs a multiple of 32
   values (4.2).
 
 ### 4.1 The region in every layout
 
 A layout wraps the stage functions of a model in the transformations of its parallelism.
-`ops.for_stage` is the innermost wrapper, the one that calls the model's own function. So a box is
-made inside every transformation, and is gone when the stage function returns:
+`ops.for_stage` is the innermost wrapper, the one that calls the model's own function, and it sets
+the policy of the stage there. So the model's code runs inside every transformation, with its
+scopes, and the dispatch asks the policy of the stage wherever a call is:
 
 | Layout | Around the model's stage function, from the outside in |
 |---|---|
@@ -605,11 +570,10 @@ made inside every transformation, and is gone when the stage function returns:
 | PP, gradients reduced in every microbatch | `mpmd.jit`, `jax.value_and_grad`, one `mpmd.call` for each microbatch, `mpmd.named_computation` of the stage, the merge of frozen parameters, **`ops.for_stage`** |
 | PP, gradients reduced once per step, Llama's default | the same down to `mpmd.named_computation`, then `jax.vmap` over the copies of the parameters that the devices hold, or `jax.shard_map` with `--per_device=shard_map`, **`ops.for_stage`** |
 
-- **What a layout derives from the parameters keeps their tree:** the tensor placement, the copies
-  for the devices, the optimizer state and the checkpoint are made outside the stage function, from
-  parameters without a box.
-- **Gradients are taken with respect to the parameters,** and a box changes none: it holds the
-  same array.
+- **A path does not depend on the layout.** A call has the same path under `jax.vmap`, under
+  `jax.shard_map` and in a pipeline ([scopes.md](scopes.md#13-a-scope-while-a-model-is-traced)).
+- **Nothing of quantization touches the parameters.** The tensor placement, the copies for the
+  devices, the optimizer state and the checkpoint are those of a run without the flag.
 - **The evaluation step calls the same wrapped stage functions,** so it takes the same region.
 - **An entry that names a stage follows the cut.** `--quantization_exclude=stage1` leaves other
   decoder layers in BF16 under another `--stage_layers`, and is refused in a run of one stage
@@ -637,18 +601,18 @@ Both are automatic, and the user sets nothing:
 Two cases need more:
 
 - **`fp8` on `te` is wrong with FSDP, and refused:** `--quantization=fp8 on te is wrong with FSDP`.
-  With FSDP a GEMM gathers a tensor that the devices hold in shares: W in `Y = XW`, and G in
-  `dX = GWᵀ`. TE gathers the values that every device cast with a scale of its own, and decodes
-  them all with one of these scales. The refusal comes when the run starts, wherever FSDP shards
-  the parameters over more than one device and `--ops` names `te` for `ops.linear` or
-  `ops.swiglu`: without a flag of parallelism, with `--tensor_parallel` alone, and in a pipeline
-  without `--data_parallel`, where the evaluation step computes on the sharded parameters even
-  when the training step gathers them first (4.3). `mxfp8` has no scale of a whole tensor, and is
-  not refused.
+  With FSDP a GEMM gathers a weight that the devices hold in shares. TE gathers the values that
+  every device cast with a scale of its own, and decodes them all with one of these scales. The
+  refusal comes when the run starts, wherever FSDP shards the parameters over more than one
+  device and `--ops` names `te` for `ops.linear` or `ops.swiglu`: without a flag of parallelism,
+  with `--tensor_parallel` alone, and in a pipeline without `--data_parallel`, where the
+  evaluation step computes on the sharded parameters even when the training step gathers them
+  first (4.3). `mxfp8` has no scale of a whole tensor, and is not refused. A run that is refused
+  takes `mxfp8`, takes `xla`, or names `--data_parallel` over its devices.
 - **`mxfp8` on `te` needs the check of 3.3 on a device's share.** Under `jax.jit` a backend sees
-  the sizes of the whole tensor: `layers/w_mod` of Ideogram 4 with 32 samples over 8 devices has
-  32 rows there and 4 on each device. With this design `te` divides the rows by the devices that
-  share them.
+  the sizes of the whole tensor: `layers/mod` of Ideogram 4 with 32 samples over 8 devices has
+  32 rows there and 4 on each device. With this design `te` divides each of M, K and N by the
+  devices that share it.
 
 **TP with DP needs nothing more.** TP never gathers a weight that it shards, so on both backends
 every shard is decoded with the scale it was cast with. `--tensor_parallel` alone leaves FSDP over
@@ -667,7 +631,7 @@ time, so every microbatch takes a scale of its own. For `fp8` on `xla`:
 This is automatic, and the result is right: a microbatch is cast and decoded with its own scale. It
 differs from a run without a pipeline within the error of the recipe. The MX recipes do not change,
 since their blocks lie inside a microbatch. What they need of the rows (1.2) then holds for a
-microbatch.
+microbatch, or for a device's share of it with `--reduce_grads=step`.
 
 Other frameworks do the same. Megatron-Core, with Transformer Engine or Primus-Turbo, and TorchTitan
 take a scale of X and G for each microbatch on each device, and none computes one for the batch.
@@ -693,33 +657,71 @@ take a scale of X and G for each microbatch on each device, and none computes on
 
 ## 5. Evidence
 
-**The mechanism of 2.3 was built as a prototype** on a copy of main: the box, the entries of the
-policy, the boxing in `ops.for_stage` and the dispatch, 130 lines in four files, with none of the
-checks of 2.4 but that of `ops.swiglu`. A pair of runs lowers the training step at small sizes for
-8 CPU devices, or for one, once on main with a provider name and once on the prototype with
-`--quantization`, and compares the two programs. In all 74 pairs that gave a program it is the
-same on both sides:
+**The mechanism of 2.3 was built as a prototype** on a copy of main that has the scopes of
+[scopes.md](scopes.md) in the four models: the recipe and the entries in the policy, the default
+region, the dispatch that asks the policy with the path of a call, and the check of an entry that
+covers no linear layer, about 80 lines of `jax_titan/ops/registry.py` and the three flags of the
+trainer. The prototype is less than the design in three ways:
+
+- **It takes the GEMM of a recipe from the provider names of today,** where the design registers
+  it by backend and recipe (3.1), and its `ops:` lines print those names.
+- **Of the refusals it has those of 2.4 and 3.3 alone,** and it finds a stage that the run does
+  not have only once the step is traced. Its error of 3.3 gives the reasons as a list, without the
+  advice to leave the linear layer in BF16, and leaves out a backend that has no implementation of
+  the recipe. It has no refusal of its own for a region flag without `--quantization` (2.1),
+  another `--dtype` (1.3), a provider name of today (3.4), `fp8` on `te` with FSDP (4.2) or an
+  adapter model (6).
+- **It changes nothing of `te`, of `ops.conformance` or of the MLPerf logger** (3.1 and 4.2,
+  2.3.2, 3.4), and it does not trace the evaluation step before the first step (2.4).
+
+A pair of runs lowers the training step at small sizes for 8 CPU devices, or for one, once on main
+with a provider name and once on the prototype with `--quantization`, and compares the text of the
+two programs. 75 pairs gave a program, and in each the text is the same, but for a number by which
+a program names a Python callback, which differs between two processes:
 
 - **Llama, 58 pairs:** BF16 and the three recipes on one device, with DP, with FSDP, with TP and DP
   or FSDP, as two stages in one program, and in a pipeline with DP, FSDP or TP inside: gradients
   reduced per step under `jax.vmap`, per step under `jax.shard_map` with DP or TP inside, per
-  microbatch, and on a circular schedule over 4 stages. Main:
-  `--ops=linear=xla_<recipe>,swiglu=xla_<recipe>`.
-- **The region of Llama, 6 pairs:** the MLP left out by its three paths, against
-  `--ops=linear=xla_mxfp8` alone; one stage of two and two stages of three left out, against
-  `stageN.linear=native,stageN.swiglu=native`; the attention or the MLP of one stage left out by
-  entries such as `stage1/layers/wq`, against `stage1.linear=native` or `stage0.swiglu=native`.
-- **The other models, 10 pairs:** Command A+ with and without images, Ideogram 4 and FLUX.1, in
+  microbatch, and on a circular schedule over 4 stages. For a recipe main runs with
+  `--ops=linear=xla_<recipe>,swiglu=xla_<recipe>`, and for BF16 without `--ops`.
+- **The region of Llama, 6 pairs:** the MLP left out with `layers/mlp`, against
+  `--ops=linear=xla_mxfp8` alone; one stage of two left out, in one program and in a pipeline,
+  and two stages of three, against the providers of the recipe with
+  `stageN.linear=native,stageN.swiglu=native` added; the attention or the MLP of one stage left
+  out with `stage1/layers/attn` or `stage0/layers/mlp`, against `stage1.linear=native` or
+  `stage0.swiglu=native` added.
+- **The other models, 11 pairs:** Command A+ with and without images, Ideogram 4 and FLUX.1, in
   BF16 and, under `fp8`, with an include of every linear layer outside the default region, against
-  `--ops=linear=xla_fp8,swiglu=xla_fp8`; Ideogram 4 and Command A+ also in a pipeline.
+  `--ops=linear=xla_fp8,swiglu=xla_fp8`; Ideogram 4 and Command A+ also in a pipeline. The last
+  pair is Ideogram 4 under `mxfp8` with its default region, against
+  `--ops=linear=xla_mxfp8,swiglu=xla_mxfp8`: main runs the linear layers of the embedding, the
+  modulation and the head in BF16 there, since the provider declines their sizes, and the default
+  region leaves the same ones out.
 
 Two more pairs gave no program on either side: an MX recipe with TP inside a pipeline under
 `--per_device=shard_map` stops when the step is compiled, in the partitioning rule of JAX's scaled
-dot (4.3). The prototype alone also showed that a modulation linear layer with 16 rows stops a run
-of `mxfp8` with its path, where main runs it in BF16 (3.3).
+dot (4.3).
 
-The pairs show that the programs are equal. They show nothing of `te`, of the evaluation step, of
-the checks of 2.4 or of a GPU.
+The prototype alone showed what no command of main says:
+
+- **The default region of each model** is that of 2.2, read in the `ops:` lines of a run with
+  `--quantization=fp8`.
+- **Linear layers are left out or added by a path or a prefix:** `layers/attn/o` of Llama, the
+  MLP of FLUX.1's single blocks, the attention of Command A+'s vision tower.
+- **The refusals:** an entry that covers no linear layer stops the run once the step is traced,
+  with the message of 2.4: a mistyped path, `head` for Llama, and a stage that the run does not
+  have. So does a region with no linear layer. Ideogram 4 with
+  `--quantization=mxfp8 --quantization_include=layers/mod` stops at `layers/mod`, whose GEMM has 16
+  rows (3.3).
+
+The pairs show that the programs are equal. They show nothing of `te`, of the evaluation step or
+of a GPU. What a path is in every layout and in the evaluation step is in
+[scopes.md](scopes.md#4-evidence).
+
+**The third reason of 2.3.3 was measured** with Qwix's interception on the JAX of the tree
+(0.12.1.dev): of three GEMMs written with `@`, two of them with the same shapes, a replaced
+`jax.lax.dot_general` saw two in a first trace and none in a second. It saw all three where they
+were written as calls of `jax.lax.dot_general`.
 
 **Measured on GPUs,** on main, with the provider names of today and Llama 3.1 8B. By the first
 group of pairs, the rows of `xla` hold for `--quantization=<recipe>`:
@@ -740,14 +742,15 @@ Not in this design:
   two operators and in no other way: not the output head of Llama and not the routed experts of
   Command A+, which are `einsum`s, and not the two products of attention.
 - **Adapter models.** An adapter model takes no recipe, and `--quantization` with one is refused.
-  Its linear layers are in the code of its own repository and call no operator of JAX-Titan.
-- **A weight that a model changes before the operator.** A box follows a cast, a scan and a
-  transpose (2.3.2). Any other change loses the path or stops the trace. A function of
-  `jax.numpy`, or an expression with an array such as `w + b`, gives an array: the linear layer
-  stays in BF16, and the run lists its weight (2.4). A method that the box does not have, such as
-  `reshape`, an expression without an array, such as `w1 + w2` or `2 * w`, and a function of
-  `jax.lax` are errors while the model is traced. Neither occurs in the four models.
-- **One layer of a stack.** A path names the weight of every layer of a stage (2.1).
+  Its linear layers are in the code of its own repository, call no operator of JAX-Titan and have
+  no scopes.
+- **A call whose path is not its place in the model.** A region is as exact as the paths of the
+  calls. A function that JAX traces once keeps the path of its first use, and with it the region
+  and the backend of the stage that traced it first: an entry or an `--ops` of another stage does
+  not reach its later uses. A call inside a rule of a `jax.custom_vjp` function can have a shorter
+  path or none ([scopes.md](scopes.md#13-a-scope-while-a-model-is-traced)). Nothing in a run
+  reports either case, and neither occurs in the four models.
+- **One block of a stack.** A path names the linear layer of every block that a scan runs (2.1).
 - **User-defined recipes, and more than one recipe in a run.**
 
 Not yet run on GPUs:
