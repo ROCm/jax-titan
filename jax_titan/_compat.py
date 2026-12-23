@@ -10,7 +10,9 @@ def _alias_internal_jaxlib_module() -> None:
   # Google's internal layout. JAX-Titan's jaxlib patch imports `jaxlib._jax`.
   if "jax.jaxlib._jax" in sys.modules:
     return
-  if importlib.util.find_spec("jaxlib._jax") is None:
+  # find_spec of a submodule imports its parent, and raises without it: a process
+  # without JAX, such as an RL controller's driver, still imports jax_titan.
+  if importlib.util.find_spec("jaxlib") is None or importlib.util.find_spec("jaxlib._jax") is None:
     return
   import jaxlib._jax  # pylint: disable=g-import-not-at-top
 

@@ -75,12 +75,12 @@ def write(path, tensors: dict[str, np.ndarray], metadata: dict[str, str] | None 
   """Writes `tensors` as one safetensors file, with `metadata` in its header."""
   header, offset, blobs = ({"__metadata__": metadata} if metadata else {}), 0, []
   for name, value in tensors.items():
-    value = np.asarray(value, order="C")
-    blob = value.tobytes()
+    value = np.asarray(value)
     header[name] = {"dtype": _NAMES[value.dtype], "shape": list(value.shape),
-                    "data_offsets": [offset, offset + len(blob)]}
-    offset += len(blob)
-    blobs.append(blob)
+                    "data_offsets": [offset, offset + value.nbytes]}
+    offset += value.nbytes
+    # As bytes, which numpy has a buffer of for any dtype, bfloat16 included.
+    blobs.append(np.ascontiguousarray(value).reshape(-1).view(np.uint8))
   text = json.dumps(header, separators=(",", ":")).encode()
   text += b" " * (-len(text) % 8)
   with open(path, "wb") as f:

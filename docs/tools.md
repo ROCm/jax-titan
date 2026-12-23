@@ -63,6 +63,8 @@ processes. The others need the container's TheRock libraries.
 | `setup_sources.sh` | login node or host | Creates the `jax`, `xla` and `shardy` trees in `${JAX_TITAN_ROOT}/src` at the tested revisions, as worktrees of sibling `../jax` and `../xla` checkouts when they exist, and applies the patches. Git only |
 | `slurm_submit.sh` | Slurm login node | Submits `slurm_job.sh` as a one-node, 8-GPU sbatch job with logs in `${JAX_TITAN_ROOT}/logs/slurm/`; trainer flags go after `--`; `-n` prints the sbatch line, `--setup-only` stops before training. Cluster settings (partition, QOS, scratch, GPU request) come from a file named by `JT_SITE_ENV`, kept outside the repository |
 | `slurm_job.sh` | compute node (sbatch) | Checks the node (docker, AMD GPUs, shared filesystem, free GPUs), starts the TheRock container, builds the wheels and the venv when missing, runs the trainer under a timeout, and on exit, also after SIGTERM, cleans up and removes the container |
+| `atomrl_run.sh` | host | Runs JAX-Titan's actor under AtomRL on one node, as one Ray cluster of two containers: AtomRL's driver and vLLM on the first `ROLLOUT_GPUS` GPUs in the image of `docker/atomrl-rollout.Dockerfile`, and the actor on the next `TRAINER_GPUS` in the JAX image of `docker/atomrl.Dockerfile`. `up` starts them, `smoke` runs `atomrl_smoke.py`, `train` AtomRL's JaxTitan example, and `down` removes them. `ATOM_SRC` names the ATOM checkout; `CPU=1` runs without GPUs |
+| `atomrl_smoke.py` | AtomRL's image | `atomrl_run.sh smoke`: AtomRL's driver places the actor by its key, `actor.jax_titan`, on the JAX image's node, and the actor takes a two-layer random Qwen3 through log-probs, an update and a weight export, which the driver reads |
 | `mlperf_download_c4.sh DIR` | host or container | Downloads MLPerf Training's pretokenized C4 for Llama 3.1 8B and GPT-OSS 20B (85 GB), resuming broken transfers, and checks the files against MLCommons' md5 sums ([mlperf.md](mlperf.md#data)) |
 | `mlperf_run_and_time.sh CONFIG DATA_DIR LOGDIR [NEXP]` | container | Runs NEXP MLPerf trials of a config with `mlperf.run`, dropping the page cache first when `sudo -n` allows it, logs each to LOGDIR, and checks each log with MLCommons' compliance checker and ten or more with the RCP checker. Needs free GPUs ([mlperf.md](mlperf.md#running-a-trial-timing-and-mllog)) |
 
@@ -87,9 +89,9 @@ examples. The planners, and the tools that read a finished run (`summarize`,
 | `ops.conformance` | Operator providers against native JAX: outputs and gradients on one GPU, under `jax.vmap`, sharded, inside `shard_map` and inside an MPMD step, and their timings ([getting_started.md](getting_started.md#5-runs)) |
 
 A test in `tests/` is a CPU test unless it is marked `gpu`, and each of the two
-pytest commands above runs one kind. CI runs both, the first on a CPU runner
-and the second on one gfx950: [ci.md](ci.md) has the marker, the two jobs and
-how to update the packages they install.
+pytest commands above runs one kind. CI runs both, the first on CPU runners,
+with and without AtomRL, and the second on one gfx950: [ci.md](ci.md) has the
+marker, the jobs and how to update the packages they install.
 
 ### Checkpoints
 
