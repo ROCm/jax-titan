@@ -1,12 +1,14 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 #
-# Both jobs install the JAX built from source. The CPU job adds MaxText,
+# Every job installs the JAX built from source. The CPU job adds MaxText,
 # MaxDiffusion and Tunix's sources and runs every test but those marked gpu;
-# the GPU job adds the ROCm plugin, MaxText, MaxDiffusion, and transformers
-# and diffusers with torchax and PyTorch's CPU build, and runs the gpu tests
-# that need one GPU.
-# Both take the versions of their other packages from
+# the AtomRL job adds MaxText, Tunix's sources, PyTorch's CPU build, Ray and
+# AtomRL at the commit jax_titan/rl/atomrl_worker.py names, and runs the tests
+# of jax_titan.rl, those of the actor under AtomRL among them; the GPU job adds
+# the ROCm plugin, MaxText, MaxDiffusion, and transformers and diffusers with
+# torchax and PyTorch's CPU build, and runs the gpu tests that need one GPU.
+# They take the versions of their other packages from
 # .github/ci-constraints.txt.
 
 name: CI
@@ -73,6 +75,57 @@ jobs:
         run: python -m pip freeze
       - name: Run tests
         run: PYTHONPATH="$RUNNER_TEMP/tunix" python -m pytest tests/
+
+  atomrl-tests:
+    name: AtomRL actor tests (CPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Download the wheels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$WHEELS" --repo "$GITHUB_REPOSITORY" --dir wheels \
+            --pattern 'jax-*.whl' --pattern 'jaxlib-*.whl' --pattern 'shardy_mpmd-*.whl'
+          grep -v jax_rocm .github/ci-wheels.sha256 | sha256sum --check
+      - name: Check out ATOM
+        # ROCm/ATOM, whose atomrl directory holds AtomRL, at the commit
+        # jax_titan/rl/atomrl_worker.py names.
+        run: |
+          commit=$(sed -n 's/^ATOMRL_COMMIT = "\(.*\)"$/\1/p' jax_titan/rl/atomrl_worker.py)
+          git init --quiet "$RUNNER_TEMP/atom"
+          cd "$RUNNER_TEMP/atom"
+          git fetch --quiet --depth 1 https://github.com/ROCm/ATOM "${commit:?}"
+          git checkout --quiet FETCH_HEAD
+      - name: Install JAX-Titan
+        # As docker/atomrl.Dockerfile installs it, with AtomRL's dependencies
+        # (atomrl/pyproject.toml), which hold omegaconf below CI's pin.
+        run: |
+          grep -v '^omegaconf==' .github/ci-constraints.txt > "$RUNNER_TEMP/constraints.txt"
+          python -m pip install wheels/*.whl -e ".[test,maxtext,atomrl]" "ray[default]==2.60.1" \
+            "accelerate>=1.16,<2" "omegaconf>=2.3,<2.4" \
+            -c "$RUNNER_TEMP/constraints.txt" --extra-index-url https://download.pytorch.org/whl/cpu
+      - name: Fetch Tunix
+        run: |
+          commit=$(sed -n 's/^TUNIX_COMMIT = "\(.*\)"$/\1/p' jax_titan/rl/tunix_loss.py)
+          mkdir "$RUNNER_TEMP/tunix"
+          curl --fail --silent --show-error --location "https://github.com/google/tunix/archive/${commit:?}.tar.gz" |
+            tar -xz -C "$RUNNER_TEMP/tunix" --strip-components=1 "tunix-${commit}/tunix"
+      - name: Show installed versions
+        run: python -m pip freeze
+      - name: Run tests
+        # AtomRL and the ATOM it imports go on the path. The tests skip what they
+        # cannot import, so AtomRL's modules are imported first.
+        run: |
+          export PYTHONPATH="$RUNNER_TEMP/atom/atomrl:$RUNNER_TEMP/atom:$RUNNER_TEMP/tunix"
+          python -c "import atomrl.trainer.option_paths, atomrl.workers.actor_worker, atomrl.engine.training.packing, atomrl.utils.lr_scheduler, tunix.rl.algo.algo_core"
+          python -m pytest tests/test_rl_*.py -rs
 
   gpu-tests:
     name: GPU tests (MI350)

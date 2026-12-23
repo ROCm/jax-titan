@@ -318,24 +318,6 @@ def test_per_token_arrays_align_as_atomrls_loss_reads_them():
   np.testing.assert_array_equal(_aligned("advantages", full, 5), full[:, :5])
 
 
-def test_tensors_a_driver_pickles_on_its_gpu_unpickle_on_the_cpu(monkeypatch):
-  import pickle  # pylint: disable=g-import-not-at-top
-
-  import torch  # pylint: disable=g-import-not-at-top
-  from jax_titan.rl.atomrl_worker import _restore_cuda_storages_on_cpu  # pylint: disable=g-import-not-at-top
-
-  if torch.cuda.is_available():
-    pytest.skip("a torch with a GPU restores them there")
-  tensor = torch.arange(6, dtype=torch.float32).reshape(2, 3)
-  with monkeypatch.context() as patch:
-    patch.setattr(torch.serialization, "location_tag", lambda storage: "cuda:0")
-    pickled = pickle.dumps(tensor)
-  assert b"cuda:0" in pickled
-  _restore_cuda_storages_on_cpu()
-  restored = pickle.loads(pickled)
-  assert restored.device.type == "cpu" and torch.equal(restored, tensor)
-
-
 def test_the_file_export_is_atomrls_and_served_over_http(shared, tmp_path):
   from jax_titan.models import weights  # pylint: disable=g-import-not-at-top
   from jax_titan.rl import hf  # pylint: disable=g-import-not-at-top

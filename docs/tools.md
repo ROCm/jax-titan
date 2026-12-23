@@ -89,9 +89,9 @@ examples. The planners, and the tools that read a finished run (`summarize`,
 | `ops.conformance` | Operator providers against native JAX: outputs and gradients on one GPU, under `jax.vmap`, sharded, inside `shard_map` and inside an MPMD step, and their timings ([getting_started.md](getting_started.md#5-runs)) |
 
 A test in `tests/` is a CPU test unless it is marked `gpu`, and each of the two
-pytest commands above runs one kind. CI runs both, the first on a CPU runner
-and the second on one gfx950: [ci.md](ci.md) has the marker, the two jobs and
-how to update the packages they install.
+pytest commands above runs one kind. CI runs both, the first on CPU runners,
+with and without AtomRL, and the second on one gfx950: [ci.md](ci.md) has the
+marker, the jobs and how to update the packages they install.
 
 ### Checkpoints
 
