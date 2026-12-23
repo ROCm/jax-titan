@@ -204,7 +204,9 @@ def test_token_log_probs_and_entropy_match_atomrl():
   got_lp = losses.token_log_probs(jnp.asarray(logits), jnp.asarray(targets), 0.7)
   got_ent = losses.token_entropy(jnp.asarray(logits), jnp.asarray(0.7))
   np.testing.assert_allclose(np.asarray(got_lp)[keep], want_lp, rtol=1e-6, atol=1e-6)
-  np.testing.assert_allclose(np.asarray(got_ent)[keep], want_ent, rtol=1e-6, atol=1e-6)
+  # Both compute the entropy as the difference of two terms near max|z|, about 17 here,
+  # where a float32 ulp is about 2e-6; each library's rounding of them varies by CPU.
+  np.testing.assert_allclose(np.asarray(got_ent)[keep], want_ent, rtol=1e-6, atol=1e-5)
 
 
 def test_refusals():
