@@ -1,7 +1,7 @@
 """JAX-Titan as AtomRL's actor.
 
 `JaxActorWorker` is a Ray worker that answers the calls AtomRL's controller
-makes of its actor (`AtomActorWorker` at ROCm/ATOM fd34c4eba) with a
+makes of its actor (the trainer contract of AtomRL at `ATOMRL_COMMIT`) with a
 `jax_titan.rl.policy.Policy` of a MaxText model: the log-probs of the policy
 and of its reference copy, the policy update, checkpoints and memory figures,
 and the weights for the rollout engines, by AtomRL's file export, by AtomRL's
@@ -61,6 +61,10 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+# The ROCm/ATOM commit whose AtomRL CI tests this actor against: its trainer
+# contract (atomrl/architecture/abc/worker_roles.py) and its controller's checks
+# of a configuration.
+ATOMRL_COMMIT = "de17af49f127480274b01b89aa7baaf8f7a4543e"
 OPTIONS = ("maxtext_model", "load_parameters_path", "random_init", "maxtext_overrides", "fsdp",
            "schedule", "reference_dtype", "hf_config_path", "export_dtype", "policy_loss",
            "tunix_algorithm", "tunix_config")
@@ -107,21 +111,6 @@ def _settle_gpu_visibility() -> None:
     pass
 
 
-@functools.cache
-def _restore_cuda_storages_on_cpu() -> None:
-  """Restores on the CPU what Ray unpickles here from a CUDA device, as
-  `torch.load(map_location="cpu")` would. AtomRL's driver keeps a rollout on its
-  own GPU (`RLTrainer._device`) and sends `update_policy` that batch as it is;
-  this process's torch, which only carries `DataProto`s, has none."""
-  import torch  # pylint: disable=g-import-not-at-top
-
-  if not torch.cuda.is_available():
-    # Ahead of torch's own CUDA deserializer, at priority 20.
-    torch.serialization.register_package(
-        15, lambda storage: None,
-        lambda storage, location: storage if location.startswith("cuda") else None)
-
-
 def to_numpy(tensor) -> np.ndarray:
   """A torch tensor as a host array, half precision widened to float32."""
   import torch  # pylint: disable=g-import-not-at-top
@@ -162,7 +151,6 @@ class JaxActorWorker:
 
   def __init__(self, rank: int, world_size: int, config: dict | None = None):
     _settle_gpu_visibility()
-    _restore_cuda_storages_on_cpu()
     self.rank = int(rank)
     self.world_size = int(world_size)
     self.config = dict(config or {})

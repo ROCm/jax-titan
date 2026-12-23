@@ -16,7 +16,9 @@
 #   scripts/atomrl_run.sh train   # AtomRL's examples/GRPO/run_grpo.sh on CONFIG
 #   scripts/atomrl_run.sh down
 #
-# ATOM_SRC is an ATOM checkout, with AtomRL in its atomrl directory. train needs the
+# ATOM_SRC is an ATOM checkout, with AtomRL in its atomrl directory, at the
+# commit ATOMRL_COMMIT in jax_titan/rl/atomrl_worker.py names or one with the
+# same trainer contract. train needs the
 # DATA_ROOT that up mounted, with the data of the example, the model MODEL_PATH
 # (its Qwen3-8B-Base by default) and MAXTEXT_CKPT, that model's MaxText
 # checkpoint; STEPS and EXTRA_OVERRIDE go to run_grpo.sh, and down removes the
