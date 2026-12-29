@@ -26,7 +26,7 @@ concurrency:
 env:
   # The release scripts/publish_ci_wheels.sh made of the wheels of docs/getting_started.md;
   # .github/ci-wheels.sha256 names its wheels.
-  WHEELS: jax-wheels-2026-11-10-6b39d49-rocm
+  WHEELS: jax-wheels-2026-12-29-bf8427a
 
 jobs:
   cpu-tests:

@@ -1,5 +1,5 @@
-5dde4075f64e8ca6d31f751847da72cfc5b189bba5bbd0612877b8d9acb19418  wheels/jax-0.12.1.dev0+selfbuilt-py3-none-any.whl
-599755d823708edae813036f7bae58110c8b8ab402c2390253601f542161dd3c  wheels/jaxlib-0.12.1.dev0+selfbuilt-cp312-cp312-manylinux_2_27_x86_64.whl
-1d65b4816f636bd0b4bdfbf948dde0cf99d33b54c45a1d956394c1f62578821e  wheels/jax_rocm10_pjrt-0.12.1.dev0+selfbuilt-py3-none-manylinux_2_27_x86_64.whl
-b6a96f0d6ac9b6f0421c14bce035fc386a6f4694fcfe992db4343f14cfbec769  wheels/jax_rocm10_plugin-0.12.1.dev0+selfbuilt-cp312-cp312-manylinux_2_27_x86_64.whl
-334a36b573d2892713f8d8a130a0490f44e35d590d67268649fd294e50532007  wheels/shardy_mpmd-0.0.1-py3-none-any.whl
+447994d59110ceee0d79b79c58796241675ece3fb039c4b23436dcd421c9b7ac  wheels/jax-0.12.2+jaxtitan-py3-none-any.whl
+9c29c0bfc6f83c89001346ef44c3045b16833e90c911193f7d7225dcd2403bf7  wheels/jaxlib-0.12.2+jaxtitan-cp312-cp312-manylinux_2_27_x86_64.whl
+d90abce36e3ab4a66a03b4036f5dbba9eb09f9b4e7b36e4530451c023b43d9cb  wheels/jax_rocm10_pjrt-0.12.2+jaxtitan-py3-none-manylinux_2_27_x86_64.whl
+fc879ca7a44af61a7bf68ee4b55fe50190169a0867ff035ed11886688fd53e3e  wheels/jax_rocm10_plugin-0.12.2+jaxtitan-cp312-cp312-manylinux_2_27_x86_64.whl
+381184d33a1994cbbca9fa58fa6626503c62671109d0944432a5b814e8a34dc5  wheels/shardy_mpmd-0.0.1-py3-none-any.whl
