@@ -47,6 +47,7 @@ jobs:
             --test_env=XLA_PYTHON_CLIENT_PREALLOCATE=false \
             --keep_going \
             --remote_download_outputs=minimal \
+            --jobs=30 \
             --curses=no \
             --color=yes
       - name: Upload the test logs
