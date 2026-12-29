@@ -2,38 +2,57 @@
 
 `JaxActorWorker` is a Ray worker that answers the calls AtomRL's controller
 makes of its actor (the trainer contract of AtomRL at `ATOMRL_COMMIT`) with a
-`jax_titan.rl.policy.Policy` of a MaxText model: the log-probs of the policy
-and of its reference copy, the policy update, checkpoints and memory figures,
-and the weights for the rollout engines, by AtomRL's file export, by AtomRL's
-`rdma` backend (`jax_titan.rl.atomrl_rdma`), or by any sender of
-`jax_titan.rl.sync` through the generic weight-sync calls. CUDA IPC, AtomRL's
-path to a colocated engine, is refused: the weights leave a JAX process by the
-others.
+`jax_titan.rl.policy.Policy` of a MaxText model or of JAX-Titan's own Qwen3
+(`jax_titan.models.qwen3`): the log-probs of the policy and of its reference
+copy, the policy update, checkpoints and memory figures, and the weights for
+the rollout engines, by AtomRL's file export, by AtomRL's `rdma` backend
+(`jax_titan.rl.atomrl_rdma`), or by any sender of `jax_titan.rl.sync` through
+the generic weight-sync calls. CUDA IPC, AtomRL's path to a colocated engine,
+is refused: the weights leave a JAX process by the others.
 
 One worker drives every GPU that Ray gives it, as one JAX process, and is one
 data-parallel rank to AtomRL. The module imports neither JAX nor torch at its
 top, since AtomRL's driver imports the class to start the actor. Batches arrive
 as AtomRL `DataProto`s of torch CPU tensors and leave as them, so the worker's
-process has torch (a CPU build is enough) and AtomRL, besides JAX-Titan and
-MaxText.
+process has torch (a CPU build is enough) and AtomRL, besides JAX-Titan, and
+MaxText for a MaxText model.
 
 The worker reads AtomRL's `policy` section as AtomRL's actor does (the model,
 the learning rate, AdamW's settings, `max_grad_norm`, the warmup,
 `max_token_len_per_gpu`, `max_total_sequence_length`), and its own options from
-`assembly.role_options.actor`:
+`assembly.role_options.actor`, which name one model:
 
-* `maxtext_model`: MaxText's name of the model, such as `qwen3-8b`;
-* `load_parameters_path`: the model's MaxText parameter checkpoint, converted
-  from `policy.model_name` by MaxText's `checkpoint_conversion/to_maxtext.py`;
-  or `random_init: true`, MaxText's initialization, for tests;
-* `maxtext_overrides`: MaxText settings over the model's, by default bfloat16
-  compute over float32 weights, as AtomRL's FSDP2 engine trains;
+* `maxtext_model`: MaxText's name of the model, such as `qwen3-8b`, with
+  * `load_parameters_path`: its MaxText parameter checkpoint, converted from
+    `policy.model_name` by MaxText's `checkpoint_conversion/to_maxtext.py`;
+    or `random_init: true`, MaxText's initialization, for tests;
+  * `maxtext_overrides`: MaxText settings over the model's, by default
+    bfloat16 compute over float32 weights, as AtomRL's FSDP2 engine trains;
+* or `model: qwen3`, JAX-Titan's own dense Qwen3, which starts from the weights
+  of `policy.model_name`, a directory or a Hugging Face model, or with
+  `random_init: true` from random ones, for tests; with
+  * `compute_dtype` (`bfloat16`): the dtype it computes in, over float32
+    weights;
+  * `ops`, `quantization`, `quantization_include` and `quantization_exclude`:
+    the trainer's flags of those names (docs/quantization.md), the backends of
+    its operators and the recipe of its linear layers with its region.
+    `quantization` is `fp8`, `mxfp8` or `mxfp4` for quantized GEMMs, or
+    `fp8_block` for the rounding of a rollout in vLLM's `fp8_per_block`, and
+    `fp8_block_pow2` with AtomRL's `quantization.rollout.use_weight_pow2_scale`,
+    whose weights are then the ones AtomRL quantizes for `rdma` with
+    `weight_sync.fp8_quantize` (vLLM's online quantization of a file export
+    rounds them twice). The model is traced on every bucket when the actor
+    starts, so a linear layer that the recipe cannot run on stops it then.
+    Under a recipe, the first and last layers that AtomRL's rollout keeps in
+    BF16 (`quantization.rollout.num_first_layers_in_bf16` and
+    `num_last_layers_in_bf16`) stay in BF16;
 * `fsdp` (true): shard the parameters and the optimizer state over the GPUs;
 * `schedule` (`fsdp2`): the learning-rate schedule of AtomRL's `fsdp2` or
   `megatron` engines (`jax_titan.rl.optim`);
 * `reference_dtype`: the reference copy's dtype, by default the compute dtype;
-* `hf_config_path`: the `config.json` the exported weights follow, by default
-  that of `policy.model_name`;
+* `hf_config_path`: the model's `config.json`, by default that of
+  `policy.model_name`: the exported weights follow it, and JAX-Titan's Qwen3
+  is built from it;
 * `export_dtype` (`bfloat16`): the dtype of the exported weights, float32
   under AtomRL's `ATOMRL_SYNC_FP32=1`;
 * `policy_loss` (`atomrl`): the loss of AtomRL's actor (`jax_titan.rl.losses`),
@@ -44,6 +63,7 @@ the learning rate, AdamW's settings, `max_grad_norm`, the warmup,
   it computes no reference log-probs for Tunix's `beta` to weigh.
 """
 
+import dataclasses
 import functools
 import json
 import logging
@@ -65,9 +85,17 @@ logger = logging.getLogger(__name__)
 # contract (atomrl/architecture/abc/worker_roles.py) and its controller's checks
 # of a configuration.
 ATOMRL_COMMIT = "de17af49f127480274b01b89aa7baaf8f7a4543e"
-OPTIONS = ("maxtext_model", "load_parameters_path", "random_init", "maxtext_overrides", "fsdp",
-           "schedule", "reference_dtype", "hf_config_path", "export_dtype", "policy_loss",
+OPTIONS = ("maxtext_model", "load_parameters_path", "random_init", "maxtext_overrides", "model",
+           "compute_dtype", "ops", "quantization", "quantization_include", "quantization_exclude",
+           "fsdp", "schedule", "reference_dtype", "hf_config_path", "export_dtype", "policy_loss",
            "tunix_algorithm", "tunix_config")
+# The options of each kind of model, which the other kind refuses.
+_MAXTEXT_OPTIONS = ("maxtext_model", "load_parameters_path", "maxtext_overrides")
+_JAX_TITAN_OPTIONS = ("model", "compute_dtype", "ops", "quantization", "quantization_include",
+                      "quantization_exclude")
+# The recipes of `quantization`; fp8_delayed keeps a state per GEMM, which the
+# actor's Qwen3 has not.
+RECIPES = ("fp8", "mxfp8", "mxfp4", "fp8_block", "fp8_block_pow2")
 # What AtomRL's controller checks a configuration against.
 CAPABILITIES = frozenset({
     "loss:grpo", "loss:dapo", "loss:ppo",  # losses.PolicyLoss
@@ -85,6 +113,12 @@ def _nested(config, *keys, default=None):
       return default
     config = config[key]
   return config
+
+
+def _entries(value) -> tuple[str, ...]:
+  """The entries of a region option: comma-separated, or a list."""
+  items = value.split(",") if isinstance(value, str) else (value or ())
+  return tuple(filter(None, (str(e).strip() for e in items)))
 
 
 def _settle_gpu_visibility() -> None:
@@ -157,6 +191,7 @@ class JaxActorWorker:
     self.policy = None
     self._cfg = None
     self._export = None
+    self._ops_policy = None
     self._sender = None
     self._staged = None
     self._rdma_group = None
@@ -259,14 +294,12 @@ class JaxActorWorker:
                                        options.get("tunix_config"), temperature)
 
   def init_model(self, forward_only: bool = False) -> None:
-    """Builds the MaxText model on this process's GPUs, loads its parameters and
-    makes the policy, with the reference copy when the controller will ask for
-    its log-probs."""
+    """Builds the model on this process's GPUs, loads its parameters and makes
+    the policy, with the reference copy when the controller will ask for its
+    log-probs."""
     del forward_only
     # pylint: disable=g-import-not-at-top
     import jax
-    from jax_titan.models.adapters import maxtext as mt
-    from jax_titan.models.config import AdapterConfig
     from jax_titan.rl import optim
     from jax_titan.rl import packing
     from jax_titan.rl import policy as policy_lib
@@ -286,18 +319,52 @@ class JaxActorWorker:
             "or the other")
       logger.info("JAX actor: Tunix's loss (google/tunix@%s): %s", tunix_loss.TUNIX_COMMIT[:12],
                   tunix_config)
-    name = options.get("maxtext_model")
-    if not name:
-      raise ValueError("assembly.role_options.actor.maxtext_model names the MaxText model, such as "
-                       "qwen3-8b")
+    if bool(options.get("maxtext_model")) == bool(options.get("model")):
+      raise ValueError("assembly.role_options.actor names one model: maxtext_model, MaxText's name "
+                       "of it such as qwen3-8b, or model: qwen3, JAX-Titan's own")
+    devices = jax.local_devices()
     max_len = int(policy_config.get("max_total_sequence_length", 0) or 0)
+    self._cfg = self._export = self._ops_policy = None
+    if options.get("model"):
+      logits, params, mesh, dtype = self._jax_titan_model(devices, max_len)
+      name = f"JAX-Titan's {options['model']}"
+    else:
+      logits, params, mesh, dtype, max_len = self._maxtext_model(devices, max_len)
+      name = options["maxtext_model"]
+    # AtomRL's budget is each GPU's; the packed rows of a micro-batch split over them all.
+    budget = int(policy_config.get("max_token_len_per_gpu", 0) or 0) or max_len
+    budget *= len(devices)
+    buckets = packing.ladder(max_len, budget, len(devices))
+    if self._ops_policy is not None:
+      self._trace_ops(logits, params, buckets)
+    self.policy = policy_lib.Policy(
+        logits, params, mesh, optimizer_config=policy_config, buckets=buckets, budget=budget,
+        schedule=optim.Schedule.from_policy(policy_config, options.get("schedule", "fsdp2")),
+        reference=self._keeps_reference(),
+        reference_dtype=options.get("reference_dtype") or dtype)
+    logger.info("JAX actor: %s on %d %s devices, budget %d tokens, %d buckets, reference=%s",
+                name, len(devices), devices[0].platform, budget, len(self.policy.buckets),
+                self.policy.reference is not None)
+
+  def _maxtext_model(self, devices, max_len: int):
+    """The logits of the MaxText model of `maxtext_model`, its parameters, its
+    mesh, its compute dtype, and the longest sequence it takes."""
+    # pylint: disable=g-import-not-at-top
+    from jax_titan.models.adapters import maxtext as mt
+    from jax_titan.models.config import AdapterConfig
+    from jax_titan.rl import packing
+
+    policy_config, options = self._policy_config(), self._options()
+    stray = [key for key in _JAX_TITAN_OPTIONS if key in options]
+    if stray:
+      raise ValueError(f"assembly.role_options.actor has {stray}, which only model: qwen3 reads")
+    name = options["maxtext_model"]
     overrides = {"dtype": "bfloat16", "weight_dtype": "float32", "per_device_batch_size": 1}
     if max_len:
       # The longest bucket's rows: the length rounded up as the ladder aligns it.
       overrides["max_target_length"] = max(b.length for b in packing.ladder(max_len, max_len))
     overrides.update(options.get("maxtext_overrides") or {})
     cfg = mt.config(name, **overrides)
-    devices = jax.local_devices()
     mesh = mt.mesh(cfg, devices)
     model = mt.AdapterModel(AdapterConfig("maxtext", name), cfg, mesh,
                             fsdp=bool(options.get("fsdp", True)))
@@ -308,21 +375,109 @@ class JaxActorWorker:
     else:
       raise ValueError("assembly.role_options.actor.load_parameters_path is the MaxText checkpoint "
                        f"of {policy_config.get('model_name')!r}")
-    max_len = max_len or int(cfg.max_target_length)
-    # AtomRL's budget is each GPU's; the packed rows of a micro-batch split over them all.
-    budget = int(policy_config.get("max_token_len_per_gpu", 0) or 0) or max_len
-    budget *= len(devices)
-    self.policy = policy_lib.Policy(
-        model.logits, params, mesh, optimizer_config=policy_config,
-        buckets=packing.ladder(max_len, budget, len(devices)), budget=budget,
-        schedule=optim.Schedule.from_policy(policy_config, options.get("schedule", "fsdp2")),
-        reference=self._keeps_reference(),
-        reference_dtype=options.get("reference_dtype") or cfg.dtype)
     self._cfg = cfg
-    self._export = None
-    logger.info("JAX actor: %s on %d %s devices, budget %d tokens, %d buckets, reference=%s",
-                name, len(devices), devices[0].platform, budget, len(self.policy.buckets),
-                self.policy.reference is not None)
+    return model.logits, params, mesh, cfg.dtype, max_len or int(cfg.max_target_length)
+
+  def _jax_titan_model(self, devices, max_len: int):
+    """The logits of JAX-Titan's model of `model`, traced under the ops policy
+    of its options, its parameters, its mesh and its compute dtype."""
+    # pylint: disable=g-import-not-at-top
+    import jax
+    from jax_titan import ops
+    from jax_titan.models import qwen3
+
+    policy_config, options = self._policy_config(), self._options()
+    if str(options["model"]).lower() != "qwen3":
+      raise ValueError("assembly.role_options.actor.model is qwen3, JAX-Titan's model for AtomRL, "
+                       f"not {options['model']!r}")
+    stray = [key for key in _MAXTEXT_OPTIONS if key in options]
+    if stray:
+      raise ValueError(f"assembly.role_options.actor has {stray}, which only maxtext_model reads")
+    if not max_len:
+      raise ValueError(
+          "policy.max_total_sequence_length sizes the packed rows of JAX-Titan's model")
+    fsdp = bool(options.get("fsdp", True))
+    backends = ops.Policy.parse(options.get("ops") or "")
+    recipe = self._recipe(backends, fsdp)
+    rollout = _nested(self.config, "quantization", "rollout", default={}) or {}
+    kept = (int(rollout.get("num_first_layers_in_bf16") or 0),
+            int(rollout.get("num_last_layers_in_bf16") or 0)) if recipe else (0, 0)
+    model = qwen3.Model(qwen3.config_from_hf(self._hf_config()),
+                        dtype=options.get("compute_dtype", "bfloat16"), unquantized_layers=kept)
+    policy = dataclasses.replace(
+        backends, recipe=recipe, default_region=model.default_region if recipe else (),
+        include=_entries(options.get("quantization_include")),
+        exclude=_entries(options.get("quantization_exclude")))
+    mesh = jax.sharding.Mesh(np.asarray(devices), ("data",))
+    shardings = model.shardings(mesh, fsdp=fsdp)
+    if options.get("random_init"):
+      params = model.init(int(policy_config.get("seed", 42)), shardings)
+    else:
+      params = model.load(self._hf_checkpoint(), shardings)
+    self._export = model.hf_tensors
+    self._ops_policy = policy
+
+    def logits(*args):
+      with ops.policy(policy):
+        return model.logits(*args)
+
+    return logits, params, mesh, model.dtype
+
+  def _recipe(self, backends, fsdp: bool) -> str | None:
+    """The recipe of `quantization`, None for none, refused where the trainer
+    refuses it: region options without one, a compute dtype other than
+    bfloat16, and `fp8` on `te` with FSDP."""
+    options = self._options()
+    recipe = options.get("quantization") or None
+    if recipe is None:
+      stray = [key for key in ("quantization_include", "quantization_exclude") if key in options]
+      if stray:
+        raise ValueError(f"assembly.role_options.actor has {stray}, which change the region of "
+                         "quantization, which it does not set")
+      return None
+    if recipe not in RECIPES:
+      raise ValueError(f"assembly.role_options.actor.quantization is one of {', '.join(RECIPES)}, "
+                       f"not {recipe!r}")
+    dtype = str(options.get("compute_dtype", "bfloat16"))
+    if dtype != "bfloat16":
+      raise ValueError(f"assembly.role_options.actor.quantization={recipe} takes compute_dtype "
+                       f"bfloat16, not {dtype}")
+    # TE decodes the gathered shards of a weight with one device's scale.
+    if recipe == "fp8" and fsdp and any("te" in backends.prefs.get(op, ())
+                                        for op in ("linear", "swiglu")):
+      raise NotImplementedError(
+          "assembly.role_options.actor.quantization=fp8 on te is wrong with FSDP "
+          "(docs/design/quantization.md, 4.1): set fsdp: false, or use xla for linear and swiglu")
+    return recipe
+
+  def _hf_checkpoint(self) -> pathlib.Path:
+    """The directory of `policy.model_name`'s weights: the name itself, or the
+    Hugging Face model's snapshot."""
+    name = str(self._policy_config().get("model_name", "") or "")
+    if not name:
+      raise ValueError("policy.model_name names the weights JAX-Titan's model starts from")
+    if pathlib.Path(name).is_dir():
+      return pathlib.Path(name)
+    from huggingface_hub import snapshot_download  # pylint: disable=g-import-not-at-top
+
+    return pathlib.Path(snapshot_download(name, allow_patterns=["*.safetensors", "*.json"]))
+
+  def _trace_ops(self, logits, params, buckets) -> None:
+    """Traces JAX-Titan's model on every bucket: a linear layer that the recipe
+    cannot run on stops the actor here, not at the first batch of its size, and
+    so does an entry of the region that names none of the model's."""
+    # pylint: disable=g-import-not-at-top
+    import jax
+    import jax.numpy as jnp
+    from jax_titan import ops
+
+    ops.reset_selections()
+    for bucket in buckets:
+      ids = jax.ShapeDtypeStruct((bucket.rows, bucket.length), jnp.int32)
+      jax.eval_shape(logits, params, ids, ids, ids)
+    with ops.policy(self._ops_policy):
+      ops.check_region()
+    logger.info("JAX actor ops:\n%s", ops.summary())
 
   def _require_policy(self, call: str) -> None:
     if self.policy is None:
@@ -463,11 +618,11 @@ class JaxActorWorker:
     from jax_titan.rl import hf  # pylint: disable=g-import-not-at-top
 
     if self._export is None:
-      self._export = hf.Export(self._cfg, self._hf_config())
+      self._export = hf.Export(self._cfg, self._hf_config()).tensors
     dtype = ("float32" if os.environ.get("ATOMRL_SYNC_FP32") == "1"
              else self._options().get("export_dtype", "bfloat16"))
     selected = set(include_names) if include_names is not None else None
-    for name, value in self._export.tensors(self.policy.params, dtype):
+    for name, value in self._export(self.policy.params, dtype):
       if selected is None or name in selected:
         yield name, value
 
@@ -630,8 +785,10 @@ class JaxActorWorker:
     path = pathlib.Path(local_path)
     path.mkdir(parents=True, exist_ok=True)
     self.policy.save(path / "policy")
+    options = self._options()
     (path / "jax_actor.json").write_text(json.dumps(
-        {"global_step": int(global_step), "maxtext_model": self._options().get("maxtext_model")}))
+        {"global_step": int(global_step), "maxtext_model": options.get("maxtext_model"),
+         "model": options.get("model")}))
     return True
 
   def load_checkpoint(self, local_path: str) -> int:

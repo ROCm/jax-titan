@@ -17,7 +17,7 @@ new push to a pull request cancels the run of the older one, and
 | JAX | jax, jaxlib and Shardy's MPMD package, built from source | The same | The same, with the two ROCm plugin wheels of that build |
 | JAX-Titan | With MaxText and MaxDiffusion | With MaxText, PyTorch's CPU build, Ray, and AtomRL with the ATOM it imports, from ROCm/ATOM at `ATOMRL_COMMIT` | With MaxText, MaxDiffusion, and transformers and diffusers through torchax, with PyTorch's CPU build |
 | Command | `python -m pytest tests/`, with the flags of [the split](#the-split-of-the-cpu-tests) | `python -m pytest tests/test_rl_*.py` | `python -m pytest tests/ --gpus=1` |
-| Tests | Every test not marked `gpu`, on 8 CPU devices | The CPU tests of `jax_titan.rl`, with those that need AtomRL: the actor against AtomRL's trainer contract and setup checks, and the losses, packing and schedules against AtomRL's | The tests marked `gpu` that need one GPU |
+| Tests | Every test not marked `gpu`, on 8 CPU devices | The CPU tests of `jax_titan.rl`, with those that need AtomRL: the actor against AtomRL's trainer contract and setup checks, and the losses, packing, schedules and FP8 weight quantization against AtomRL's | The tests marked `gpu` that need one GPU |
 | Time | About 10 minutes | About 5 minutes | About 8 minutes |
 
 The jobs test one stack: the wheels of one release, and every other package

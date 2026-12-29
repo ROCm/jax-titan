@@ -421,3 +421,148 @@ def test_memory_figures_have_atomrls_keys(shared):
   assert set(shared.free_cached_memory()) == {"reserved_before_bytes", "reserved_after_bytes"}
   assert shared.reset_memory_stats()
   assert shared.get_mp_info()["dp_size"] == 1 and shared.get_is_collect()
+
+
+# JAX-Titan's own Qwen3 (`model: qwen3`).
+
+
+def _checkpoint(path, config):
+  """A Hugging Face checkpoint in bf16 at `path`, of weights JAX-Titan's Qwen3 draws."""
+  from jax_titan.models import qwen3  # pylint: disable=g-import-not-at-top
+  from jax_titan.models import weights  # pylint: disable=g-import-not-at-top
+
+  (path / "config.json").write_text(json.dumps(config))
+  model = qwen3.Model(qwen3.config_from_hf(config))
+  weights.write(path / "model.safetensors", dict(model.hf_tensors(model.init(7))))
+  return path
+
+
+@pytest.fixture(scope="module")
+def checkpoint(tmp_path_factory, model_dir):
+  """The model of `model_dir`'s config."""
+  return _checkpoint(tmp_path_factory.mktemp("qwen3-hf"),
+                     json.loads((model_dir / "config.json").read_text()))
+
+
+@pytest.fixture(scope="module")
+def checkpoint_128(tmp_path_factory, model_dir):
+  """A model whose GEMMs take inputs in whole groups of 128, as the FP8 block
+  recipes need."""
+  config = {**json.loads((model_dir / "config.json").read_text()), "hidden_size": 128,
+            "intermediate_size": 256, "num_attention_heads": 2, "num_key_value_heads": 1,
+            "head_dim": 64}
+  return _checkpoint(tmp_path_factory.mktemp("qwen3-hf-128"), config)
+
+
+def _native_config(checkpoint, **actor) -> dict:
+  config = _config(checkpoint)
+  config["assembly"]["role_options"]["actor"] = {"model": "qwen3", "compute_dtype": "float32",
+                                                 **actor}
+  return config
+
+
+def test_jax_titans_qwen3_starts_from_the_checkpoint_and_trains(checkpoint, tmp_path):
+  from jax_titan.models import weights  # pylint: disable=g-import-not-at-top
+
+  worker = _worker(_native_config(checkpoint))
+  try:
+    # The weights are the checkpoint's: widened to float32, they export as they were.
+    exported = dict(worker._hf_tensors())
+    read = weights.read(checkpoint)
+    assert set(exported) == set(read)
+    for name, value in read.items():
+      np.testing.assert_array_equal(exported[name], value)
+
+    ids, mask, response = _rollouts()
+    query = _proto({"input_ids": ids, "attention_mask": mask},
+                   {"calculate_entropy": True, "temperature": TEMPERATURE})
+    out = worker.compute_log_probs(query)
+    current, ent = _alone(worker, ids)
+    np.testing.assert_allclose(out["log_probs"].numpy(), current, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(out["entropy"].numpy(), ent, rtol=1e-5, atol=1e-5)
+
+    rng = np.random.default_rng(1)
+    noise = rng.standard_normal(current.shape).astype(np.float32)
+    tensors = {
+        "input_ids": ids, "attention_mask": mask, "response_mask": response,
+        "old_log_probs": (current + 0.3 * noise * response).astype(np.float32),
+        "advantages": rng.standard_normal(ROWS).astype(np.float32),
+        "ref_log_probs": (current - 0.2 * np.abs(noise) * response).astype(np.float32),
+    }
+    meta = {"algorithm": "grpo", "algo_config": GRPO, "dp_size": 1,
+            "batch_num_tokens": float(response.sum()), "global_batch_size": ROWS,
+            "temperature": TEMPERATURE}
+    want_loss, _ = _atomrl_loss(current, tensors, meta)
+    metrics = worker.update_policy(_proto(tensors, meta))
+    np.testing.assert_allclose(metrics["loss"], want_loss, rtol=1e-4, atol=1e-6)
+    assert np.abs(worker.compute_log_probs(query)["log_probs"].numpy() - current).max() > 1e-4
+    np.testing.assert_allclose(worker.compute_ref_log_probs(query)["log_probs"].numpy(), current,
+                               rtol=1e-5, atol=1e-5)
+
+    assert worker.save_checkpoint(str(tmp_path / "actor"), global_step=1)
+    saved = json.loads((tmp_path / "actor" / "jax_actor.json").read_text())
+    assert saved == {"global_step": 1, "maxtext_model": None, "model": "qwen3"}
+  finally:
+    worker.cleanup()
+
+
+def test_quantization_takes_the_recipe_but_in_the_rollouts_bf16_layers(checkpoint_128):
+  from jax_titan import ops  # pylint: disable=g-import-not-at-top
+
+  quantized = _native_config(checkpoint_128, compute_dtype="bfloat16",
+                             quantization="fp8_block_pow2")
+  quantized["quantization"] = {"rollout": {"num_first_layers_in_bf16": 1,
+                                           "num_last_layers_in_bf16": 0}}
+  workers = [_worker(quantized), _worker(_native_config(checkpoint_128, compute_dtype="bfloat16"))]
+  try:
+    ids, mask, _ = _rollouts()
+    query = _proto({"input_ids": ids, "attention_mask": mask}, {"temperature": TEMPERATURE})
+    ops.reset_selections()
+    got = workers[0].compute_log_probs(query)["log_probs"].numpy()
+    # Of the two layers, the first computes in BF16 and the second takes the recipe.
+    assert {(s.op, s.provider, s.name, s.recipe) for s in ops.selections()} == {
+        (op, "native", None, None)
+        for op in ("rms_norm", "rope", "attention", "linear", "swiglu")} | {
+            ("linear", "xla", f"attn.{n}", "fp8_block_pow2") for n in "qkvo"} | {
+                ("swiglu", "xla", "mlp", "fp8_block_pow2")}
+    bf16 = workers[1].compute_log_probs(query)["log_probs"].numpy()
+    real = mask[:, 1:] > 0
+    assert 0 < np.abs(got - bf16)[real].max() < 0.1
+  finally:
+    for w in workers:
+      w.cleanup()
+
+
+def test_what_jax_titans_qwen3_refuses(checkpoint, model_dir):
+  from jax_titan.rl.atomrl_worker import JaxActorWorker  # pylint: disable=g-import-not-at-top
+
+  both = _config(model_dir, model="qwen3")
+  neither = _native_config(checkpoint)
+  del neither["assembly"]["role_options"]["actor"]["model"]
+  unbounded = _native_config(checkpoint)
+  del unbounded["policy"]["max_total_sequence_length"]
+  bf16 = {"compute_dtype": "bfloat16"}
+  for config, match in [
+      (both, "names one model"),
+      (neither, "names one model"),
+      (_native_config(checkpoint, model="llama3"), "is qwen3, JAX-Titan's model for AtomRL"),
+      (_native_config(checkpoint, load_parameters_path="/ckpt"), "only maxtext_model reads"),
+      (_config(model_dir, quantization="fp8"), "only model: qwen3 reads"),
+      (unbounded, "max_total_sequence_length"),
+      (_native_config(checkpoint, ops="linear=xla_fp8"),
+       "'xla_fp8' is gone: write --quantization=fp8"),
+      (_native_config(checkpoint, quantization_exclude="attn.o"),
+       "change the region of quantization"),
+      (_native_config(checkpoint, quantization="fp8_delayed"), "not 'fp8_delayed'"),
+      (_native_config(checkpoint, quantization="fp8"), "takes compute_dtype bfloat16, not float32"),
+      (_native_config(checkpoint, **bf16, quantization="fp8", ops="linear=te,swiglu=te"),
+       "fp8 on te is wrong with FSDP"),
+      (_native_config(checkpoint, **bf16, quantization="fp8_block"),
+       r"cannot run on attn\.q:\n  xla: needs input dimensions that are multiples of 128, "
+       r"not \[64\]"),
+      (_native_config(checkpoint, **bf16, quantization="fp8", quantization_include="router"),
+       "router names no linear layer; the model's linear layers are attn.k, attn.o, attn.q, "
+       "attn.v, mlp"),
+  ]:
+    with pytest.raises((ValueError, NotImplementedError), match=match):
+      JaxActorWorker(0, 1, config).init_model()

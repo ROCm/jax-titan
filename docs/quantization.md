@@ -40,6 +40,13 @@ of `fp8_delayed`, which its checkpoints hold too, and a run can resume with anot
 way. A run of `fp8_delayed` that resumes from a checkpoint without that state, or with other linear
 layers in its region, starts the state new.
 
+JAX-Titan's actor under AtomRL (`jax_titan.rl.atomrl_worker`) takes these settings as options of
+its Qwen3, and two more recipes of `xla`, which the trainer does not take: `fp8_block` and
+`fp8_block_pow2` round the activations and the weights of a linear layer to E4M3 as a rollout in
+vLLM's `fp8_per_block` does, by token and group of 128 inputs and by block of 128 by 128, with
+power-of-two scales for the second, and run a BF16 GEMM on what they round. The actor's log-probs
+are then those of the model the rollout ran, and its GEMMs are no faster than BF16's.
+
 ## What is quantized
 
 The recipe applies to the linear layers of the region: the model's default region, plus what
