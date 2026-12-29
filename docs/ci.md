@@ -13,12 +13,12 @@ new push to a pull request cancels the run of the older one, and
 
 | | CPU tests | GPU tests (MI350) |
 |---|---|---|
-| Runner | GitHub's `ubuntu-24.04`, with Python 3.12 | Self-hosted, with one gfx950 GPU, in the TheRock 10.1 container |
+| Runner | Six of GitHub's `ubuntu-24.04`, with Python 3.12, each with a sixth of the tests | Self-hosted, with one gfx950 GPU, in the TheRock 10.1 container |
 | JAX | jax, jaxlib and Shardy's MPMD package, built from source | The same, with the two ROCm plugin wheels of that build |
 | JAX-Titan | With MaxText and MaxDiffusion | With MaxText, MaxDiffusion, and transformers and diffusers through torchax, with PyTorch's CPU build |
-| Command | `python -m pytest tests/` | `python -m pytest tests/ --gpus=1` |
+| Command | `python -m pytest tests/`, with the flags of [the split](#the-split-of-the-cpu-tests) | `python -m pytest tests/ --gpus=1` |
 | Tests | Every test not marked `gpu`, on 8 CPU devices | The tests marked `gpu` that need one GPU |
-| Time | About 25 minutes | About 8 minutes |
+| Time | About 10 minutes | About 8 minutes |
 
 Both jobs test one stack: the wheels of one release, and every other package
 at the version [.github/ci-constraints.txt](../.github/ci-constraints.txt)
@@ -53,6 +53,29 @@ command run one kind:
 - **`python -m pytest tests/ --gpus=N`** runs only the `gpu` tests, with JAX
   on ROCm, and skips those that need more than N GPUs. When JAX sees fewer
   than N GPUs, it stops with an error instead of running on CPU.
+
+### The split of the CPU tests
+
+On one runner the CPU tests take 30 to 55 minutes, most of it in a few dozen
+tests that train. The job `CPU tests` therefore runs six times side by side,
+as `CPU tests (1/6)` to `(6/6)`.
+[pytest-split](https://github.com/jerry-git/pytest-split) gives each a group
+of tests, chosen by the times in
+[tests/cpu_test_durations.json](../tests/cpu_test_durations.json) so that all
+take about as long. Every test runs in exactly one group.
+
+A new test needs no entry in that file: pytest-split counts it as an average
+test. When one group takes much longer than the others, measure all the tests
+again and commit the file:
+
+```bash
+python -m pytest tests/ --store-durations --clean-durations \
+  --durations-path=tests/cpu_test_durations.json
+```
+
+To run one group as CI does, copy the command of the step `Run tests` with the
+group's number. To change the number of groups, change it in the job's name,
+its `matrix` and `--splits`.
 
 ## Running the tests locally
 
