@@ -17,7 +17,9 @@ large, must stay finite. Modes:
            are reduced once per step
   sharded  batch-major inputs sharded over 4 devices
   fsdp_k   as sharded, with the weights of linear and swiglu sharded too, along
-           K, their first dimension, as FSDP places them
+           K, their first dimension, as FSDP places them, and as a layout runs
+           a training step: with the batch's tensor placement set for the ops,
+           and each gradient in the tensor placement of its argument
   fsdp_n   the same with the weights sharded along N, their second dimension
   manual   inside a shard_map over those 4 devices, on local shards, as stages
            run with --per_device=shard_map
@@ -261,6 +263,14 @@ def _compare(runner, case, provider, mode, rng, devices, recipe=None):
         ct_placed = jax.device_put(ct, jax.sharding.NamedSharding(mesh, P("data")))
         extra_placed = tuple(jax.device_put(s, jax.sharding.NamedSharding(mesh, P()))
                              for s in extra)
+        if mode in ("fsdp_k", "fsdp_n"):
+          from jax_titan.ops import registry  # pylint: disable=g-import-not-at-top
+
+          batch = jax.sharding.NamedSharding(mesh, P("data"))
+          placements = tuple(jax.sharding.NamedSharding(mesh, s) for s in specs)
+          with registry.batch_placement(lambda x: jax.lax.with_sharding_constraint(x, batch)):
+            return jax.jit(fb, out_shardings=(None, placements) + (None,) * len(extra))(
+                placed, ct_placed, *extra_placed)
         if mode != "manual":
           return jax.jit(fb)(placed, ct_placed, *extra_placed)
 

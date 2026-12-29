@@ -174,8 +174,7 @@ def _divides(model: str, degree: int, **counts: int):
 def _quantization(args, parallelism):
   """Refuses what `--quantization` does not take: a region without a recipe,
   another `--dtype` than bfloat16, a model of another repository,
-  `fp8_delayed` with a pipeline, `fp8` on `te` and `mxfp4` on `aiter` with
-  FSDP, and an entry of
+  `fp8_delayed` with a pipeline, `fp8` on `te` with FSDP, and an entry of
   `--quantization_include` or `--quantization_exclude` for a stage that the
   run does not have. A model without the state of `fp8_delayed` is refused
   where its layout is made."""
@@ -195,22 +194,14 @@ def _quantization(args, parallelism):
   if args.quantization == "fp8_delayed" and parallelism.pipeline_parallel > 1:
     raise NotImplementedError(
         "--quantization=fp8_delayed has not run with a pipeline: use --quantization=fp8")
-  policy = registry.Policy.parse(args.ops)
-
-  def named(backend):
-    return any(backend in prefs.get(op, ())
-               for prefs in (policy.prefs, *policy.stages.values()) for op in ("linear", "swiglu"))
-
   # TE decodes the gathered shards of a weight with one device's scale.
-  if args.quantization == "fp8" and named("te") and parallelism.fsdp_parallel > 1:
+  policy = registry.Policy.parse(args.ops)
+  te = any("te" in prefs.get(op, ())
+           for prefs in (policy.prefs, *policy.stages.values()) for op in ("linear", "swiglu"))
+  if args.quantization == "fp8" and te and parallelism.fsdp_parallel > 1:
     raise NotImplementedError(
         "--quantization=fp8 on te is wrong with FSDP (docs/design/quantization.md, 4.1): use "
         "--data_parallel, or xla for linear and swiglu")
-  # JAX-AITER partitions its MXFP4 GEMMs wrongly for FSDP's layout of Llama's MLP.
-  if args.quantization == "mxfp4" and named("aiter") and parallelism.fsdp_parallel > 1:
-    raise NotImplementedError(
-        "--quantization=mxfp4 on aiter is wrong with FSDP (docs/design/quantization.md, 3.1): "
-        "use --data_parallel, or xla for linear and swiglu")
   for flag in ("quantization_include", "quantization_exclude"):
     for entry in region_entries(getattr(args, flag)):
       stage = registry.entry_stage(entry)

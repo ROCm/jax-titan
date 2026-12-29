@@ -171,6 +171,17 @@ def test_scoped_and_stage_policies():
   assert [s.provider for s in ops.selections()] == ["fake", "native"]
 
 
+def test_batch_placement_is_the_one_of_the_trace():
+  x = jnp.ones((2, 8))
+  assert registry.in_batch_placement(x) is x
+  with registry.batch_placement(lambda a: 2 * a):
+    np.testing.assert_array_equal(registry.in_batch_placement(x), 2 * x)
+  staged = ops.for_stage(registry.in_batch_placement, 0, lambda a: 3 * a)
+  np.testing.assert_array_equal(staged(x), 3 * x)
+  assert ops.for_stage(registry.in_batch_placement, 0)(x) is x
+  assert registry.in_batch_placement(x) is x
+
+
 @pytest.mark.parametrize("shape", [(5, 4), (2, 5, 4)], ids=["shared", "per-sample"])
 def test_native_rope_rotates_pairs(shape):
   rng = np.random.default_rng(0)
@@ -334,6 +345,14 @@ def test_aiter_mxfp4_on_gpu():
   assert rows and all(r["status"] == "pass" for r in rows), rows
   # Its kernels are wrong where they sum over other than a multiple of 256.
   assert small and all("a multiple of 256 tokens, not 64" in r["reason"] for r in small), small
+
+
+@pytest.mark.gpu(4)
+def test_aiter_mxfp4_with_fsdp_on_gpus():
+  pytest.importorskip("jax_aiter")
+  rows = conformance.run(["aiter"], ["fsdp_k", "fsdp_n"], recipe="mxfp4",
+                         ops_filter={"linear", "swiglu"})
+  assert rows and all(r["status"] == "pass" for r in rows), rows
 
 
 def test_trainer_records_ops(tmp_path):

@@ -277,15 +277,40 @@ def policy(override: Policy | str):
     _scoped_policy.reset(token)
 
 
-def for_stage(fn: Callable, stage: int) -> Callable:
-  """`fn` traced under the current policy as it reads in `stage`."""
+_batch_placement: contextvars.ContextVar[Callable | None] = contextvars.ContextVar(
+    "jax_titan_ops_batch_placement", default=None)
+
+
+@contextlib.contextmanager
+def batch_placement(constrain: Callable | None):
+  """While tracing inside, `constrain` keeps an activation in the batch's
+  tensor placement for the ops that ask (`in_batch_placement`): a run's
+  `Parallelism.constrain`."""
+  token = _batch_placement.set(constrain)
+  try:
+    yield
+  finally:
+    _batch_placement.reset(token)
+
+
+def in_batch_placement(x):
+  """`x`, an activation, kept in the batch's tensor placement where the trace
+  has one (`batch_placement`, `for_stage`), and unchanged where it has none."""
+  constrain = _batch_placement.get()
+  return x if constrain is None else constrain(x)
+
+
+def for_stage(fn: Callable, stage: int, constrain: Callable | None = None) -> Callable:
+  """`fn` traced under the current policy as it reads in `stage`, with
+  `constrain` as the batch's tensor placement (`batch_placement`)."""
   stage_policy = current_policy().for_stage(stage)
 
   @functools.wraps(fn)
   def wrapped(*args, **kwargs):
     token = _scoped_policy.set(stage_policy)
     try:
-      return fn(*args, **kwargs)
+      with batch_placement(constrain):
+        return fn(*args, **kwargs)
     finally:
       _scoped_policy.reset(token)
 

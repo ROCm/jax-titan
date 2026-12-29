@@ -156,7 +156,14 @@ def mxfp4():
   os.environ.update(_MXFP4_SETTINGS)
   from jax_aiter.gemm_fp4 import gemm_fp4_bf16  # pylint: disable=g-import-not-at-top
 
-  linear = _gemm(gemm_fp4_bf16)
+  fp4 = _gemm(gemm_fp4_bf16)
+
+  def linear(x, w):
+    # JAX-AITER partitions the gradient of `w` for an `x` that is split along its tokens
+    # alone. Left to Shardy, the input of swiglu's third GEMM is split under FSDP along the
+    # dimension its weight is split on, and that partitioning names the axis twice.
+    return fp4(registry.in_batch_placement(x), w)
+
   return {
       "linear": Impl(linear, "AITER MXFP4 ASM GEMM", _mxfp4_supports),
       "swiglu": Impl(_swiglu(linear), "AITER MXFP4 ASM GEMMs and SiLU-and-mul", _mxfp4_supports),
