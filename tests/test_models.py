@@ -21,6 +21,7 @@ from jax_titan.models import contract
 from jax_titan.models import flux
 from jax_titan.models import ideogram
 from jax_titan.models import llama
+from jax_titan.models import qwen3_moe
 from jax_titan.trainer import builders
 from jax_titan.trainer import train
 
@@ -88,6 +89,7 @@ def test_models_meet_the_contract():
       flux.Model(flux.CONFIGS["flux-schnell"]),
       ideogram.Model(ideogram.CONFIGS["ideogram4"], num_stages=2),
       command_a.Model(command_a.CONFIGS["command-a-plus"]),
+      qwen3_moe.Model(qwen3_moe.CONFIGS["qwen3-30b-a3b"]),
   ]
   for model in made:
     assert isinstance(model, contract.Model), type(model)

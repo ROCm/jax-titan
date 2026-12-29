@@ -3,7 +3,7 @@
   python -m jax_titan.trainer.train --model=llama3.1-8b
 
 `--model` is a JAX-Titan model, Llama (`llama3.1-8b`, `llama3-test`), `ideogram4`,
-`command-a-plus` or FLUX.1 (`flux-dev`, `flux-schnell`), or a model of another
+`command-a-plus`, `qwen3-30b-a3b` or FLUX.1 (`flux-dev`, `flux-schnell`), or a model of another
 repository: `maxtext:<name>`, `maxdiffusion:<name>`, `transformers:<name>` or
 `diffusers:<name>` (see `jax_titan.trainer.builders` and docs/adapters).
 
@@ -14,8 +14,8 @@ runs the model's stages as a pipeline on N device meshes, with FSDP,
 `--data_parallel` or `--tensor_parallel` inside each; `--num_stages` without
 it runs the stages in one `jax.jit` program. Llama takes every strategy;
 Ideogram 4, `maxdiffusion:ideogram4` and Command A+ take a pipeline with data
-parallelism inside; FLUX.1 and the models of other repositories run on one
-device mesh, with FSDP or data parallelism (see docs/pipelines.md).
+parallelism inside; FLUX.1, Qwen3-30B-A3B and the models of other repositories
+run on one device mesh, with FSDP or data parallelism (see docs/pipelines.md).
 
 `--quantization` computes the GEMMs of the model's linear layers in 8 or 4
 bits, those of its default region unless `--quantization_include` and
@@ -45,8 +45,9 @@ def parse_args(argv=None):
       f"as <source>:<name>, with a source of {', '.join(models.SOURCES)}: "
       "maxtext:<MaxText model name>, maxdiffusion:flux-dev, maxdiffusion:flux-schnell or "
       "maxdiffusion:wan2.1-t2v-1.3b, transformers:<directory or model type>, "
-      "diffusers:<denoiser class or directory>. FLUX.1 and a model of another repository "
-      "run on one device mesh, with data parallelism or FSDP; maxdiffusion:ideogram4 is the "
+      "diffusers:<denoiser class or directory>. FLUX.1, qwen3-30b-a3b and a model of another "
+      "repository run on one device mesh, with data parallelism or FSDP; "
+      "maxdiffusion:ideogram4 is the "
       "model of MaxDiffusion's Ideogram branch, which also runs as a pipeline.",
   )
   parser.add_argument(
@@ -305,8 +306,9 @@ def parse_args(argv=None):
       help="maxtext: models start from this MaxText parameter checkpoint, e.g. "
       "pretrained weights converted with MaxText's checkpoint_conversion/to_maxtext.py, "
       "transformers: models from a directory of published weights, "
-      "and ideogram4 and command-a-plus from published weights (a directory of safetensors "
-      "files) or from parameters that --save_params wrote, instead of a random initialization. "
+      "and ideogram4, command-a-plus and qwen3-30b-a3b from published weights (a directory of "
+      "safetensors files) or from parameters that --save_params wrote, instead of a random "
+      "initialization. "
       "A checkpoint in --checkpoint_dir wins for the trained parameters; the parameters a model "
       "keeps frozen are not checkpointed and are read from here again, so a run that resumes "
       "keeps this flag.",
@@ -314,8 +316,8 @@ def parse_args(argv=None):
   parser.add_argument(
       "--save_params", default="",
       help="Writes the model's parameters here after the last step, those of the model as "
-      "one stage (Llama, ideogram4, command-a-plus), as --init_from reads them for the last "
-      "two. A model with frozen parameters writes the trained "
+      "one stage (Llama, ideogram4, command-a-plus, qwen3-30b-a3b), as --init_from reads them "
+      "for the last three. A model with frozen parameters writes the trained "
       "ones alone, which command_a.generate --params reads and --init_from does not. The "
       "directory must not exist.",
   )
@@ -517,7 +519,8 @@ def main(argv=None, listeners=()):
   if args.save_params:
     if layout.export is None:
       raise NotImplementedError(
-          "--save_params writes the parameters of Llama, ideogram4 and command-a-plus only")
+          "--save_params writes the parameters of Llama, ideogram4, command-a-plus and "
+          "qwen3-30b-a3b only")
     if os.path.exists(args.save_params):
       raise FileExistsError(f"--save_params={args.save_params} exists")
 

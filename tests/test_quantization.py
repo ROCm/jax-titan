@@ -23,7 +23,8 @@ from jax_titan.trainer import builders, train
 REPO = pathlib.Path(__file__).resolve().parents[1]
 LLAMA = ["--platform=cpu", "--model=llama3-test", "--data=synthetic", "--seq_len=64",
          "--microbatches=2", "--microbatch_size=8", "--steps=2", "--warmup_steps=1"]
-# The small configurations of tests/test_flux.py, test_ideogram.py and test_command_a_training.py.
+# The small configurations of tests/test_flux.py, test_ideogram.py, test_command_a_training.py
+# and test_qwen3_moe.py.
 FLUX = ["--model=flux-dev", "--resolution=64", "--text_tokens=8", "--model_overrides=" + json.dumps({
     "in_channels": 16, "num_layers": 2, "num_single_layers": 2, "attention_head_dim": 16,
     "num_attention_heads": 2, "joint_attention_dim": 32, "pooled_projection_dim": 16,
@@ -42,6 +43,10 @@ COMMAND_A = ["--model=command-a-plus", "--seq_len=16", "--image_tiles=2", "--mod
                  "alignment_intermediate_size": 48, "vision_hidden_size": 16,
                  "vision_intermediate_size": 32, "vision_num_hidden_layers": 2,
                  "vision_num_attention_heads": 2, "vision_image_size": 16, "vision_patch_size": 4})]
+QWEN3_MOE = ["--model=qwen3-30b-a3b", "--seq_len=16", "--model_overrides=" + json.dumps({
+    "vocab_size": 128, "hidden_size": 32, "num_hidden_layers": 4, "num_attention_heads": 4,
+    "num_key_value_heads": 2, "head_dim": 16, "moe_intermediate_size": 32, "num_experts": 8,
+    "num_experts_per_tok": 2})]
 ATTENTION = ("attn.q", "attn.k", "attn.v", "attn.o")
 
 
@@ -79,7 +84,8 @@ def _trace(*flags):
     (COMMAND_A, (*ATTENTION, "mlp"),
      ("router", "lm_head", "vision.patch", "vision.attn.q", "vision.attn.k", "vision.attn.v",
       "vision.attn.o", "vision.mlp.1", "vision.mlp.2", "projector.1", "projector.2")),
-], ids=["llama", "flux", "ideogram4", "command_a"])
+    (QWEN3_MOE, ATTENTION, ("router",)),
+], ids=["llama", "flux", "ideogram4", "command_a", "qwen3_moe"])
 def test_every_linear_layer_has_a_name_and_the_default_region_takes_the_recipe(
     flags, region, others):
   _, chosen = _trace(*flags, "--quantization=fp8")
@@ -225,7 +231,8 @@ def test_fp8_delayed_is_refused_with_a_pipeline_and_with_other_models():
   with pytest.raises(NotImplementedError, match="--quantization=fp8_delayed has not run with a "
                      "pipeline: use --quantization=fp8"):
     _layout("--quantization=fp8_delayed", "--pipeline_parallel=2", "--data_parallel=4")
-  for flags, model in ((FLUX, "flux-dev"), (IDEOGRAM, "ideogram4"), (COMMAND_A, "command-a-plus")):
+  for flags, model in ((FLUX, "flux-dev"), (IDEOGRAM, "ideogram4"), (COMMAND_A, "command-a-plus"),
+                       (QWEN3_MOE, "qwen3-30b-a3b")):
     with pytest.raises(NotImplementedError, match=f"fp8_delayed has not run with {model}"):
       _layout(*flags, "--quantization=fp8_delayed")
 
