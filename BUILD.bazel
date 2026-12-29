@@ -1,0 +1,20 @@
+# What the tests read besides jax_titan: tests run from a copy of these files.
+filegroup(
+    name = "test_data",
+    srcs = [
+        "pyproject.toml",
+        ".bazelrc",
+        "MODULE.bazel",
+        ".github/ci-wheels.sha256",
+        ".github/workflows/ci.yml",
+        "//bazel:requirements_lock.txt",
+        "//tests:BUILD.bazel",
+    ] + glob([
+        ".claude/skills/**",
+        ".cursor/skills/**",
+        "docs/results/**",
+        "examples/**",
+        "scripts/**",
+    ]),
+    visibility = ["//visibility:public"],
+)

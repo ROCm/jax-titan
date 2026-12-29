@@ -1,0 +1,71 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+#
+# The test suite, run by Bazel on the Buildbarn cluster bb-rbe.amd.com
+# (docs/bazel.md): the CPU tests and the tests that need one and two GPUs. The
+# runner only drives Bazel, but it must reach AMD's internal network. It holds
+# no certificate: rocm_rbe_internal fetches short-lived tokens.
+
+name: JAX-Titan CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rbe-tests:
+    name: RBE ${{ matrix.tests.name }} tests
+    # A pull request from a fork never runs on a self-hosted runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # The repository variable JAX_TITAN_RBE_RUNNER names another runner.
+    runs-on: ${{ vars.JAX_TITAN_RBE_RUNNER || 'amd-do-linux.jax-titan.gpu.gfx950.1' }}
+    timeout-minutes: 120
+    container:
+      image: ghcr.io/rocm/jax-build-ubu24.rocmless@sha256:68854ed30b800d3e8c390f6e651721e2bead58830da1c59e1b828354eb8f077f
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        tests:
+          - { name: CPU, config: "" }
+          - { name: single-GPU, config: --config=gpu }
+          - { name: multi-GPU, config: --config=multi_gpu }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the cluster is reachable
+        run: |
+          curl --silent --show-error --max-time 30 --output /dev/null https://token.bb-rbe.amd.com/ || {
+            echo "::error::This runner cannot reach bb-rbe.amd.com, which is internal to AMD."
+            exit 1
+          }
+      - name: Run tests
+        env:
+          CONFIG: ${{ matrix.tests.config }}
+        # CONFIG is empty or one flag, so it is left unquoted.
+        run: |
+          bazel test \
+            //tests/... \
+            --config=rocm_rbe_dev \
+            $CONFIG \
+            --keep_going \
+            --remote_download_outputs=minimal \
+            --curses=no \
+            --color=yes
+      - name: Upload the test logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-logs-${{ matrix.tests.name }}
+          path: bazel-testlogs/**/test.log
+          if-no-files-found: ignore

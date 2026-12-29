@@ -1,0 +1,5 @@
+third_party/jax-aiter
+third_party/jax-triton
+third_party/jaxpp
+third_party/gfx950-gluon-tutorials
+.jax_titan

@@ -1,0 +1,56 @@
+# What the Bazel tests install; bazel/update_lock.sh compiles it into
+# requirements_lock.txt at the versions of .github/ci-constraints.txt.
+# The dependencies of pyproject.toml and of its extras test, plots, maxtext,
+# maxdiffusion, transformers, diffusers, ideogram, command_a and mlperf.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+# The wheels of .github/ci-wheels.sha256.
+jax @ https://github.com/ROCm/jax-titan/releases/download/jax-wheels-2026-12-29-bf8427a/jax-0.12.2%2Bjaxtitan-py3-none-any.whl#sha256=447994d59110ceee0d79b79c58796241675ece3fb039c4b23436dcd421c9b7ac
+jaxlib @ https://github.com/ROCm/jax-titan/releases/download/jax-wheels-2026-12-29-bf8427a/jaxlib-0.12.2%2Bjaxtitan-cp312-cp312-manylinux_2_27_x86_64.whl#sha256=9c29c0bfc6f83c89001346ef44c3045b16833e90c911193f7d7225dcd2403bf7
+jax-rocm10-pjrt @ https://github.com/ROCm/jax-titan/releases/download/jax-wheels-2026-12-29-bf8427a/jax_rocm10_pjrt-0.12.2%2Bjaxtitan-py3-none-manylinux_2_27_x86_64.whl#sha256=d90abce36e3ab4a66a03b4036f5dbba9eb09f9b4e7b36e4530451c023b43d9cb
+jax-rocm10-plugin @ https://github.com/ROCm/jax-titan/releases/download/jax-wheels-2026-12-29-bf8427a/jax_rocm10_plugin-0.12.2%2Bjaxtitan-cp312-cp312-manylinux_2_27_x86_64.whl#sha256=fc879ca7a44af61a7bf68ee4b55fe50190169a0867ff035ed11886688fd53e3e
+shardy-mpmd @ https://github.com/ROCm/jax-titan/releases/download/jax-wheels-2026-12-29-bf8427a/shardy_mpmd-0.0.1-py3-none-any.whl#sha256=381184d33a1994cbbca9fa58fa6626503c62671109d0944432a5b814e8a34dc5
+
+# Source archives, at the revisions of pyproject.toml.
+flax @ https://github.com/google/flax/archive/b3243f77ac3bb4a83c490357ff8a6b0444836adb.tar.gz
+mlperf-logging @ https://github.com/mlcommons/logging/archive/refs/tags/6.1.0-rc2.tar.gz
+
+absl-py
+aqtp
+chex
+diffusers==0.43.0
+drjax>=0.2.1
+einops
+google-cloud-storage
+grain
+huggingface_hub
+immutabledict
+jaxtyping
+jinja2>=3.1.6
+matplotlib>=3.8
+maxtext==0.2.6
+numpy
+omegaconf
+optax
+orbax-checkpoint
+pathwaysutils>=0.1.11
+pillow
+psutil
+pyarrow
+pydantic
+pytest
+pytest-split
+pyyaml
+qwix>=0.1.6
+requests
+scipy
+sentencepiece
+sympy
+tensorboardx
+tiktoken
+tokamax>=0.0.18,!=0.1.0
+tokenizers
+torch==2.10.0+cpu
+torchax==0.0.13
+transformers==5.23.0
+typing_extensions

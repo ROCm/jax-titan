@@ -1,0 +1,13 @@
+# The workers of the Buildbarn cluster bb-rbe.amd.com, as XLA's
+# @local_config_rocm//rocm:linux_x64_bb names them.
+platform(
+    name = "linux_x64_bb",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    exec_properties = {
+        "OSFamily": "Linux",
+        "Pool": "default",
+    },
+)

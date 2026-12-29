@@ -1,0 +1,48 @@
+# Bazel runs the tests in tests/; see docs/bazel.md.
+common --enable_bzlmod --noenable_workspace
+common --incompatible_default_to_explicit_init_py
+
+build --incompatible_strict_action_env
+build --experimental_strict_repo_env
+build --test_output=errors
+
+# The gpu tests run only with --config=gpu or --config=multi_gpu.
+build --build_tag_filters=-gpu,-multi_gpu
+build --test_tag_filters=-gpu,-multi_gpu
+build:gpu --build_tag_filters=gpu
+build:gpu --test_tag_filters=gpu
+build:multi_gpu --build_tag_filters=multi_gpu
+build:multi_gpu --test_tag_filters=multi_gpu
+
+# The RBE settings of XLA's build_tools/rocm/rocm_xla.bazelrc. Buildbarn is
+# reachable only from the AMD internal network.
+build:rocm_rbe_bb --bes_timeout=600s
+build:rocm_rbe_bb --spawn_strategy=remote,local
+build:rocm_rbe_bb --strategy=TestRunner=remote,local
+build:rocm_rbe_bb --grpc_keepalive_time=30s
+build:rocm_rbe_bb --remote_cache_compression
+build:rocm_rbe_bb --execution_log_compact_file=execution_log.binpb.zst
+build:rocm_rbe_bb --cache_test_results=yes
+build:rocm_rbe_bb --jobs=50
+build:rocm_rbe_bb --remote_timeout=3600
+build:rocm_rbe_bb --test_sharding_strategy=explicit
+build:rocm_rbe_bb --remote_cache=grpcs://cas.bb-rbe.amd.com
+build:rocm_rbe_bb --remote_executor=grpcs://exec.bb-rbe.amd.com
+build:rocm_rbe_bb --bes_backend=grpcs://bes.bb-rbe.amd.com
+build:rocm_rbe_bb --bes_results_url=https://portal.bb-rbe.amd.com/bazel-invocations
+build:rocm_rbe_bb --host_platform=//bazel/platforms:linux_x64_bb
+build:rocm_rbe_bb --extra_execution_platforms=//bazel/platforms:linux_x64_bb
+build:rocm_rbe_bb --platforms=//bazel/platforms:linux_x64_bb
+
+# mTLS client certificates.
+build:rocm_rbe_dev --config=rocm_rbe_bb
+build:rocm_rbe_dev --tls_client_certificate=/data/bb-rbe-client.crt
+build:rocm_rbe_dev --tls_client_key=/data/bb-rbe-client.key
+
+# Short-lived bearer tokens from token.bb-rbe.amd.com; no certificate files.
+build:rocm_rbe_internal --config=rocm_rbe_bb
+build:rocm_rbe_internal --credential_helper=cas.bb-rbe.amd.com=%workspace%/bazel/rbe/bb_rbe_credential_helper.py
+build:rocm_rbe_internal --credential_helper=exec.bb-rbe.amd.com=%workspace%/bazel/rbe/bb_rbe_credential_helper.py
+build:rocm_rbe_internal --credential_helper=bes.bb-rbe.amd.com=%workspace%/bazel/rbe/bb_rbe_credential_helper.py
+
+try-import %workspace%/user.bazelrc

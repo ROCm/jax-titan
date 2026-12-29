@@ -1,0 +1,14 @@
+load("@pypi//:requirements.bzl", "all_requirements")
+load("@rules_python//python:defs.bzl", "py_library")
+
+exports_files([
+    "pytest_main.py",
+    "requirements_lock.txt",
+])
+
+# Every package of the lock, and MaxDiffusion: what a test can import.
+py_library(
+    name = "test_deps",
+    deps = all_requirements + ["@maxdiffusion"],
+    visibility = ["//visibility:public"],
+)

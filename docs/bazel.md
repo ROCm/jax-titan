@@ -1,0 +1,84 @@
+# Bazel
+
+Bazel runs the tests of `tests/` on a remote execution cluster, with bzlmod
+(`MODULE.bazel`). It does not replace pip: JAX-Titan installs as
+[getting_started.md](getting_started.md) says, and GitHub CI runs pytest
+([ci.md](ci.md)). It needs Bazel 9.4 (`.bazelversion`).
+
+## Running the tests
+
+```bash
+bazel test //tests/... --config=rocm_rbe_dev                  # the CPU tests
+bazel test //tests/... --config=rocm_rbe_dev --config=gpu     # the tests that need one GPU
+bazel test //tests/... --config=rocm_rbe_dev --config=multi_gpu  # those that need two
+bazel test //tests:test_losses --config=rocm_rbe_dev --test_filter=NAME
+```
+
+The RBE configurations are those of XLA's `rocm_xla.bazelrc`, for the
+Buildbarn cluster, which is reachable only from the AMD internal network:
+
+- **`rocm_rbe_dev`** authenticates with the client certificate
+  `/data/bb-rbe-client.crt` and its key `/data/bb-rbe-client.key`.
+- **`rocm_rbe_internal`** authenticates with bearer tokens that
+  `bazel/rbe/bb_rbe_credential_helper.py` fetches; it needs no files.
+
+A file `user.bazelrc` in the repository's root holds your own options.
+
+## Pull requests
+
+The workflow `JAX-Titan CI`
+([jax_titan_ci.yml](../.github/workflows/jax_titan_ci.yml)) runs the three
+commands above on every pull request, with `rocm_rbe_internal`. Its runner
+must reach AMD's internal network; the repository variable
+`JAX_TITAN_RBE_RUNNER` names it, and without the variable it is the GPU runner
+of [ci.md](ci.md). Pull requests from forks are not run.
+
+## Targets
+
+Each file `tests/test_x.py` has a target `//tests:test_x` for its CPU tests.
+The tags of its entry in `tests/BUILD.bazel` declare more:
+
+| Tag | Target | Pool |
+|---|---|---|
+| `gpu:1` | `test_x_gpu`, for tests marked `gpu` | `linux_x64_gpu` |
+| `gpu:2`, `gpu:4`, `gpu:8` | `test_x_gpu_N`, for tests marked `gpu(N)` or less | `linux_x64_multigpu_N` |
+
+`--config=gpu` runs the `gpu:1` targets and `--config=multi_gpu` the others.
+`tests/BUILD.bazel` also gives the number of shards of the slow files;
+`tests/test_bazel.py` fails when a test file has no entry there. Add the tag
+when a file gets its first test for that number of GPUs.
+
+The targets run `python -m pytest` through `bazel/pytest_main.py`, with
+`tests/conftest.py` as usual. A test reads only the files its target declares:
+add a new directory that tests read to `test_data` in the root `BUILD.bazel`.
+
+## Dependencies
+
+| Dependency | Where it is fixed |
+|---|---|
+| Python 3.12 | `MODULE.bazel` |
+| jax, jaxlib, the ROCm plugin wheels, Shardy's MPMD package | `bazel/requirements.in`: the release of wheels that CI installs |
+| Every other Python package | `bazel/requirements_lock.txt`, at the versions of `.github/ci-constraints.txt` |
+| MaxDiffusion | `MODULE.bazel`, with `third_party/patches/maxdiffusion-*.patch` |
+| ROCm for the GPU tests | `MODULE.bazel`: by default the 10.0 tarball the wheels were built against |
+
+The GPU tests take another ROCm from `--repo_env`:
+
+```bash
+--repo_env=ROCM_PATH=/opt/rocm                       # a local installation
+--repo_env=ROCM_DISTRO_URL=<url of a tarball> --repo_env=ROCM_DISTRO_HASH=<sha256>
+```
+
+`ROCM_PATH` wins over the URL. The rule is a copy of `rules_ml_toolchain`'s.
+
+Bazel builds neither jaxlib nor XLA: the tests run on the released wheels.
+The wheels' GPU kernels are built for gfx950.
+
+After a change to `bazel/requirements.in` or `.github/ci-constraints.txt`, run
+`bazel/update_lock.sh` (it needs [uv](https://docs.astral.sh/uv/)) and commit
+the lock. A new release of wheels ([ci.md](ci.md#new-wheels)) goes into
+`requirements.in` as well; `//tests:test_bazel` fails until it does.
+
+Unlike CI's CPU job, the CPU tests here have PyTorch, transformers and
+diffusers, so the comparisons of Ideogram 4 and Command A+ with those run too.
+The `triton` extra and the submodules of `third_party/` are not included.

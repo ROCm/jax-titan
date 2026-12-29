@@ -135,8 +135,9 @@ keeps testing the old build until `WHEELS` names a new one:
    draft release and writes their checksums to `.github/ci-wheels.sha256`.
 3. Review the draft, and publish it with the `gh release edit` command the
    script prints.
-4. Put the release's name into `WHEELS` in `ci.yml`, and commit it with the
-   checksum file.
+4. Put the release's name into `WHEELS` in `ci.yml` and the wheels' URLs into
+   `bazel/requirements.in`, run `bazel/update_lock.sh` ([bazel.md](bazel.md)), and
+   commit them with the checksum file.
 
 ## Pitfalls
 

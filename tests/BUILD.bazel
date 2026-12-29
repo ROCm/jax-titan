@@ -1,0 +1,138 @@
+load("@rules_python//python:defs.bzl", "py_library")
+load(":defs.bzl", "jax_titan_test")
+
+exports_files(["BUILD.bazel"])
+
+# What test files import besides the package.
+py_library(
+    name = "helpers",
+    srcs = [
+        "command_a_checkpoint.py",
+        "conftest.py",
+        "ideogram_checkpoint.py",
+    ],
+)
+
+jax_titan_test(
+    name = "test_adapter_training",
+    cpu_shards = 3,
+)
+
+jax_titan_test(name = "test_agent_skills")
+
+jax_titan_test(name = "test_bazel")
+
+jax_titan_test(
+    name = "test_checkpoint",
+    cpu_shards = 6,
+)
+
+jax_titan_test(name = "test_collectives")
+
+jax_titan_test(
+    name = "test_command_a",
+    cpu_shards = 2,
+    tags = ["gpu:1"],
+)
+
+jax_titan_test(name = "test_command_a_generate")
+
+jax_titan_test(
+    name = "test_command_a_training",
+    cpu_shards = 4,
+)
+
+jax_titan_test(name = "test_compare")
+
+jax_titan_test(name = "test_counters")
+
+jax_titan_test(
+    name = "test_diffusers_adapter",
+    tags = ["gpu:1", "gpu:2"],
+)
+
+jax_titan_test(
+    name = "test_flux",
+    tags = ["gpu:1", "gpu:2"],
+)
+
+jax_titan_test(name = "test_flux2_vae")
+
+jax_titan_test(name = "test_flydsl")
+
+jax_titan_test(name = "test_gemms")
+
+jax_titan_test(name = "test_grad_norm")
+
+jax_titan_test(name = "test_hipblaslt")
+
+jax_titan_test(
+    name = "test_ideogram",
+    cpu_shards = 3,
+)
+
+jax_titan_test(name = "test_ideogram_adapter")
+
+jax_titan_test(name = "test_ideogram_generate")
+
+jax_titan_test(name = "test_losses")
+
+jax_titan_test(
+    name = "test_maxdiffusion_adapter",
+    tags = ["gpu:1", "gpu:2"],
+)
+
+jax_titan_test(
+    name = "test_maxtext_adapter",
+    tags = ["gpu:1", "gpu:2"],
+)
+
+jax_titan_test(name = "test_megatron_data")
+
+jax_titan_test(name = "test_metrics")
+
+jax_titan_test(name = "test_mlperf_contract")
+
+jax_titan_test(name = "test_mlperf_mllog")
+
+jax_titan_test(
+    name = "test_mlperf_training",
+    cpu_shards = 4,
+)
+
+jax_titan_test(name = "test_models")
+
+jax_titan_test(
+    name = "test_mpmd_parity",
+    cpu_shards = 8,
+)
+
+jax_titan_test(
+    name = "test_ops",
+    tags = ["gpu:1"],
+)
+
+jax_titan_test(name = "test_origami_bound")
+
+jax_titan_test(name = "test_parallelism")
+
+jax_titan_test(name = "test_planning")
+
+jax_titan_test(name = "test_quantization")
+
+jax_titan_test(name = "test_qwen3")
+
+jax_titan_test(name = "test_scaling")
+
+jax_titan_test(name = "test_sharding")
+
+jax_titan_test(name = "test_tensilelite")
+
+jax_titan_test(
+    name = "test_transformers_adapter",
+    tags = ["gpu:1", "gpu:2"],
+)
+
+jax_titan_test(name = "test_watchdog")
+
+jax_titan_test(name = "test_weights")
