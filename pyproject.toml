@@ -24,7 +24,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["chex", "pytest"]
+test = ["chex", "pytest", "pytest-split"]
 # Figures of training runs (jax_titan.observability.plot).
 plots = ["matplotlib>=3.8"]
 # The `triton` and `gluon` operator providers. JAX-Triton itself comes from the

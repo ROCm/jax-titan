@@ -115,6 +115,7 @@ pydantic_core==2.50.4
 Pygments==2.21.0
 pyparsing==3.3.3
 pytest==9.2.0
+pytest-split==0.11.0
 python-dateutil==4.0.0
 PyYAML==6.0.3
 qwix==0.1.10
