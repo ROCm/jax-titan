@@ -206,7 +206,7 @@ source ${JAX_TITAN_ROOT}/venv/bin/activate
 D=${JAX_TITAN_ROOT}/src/jax/dist
 pip install $D/jax-*.whl $D/jaxlib-*.whl
 pip install --no-deps $D/jax_rocm10_plugin-*.whl $D/jax_rocm10_pjrt-*.whl
-pip install optax tiktoken pyarrow jaxtyping absl-py immutabledict typing_extensions chex
+pip install optax scipy tiktoken pyarrow jaxtyping absl-py immutabledict typing_extensions chex
 pip install --no-deps -e ${JAX_TITAN_ROOT}/src/shardy/shardy/integrations/python/jax/mpmd
 pip install orbax-checkpoint pytest
 EOF

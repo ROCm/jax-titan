@@ -70,8 +70,9 @@ With a schedule, JAX-Titan sets the Shardy option
 `mpmd_merge_inferred_after_scheduling`. Without it, Shardy merges the
 optimizer update into microbatch 0's backward fragment before scheduling,
 so that fragment runs after every other backward fragment on every mesh.
-jaxlib only passes this option on with
-`third_party/patches/shardy-mpmd-parse-partitioning-options.patch`.
+jaxlib passes this option on since
+[openxla/shardy#1821](https://github.com/openxla/shardy/pull/1821); an older
+one drops it silently.
 
 Shardy logs each mesh's fragment order when it compiles a step, in lines
 starting `Module jit_train_step on mesh`. With 2 stages and 4 microbatches,
@@ -204,8 +205,8 @@ Llama 3.1 8B with 65,536 tokens per step (8 microbatches of 4 sequences of
 starts from the same weights and trains on the same batches; all step-0
 losses are 12.59. Step times are medians over steps 5-29. Per-step metrics
 are in [results/2026-11-05](results/2026-11-05). The stack is jax
-`6b39d495e5` and XLA `d23c30982a` with the patches in
-`third_party/patches`.
+`6b39d495e5` and XLA `d23c30982a` with the jaxlib and Shardy patches of that
+time.
 
 Pipelines with 2 stages of 4 GPUs, `--pipeline_parallel=2` and the extra
 flags:

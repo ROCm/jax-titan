@@ -83,7 +83,7 @@ MarkupSafe==3.0.4
 matplotlib==3.11.2
 maxtext==0.2.5
 mdurl==0.1.2
-ml_dtypes==0.6.0
+ml_dtypes==0.7.0
 more-itertools==11.2.1
 mpmath==1.3.0
 msgpack==1.2.4
