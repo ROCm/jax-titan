@@ -37,7 +37,9 @@ frozen. Ideogram 4's attention does not follow the ops policy: JAX-Titan's
 model passes a mask, which the providers decline, and the branch's model runs
 its own attention. `--model=flux-dev` and `flux-schnell` train JAX-Titan's own
 FLUX.1 (`jax_titan.models.flux`) on the synthetic batches of the two FLUX.1
-adapters, as one stage.
+adapters, as one stage. `--model=qwen3-30b-a3b` trains JAX-Titan's Qwen3 with a
+mixture of experts (`jax_titan.models.qwen3_moe`) on token windows, as one
+stage.
 
 The same stages without a pipeline, `--num_stages` without
 `--pipeline_parallel`, are one `jax.jit` program on one device mesh: the
@@ -220,8 +222,8 @@ def _no_init_from(args):
   """Refuses `--init_from` for a model that reads no parameters."""
   if args.init_from:
     raise NotImplementedError(
-        "--init_from loads parameters of maxtext: and transformers: models, ideogram4 and "
-        "command-a-plus")
+        "--init_from loads parameters of maxtext: and transformers: models, ideogram4, "
+        "command-a-plus and qwen3-30b-a3b")
 
 
 def _synthetic_only(args):
@@ -696,12 +698,44 @@ def _command_a(args, parallelism, make_optimizer):
   return layout, work
 
 
+def _qwen3_moe(args, parallelism, make_optimizer):
+  """JAX-Titan's Qwen3 with a mixture of experts on token windows, as one
+  stage. The config starts from the `config.json` of the published weights
+  that `--init_from` names."""
+  from jax_titan.models import qwen3_moe  # pylint: disable=g-import-not-at-top
+
+  _options(args, "dtype", "eval_samples", "eval_batch_size")
+  parallelism = _takes(args.model, parallelism)
+  cfg = config.resolve(qwen3_moe, args.model, args.init_from, _overrides(args))
+  _needs_own_tokens(args, cfg.vocab_size)
+  model = qwen3_moe.Model(cfg, dtype=_dtype(args), remat=args.remat,
+                          constrain=parallelism.constrain)
+  tokens, _ = _token_batches(args)
+
+  # One microbatch of any size: a validation batch need not have the step's.
+  def split_batch(batch):
+    return batch[None, :, :-1], batch[None, :, 1:]
+
+  layout = make_layout(args, parallelism, model, make_optimizer(model.decays), tokens, tokens,
+                       split_batch)
+  seq = args.seq_len
+  tokens_per_step = args.microbatches * args.microbatch_size * seq
+  work = Workload(
+      num_params=cfg.num_params(),
+      tokens_per_step=tokens_per_step,
+      flops_per_step=cfg.flops_per_token(seq) * tokens_per_step,
+      vocab_size=cfg.vocab_size,
+  )
+  return layout, work
+
+
 # The module of a model (`jax_titan.models`) -> its builder.
 BUILDERS = {
     "llama": _llama,
     "flux": _flux,
     "ideogram": _ideogram,
     "command_a": _command_a,
+    "qwen3_moe": _qwen3_moe,
     "adapters.maxtext": _maxtext,
     "adapters.maxdiffusion": _maxdiffusion,
     "adapters.transformers": _transformers,

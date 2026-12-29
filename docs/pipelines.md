@@ -48,9 +48,10 @@ Llama takes all of these. Ideogram 4, `maxdiffusion:ideogram4` and Command
 A+, the last with its embedding frozen (`--freeze=embed`), take a pipeline
 with data parallelism inside each device mesh only, so their pipeline names
 `--data_parallel` with the devices of a device mesh: `--pipeline_parallel=2
---data_parallel=4` on 8 GPUs. FLUX.1 and every other model of another
-repository run on one device mesh, with FSDP or data parallelism. The trainer
-refuses what a model does not take, with a message that names the model.
+--data_parallel=4` on 8 GPUs. FLUX.1, Qwen3-30B-A3B and every other model of
+another repository run on one device mesh, with FSDP or data parallelism. The
+trainer refuses what a model does not take, with a message that names the
+model.
 
 ## Schedules
 

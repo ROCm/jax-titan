@@ -53,6 +53,7 @@ in BF16.
 | FLUX.1 | `attn`, `mlp`, `out` | `mod`, `embed`, `final` | |
 | Ideogram 4 | `attn`, `mlp` | `mod`, `embed`, `final` | |
 | Command A+ | `attn`, `mlp` (the shared expert) | `router`, `lm_head`, `vision`, `projector` | the routed experts, `einsum`s |
+| Qwen3-30B-A3B | `attn` | `router` | the routed experts and the output head, `einsum`s |
 
 An entry of either flag is a name (`attn.o`), a prefix of names (`attn`, every name that begins
 with `attn.`), a stage (`stage0`) or a name in one stage (`stage0.attn.o`); entries are separated
@@ -77,7 +78,7 @@ names the model has, and so does a region without a linear layer.
 | Model | Takes a recipe |
 |---|---|
 | Llama | yes |
-| FLUX.1, Ideogram 4, Command A+ | not verified on GPUs: each names its linear layers and has a default region, but none has trained with a recipe on a GPU |
+| FLUX.1, Ideogram 4, Command A+, Qwen3-30B-A3B | not verified on GPUs: each names its linear layers and has a default region, but none has trained with a recipe on a GPU |
 | An adapter model | no: its linear layers are in the code of its own repository, and `--quantization` with one is refused |
 
 `fp8_delayed` takes Llama alone: with another model it is refused.

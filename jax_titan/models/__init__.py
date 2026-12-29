@@ -14,6 +14,7 @@ MODELS = {
     "flux-schnell": "flux",
     "ideogram4": "ideogram",
     "command-a-plus": "command_a",
+    "qwen3-30b-a3b": "qwen3_moe",
 }
 # --model=<source>:<name> -> the module of the source's adapter.
 SOURCES = {
