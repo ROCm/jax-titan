@@ -45,5 +45,3 @@ build:rocm_rbe_internal --config=rocm_rbe_bb
 build:rocm_rbe_internal --credential_helper=cas.bb-rbe.amd.com=%workspace%/bazel/rbe/bb_rbe_credential_helper.py
 build:rocm_rbe_internal --credential_helper=exec.bb-rbe.amd.com=%workspace%/bazel/rbe/bb_rbe_credential_helper.py
 build:rocm_rbe_internal --credential_helper=bes.bb-rbe.amd.com=%workspace%/bazel/rbe/bb_rbe_credential_helper.py
-
-try-import %workspace%/user.bazelrc
