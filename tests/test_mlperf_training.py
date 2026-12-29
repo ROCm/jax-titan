@@ -240,7 +240,9 @@ def _losses(tmp_path, *flags):
 def test_layouts_agree_under_mlperf_adamw(tmp_path):
   dp = _losses(tmp_path, "--data_parallel=8")
   assert len(dp) == 8 and dp[-1] < dp[0]
-  np.testing.assert_allclose(_losses(tmp_path, "--fsdp_parallel=8"), dp, rtol=1e-5)
+  # FSDP sums the gradients in another order than data parallelism, and how a float32 sum
+  # rounds depends on the CPU: on some machines the two runs' losses come 1e-5 apart.
+  np.testing.assert_allclose(_losses(tmp_path, "--fsdp_parallel=8"), dp, rtol=5e-5)
   np.testing.assert_allclose(
       _losses(tmp_path, "--pipeline_parallel=2", "--data_parallel=4", "--schedule=ONE_FWD_ONE_BWD"),
       dp, rtol=1e-3)

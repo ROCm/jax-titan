@@ -86,8 +86,10 @@ def test_fp8_delayed_resume_is_exact(tmp_path):
 
 def test_restore_into_fsdp(tmp_path):
   full, resumed = _resume_from_step_3(tmp_path, "fsdp")
+  # FSDP sums the gradients in another order than data parallelism, and how a float32 sum
+  # rounds depends on the CPU: on some machines the two runs' losses come 1e-5 apart.
   for step in (3, 4, 5):
-    np.testing.assert_allclose(resumed[step], full[step], rtol=1e-5)
+    np.testing.assert_allclose(resumed[step], full[step], rtol=5e-5)
 
 
 def test_a_run_resumes_with_the_configuration_it_was_written_with(tmp_path):
