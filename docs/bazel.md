@@ -62,8 +62,10 @@ The tags of its entry in `tests/BUILD.bazel` declare more:
 when a file gets its first test for that number of GPUs.
 
 The targets run `python -m pytest` through `bazel/pytest_main.py`, with
-`tests/conftest.py` as usual. A test reads only the files its target declares:
-add a new directory that tests read to `test_data` in the root `BUILD.bazel`.
+`tests/conftest.py` as usual. A test reads only the files its entry declares,
+and Bazel reuses its cached result while they and `jax_titan` are unchanged.
+Name what a test reads in `data`, with a filegroup of the root `BUILD.bazel`,
+and the modules of `tests/` it imports in `helpers`.
 
 ## Dependencies
 

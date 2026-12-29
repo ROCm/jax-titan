@@ -10,7 +10,7 @@ _GPU_POOLS = {
     8: "linux_x64_multigpu_8",
 }
 
-def jax_titan_test(name, cpu_shards = 1, tags = []):
+def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = []):
     """Declares the targets that run tests/<name>.py with pytest.
 
     Args:
@@ -20,6 +20,8 @@ def jax_titan_test(name, cpu_shards = 1, tags = []):
         need at most N: <name>_gpu for one GPU, <name>_gpu_N for more. N is 1,
         2, 4 or 8. Other tags go to the CPU target; "high_memory" runs it in
         the GPU pool, whose workers do not limit the memory of a test.
+      data: the files the test reads besides jax_titan.
+      helpers: the modules of tests/ that it imports.
     """
     src = name + ".py"
     gpu_counts = []
@@ -34,24 +36,21 @@ def jax_titan_test(name, cpu_shards = 1, tags = []):
             cpu_tags.append(tag)
 
     common = {
-        "srcs": ["//bazel:pytest_main.py", src],
+        "srcs": ["//bazel:pytest_main.py", "conftest.py", src] + helpers,
         "main": "//bazel:pytest_main.py",
         "deps": [
-            ":helpers",
             "//bazel:test_deps",
             "//jax_titan",
         ],
         "size": "large",
     }
-    data = [
-        "cpu_test_durations.json",
-        "//:test_data",
-    ] + native.glob(["*.py"])
+    data = ["//:pyproject.toml"] + data
 
     py_test(
         name = name,
         args = ["tests/" + src],
-        data = data,
+        # pytest-split reads the durations to make the shards.
+        data = data + (["cpu_test_durations.json"] if cpu_shards > 1 else []),
         shard_count = cpu_shards if cpu_shards > 1 else None,
         exec_properties = {"test.Pool": _GPU_POOLS[1]} if "high_memory" in cpu_tags else {},
         tags = cpu_tags,

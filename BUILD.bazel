@@ -1,20 +1,38 @@
-# What the tests read besides jax_titan: tests run from a copy of these files.
+# What tests read besides jax_titan. A test declares only what it reads, in
+# tests/BUILD.bazel: a change to one of its files reruns it.
+
+# pytest's configuration, which every test reads.
+exports_files(["pyproject.toml"])
+
 filegroup(
-    name = "test_data",
-    srcs = [
-        "pyproject.toml",
-        ".bazelrc",
-        "MODULE.bazel",
-        ".github/ci-wheels.sha256",
-        ".github/workflows/ci.yml",
-        "//bazel:requirements_lock.txt",
-        "//tests:BUILD.bazel",
-    ] + glob([
+    name = "agent_skills",
+    srcs = glob([
         ".claude/skills/**",
         ".cursor/skills/**",
-        "docs/results/**",
-        "examples/**",
-        "scripts/**",
     ]),
-    visibility = ["//visibility:public"],
+    visibility = ["//tests:__pkg__"],
+)
+
+filegroup(
+    name = "docs_results",
+    srcs = glob(["docs/results/**"]),
+    visibility = ["//tests:__pkg__"],
+)
+
+filegroup(
+    name = "examples",
+    srcs = glob(["examples/**"]),
+    visibility = ["//tests:__pkg__"],
+)
+
+# The files tests/test_bazel.py holds to each other.
+filegroup(
+    name = "build_pins",
+    srcs = [
+        ".github/ci-wheels.sha256",
+        ".github/workflows/ci.yml",
+        "MODULE.bazel",
+        "//bazel:requirements_lock.txt",
+    ],
+    visibility = ["//tests:__pkg__"],
 )

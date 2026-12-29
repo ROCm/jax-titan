@@ -1,29 +1,25 @@
-load("@rules_python//python:defs.bzl", "py_library")
 load(":defs.bzl", "jax_titan_test")
-
-exports_files(["BUILD.bazel"])
 
 # "high_memory" runs a file's CPU tests in the GPU pool: the CPU workers give a
 # test 8 GiB of memory, and these took 7.7 to 13.4 GiB.
-
-# What test files import besides the package.
-py_library(
-    name = "helpers",
-    srcs = [
-        "command_a_checkpoint.py",
-        "conftest.py",
-        "ideogram_checkpoint.py",
-    ],
-)
 
 jax_titan_test(
     name = "test_adapter_training",
     cpu_shards = 3,
 )
 
-jax_titan_test(name = "test_agent_skills")
+jax_titan_test(
+    name = "test_agent_skills",
+    data = ["//:agent_skills"],
+)
 
-jax_titan_test(name = "test_bazel")
+jax_titan_test(
+    name = "test_bazel",
+    data = [
+        "BUILD.bazel",
+        "//:build_pins",
+    ] + glob(["test_*.py"]),
+)
 
 jax_titan_test(
     name = "test_checkpoint",
@@ -31,19 +27,27 @@ jax_titan_test(
     tags = ["high_memory"],
 )
 
-jax_titan_test(name = "test_collectives")
+jax_titan_test(
+    name = "test_collectives",
+    data = ["//:docs_results"],
+)
 
 jax_titan_test(
     name = "test_command_a",
     cpu_shards = 2,
     tags = ["gpu:1"],
+    helpers = ["command_a_checkpoint.py"],
 )
 
-jax_titan_test(name = "test_command_a_generate")
+jax_titan_test(
+    name = "test_command_a_generate",
+    helpers = ["command_a_checkpoint.py"],
+)
 
 jax_titan_test(
     name = "test_command_a_training",
     cpu_shards = 4,
+    helpers = ["command_a_checkpoint.py"],
 )
 
 jax_titan_test(
@@ -79,11 +83,15 @@ jax_titan_test(name = "test_hipblaslt")
 jax_titan_test(
     name = "test_ideogram",
     cpu_shards = 3,
+    helpers = ["ideogram_checkpoint.py"],
 )
 
 jax_titan_test(name = "test_ideogram_adapter")
 
-jax_titan_test(name = "test_ideogram_generate")
+jax_titan_test(
+    name = "test_ideogram_generate",
+    helpers = ["ideogram_checkpoint.py"],
+)
 
 jax_titan_test(name = "test_losses")
 
@@ -105,6 +113,7 @@ jax_titan_test(
 jax_titan_test(
     name = "test_metrics",
     tags = ["high_memory"],
+    data = ["//:docs_results"],
 )
 
 jax_titan_test(name = "test_mlperf_contract")
@@ -112,6 +121,7 @@ jax_titan_test(name = "test_mlperf_contract")
 jax_titan_test(
     name = "test_mlperf_mllog",
     tags = ["high_memory"],
+    data = ["//:docs_results"],
 )
 
 jax_titan_test(
@@ -126,6 +136,7 @@ jax_titan_test(
     name = "test_mpmd_parity",
     cpu_shards = 8,
     tags = ["high_memory"],
+    data = ["//:examples"],
 )
 
 jax_titan_test(
@@ -140,14 +151,20 @@ jax_titan_test(name = "test_origami_bound")
 
 jax_titan_test(name = "test_parallelism")
 
-jax_titan_test(name = "test_planning")
+jax_titan_test(
+    name = "test_planning",
+    data = ["//:docs_results"],
+)
 
 jax_titan_test(
     name = "test_quantization",
     tags = ["high_memory"],
 )
 
-jax_titan_test(name = "test_qwen3")
+jax_titan_test(
+    name = "test_qwen3",
+    helpers = ["ideogram_checkpoint.py"],
+)
 
 jax_titan_test(name = "test_scaling")
 
