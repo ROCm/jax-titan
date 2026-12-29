@@ -362,14 +362,18 @@ The implementations of `ops.linear`:
 | `native`, plain JAX compiled by XLA | yes | | | | |
 | `xla`, the quantized GEMMs compiled by XLA | | yes | yes | yes | yes |
 | `te`, Transformer Engine | yes | yes | yes | yes | |
-| `aiter`, JAX-AITER | yes | | | | |
+| `aiter`, JAX-AITER | yes | | | | yes |
 | `triton`, `gluon`, `flydsl` | yes | | | | |
 
 - **A recipe has the same formats on every backend,** those of 1.1. The results differ in the last
   bits, and for `fp8` in the values that one scale covers: on `te` X and G take one for each device
   (4.1).
-- **`aiter` has a GEMM for `mxfp4` whose output is wrong** ([../pipelines.md](../pipelines.md),
-  2026-11-06). It is not registered until it passes `ops.conformance`.
+- **`aiter` has `mxfp4` alone, and not with FSDP.** At the JAX-AITER of `third_party/jax-aiter`,
+  with two settings of its own that the backend sets, its MXFP4 GEMMs pass `ops.conformance` in
+  every mode but `vmap`
+  ([../pipelines.md](../pipelines.md#mxfp4-gemms-of-jax-aiter-2026-12-29-4x-mi355x)). With FSDP,
+  JAX-AITER partitions the weight gradient of Llama's MLP wrongly, so the trainer refuses the
+  pair. The GEMMs decline dimensions that are not multiples of 256.
 - **What the MX recipes need on `xla`** is in
   [../quantization.md](../quantization.md#requirements-and-pitfalls), and which kernels XLA picked
   for them in [../quantization_vs_maxtext.md](../quantization_vs_maxtext.md#gemms).
@@ -432,7 +436,7 @@ refused with the new form in its message:
 | `--ops=linear=xla_mxfp4,swiglu=xla_mxfp4` | `--quantization=mxfp4` |
 | `--ops=linear=te_fp8,swiglu=te_fp8` | `--quantization=fp8 --ops=linear=te,swiglu=te` |
 | `--ops=linear=te_mxfp8,swiglu=te_mxfp8` | `--quantization=mxfp8 --ops=linear=te,swiglu=te` |
-| `--ops=linear=aiter_mxfp4,swiglu=aiter_mxfp4` | none: its output is wrong, and it is not registered (3.1) |
+| `--ops=linear=aiter_mxfp4,swiglu=aiter_mxfp4` | `--quantization=mxfp4 --ops=linear=aiter,swiglu=aiter` (3.1) |
 | `--ops=linear=xla_mxfp8`, without `swiglu` | `--quantization=mxfp8 --quantization_exclude=mlp` |
 | `stage1.linear=native,stage1.swiglu=native`, to keep a stage in BF16 | `--quantization_exclude=stage1` |
 

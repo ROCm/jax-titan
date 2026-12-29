@@ -360,7 +360,7 @@ rows are in [results/2026-11-06](results/2026-11-06) and
 | swiglu | `aiter` (SiLU-and-mul) | pass | pass | pass | pass | pass | 0.94x |
 | linear | `te`, `aiter` (BF16) | pass | no batching rule | pass | pass | pass | 0.93-1.05x |
 | linear, swiglu | `te`, recipes `fp8`, `mxfp8` (its gradient then in E5M2) | pass (FP8 error) | broken batching rule | pass | pass | pass | 0.6-1.3x |
-| linear, swiglu | `aiter`'s MXFP4 GEMMs, which no recipe takes | wrong (uncorrelated output) | | wrong | wrong | wrong | |
+| linear, swiglu | `aiter`'s MXFP4 GEMMs at `c290cdd`, which no recipe took (2026-12-29, below) | wrong (uncorrelated output) | | wrong | wrong | wrong | |
 | rms_norm | `triton` (AITER Triton) | pass | no batching rule | pass | pass | pass | 0.68x |
 | rope | `triton` (AITER Triton) | pass | no batching rule | pass | pass | pass | 0.94x |
 | swiglu | `triton` (AITER SiLU-and-mul) | pass | no batching rule | pass | pass | pass | 0.96x |
@@ -421,7 +421,8 @@ Training with the same layouts and batches as above:
   sets `HSA_DISABLE_COREDUMP_ON_EXCEPTION=1`.
 - **Not usable yet:** JAX-AITER's MXFP4 GEMM returns output uncorrelated with
   the BF16 product (relative error 1.4) on this stack, though its own tests,
-  which check finiteness, pass. JAX-AITER exposes no MoE kernels at its pin,
+  which check finiteness, pass; 2026-12-29, below, has the causes and the
+  correction. JAX-AITER exposes no MoE kernels at its pin,
   and `flash_attn_varlen` waits for a packed-sequence data path.
 
 ## Quantized GEMMs compiled by XLA (2026-11-11, 8x MI350X)
@@ -485,3 +486,60 @@ step, WikiText-103, 40 steps:
   flushes to zero, so the block divides 0 by 0. A train step has such blocks;
   in causal attention, for example, the query gradient of the first token is
   zero. GPUs keep subnormals, and MXFP4 hides the NaN because E2M1 has none.
+
+## MXFP4 GEMMs of JAX-AITER (2026-12-29, 4x MI355X)
+
+`--quantization=mxfp4 --ops=linear=aiter,swiglu=aiter` runs `linear` and the three GEMMs of
+`swiglu` on JAX-AITER's MXFP4 GEMMs, AITER's ASM kernels, at JAX-AITER `725a9ba9` (2026-12-04),
+on JAX 0.12.2. Three things made the output of the earlier version wrong (2026-11-06, above):
+
+- **A weight shuffled twice.** By default JAX-AITER casts a weight to the kernel's shuffled
+  layout, and shuffles it again before a GEMM that is not partitioned: on one GPU the output's
+  relative error was 1.44, and 0.16 when sharded. The backend sets `JA_FP4_PACK_GATEUP_AG=0`,
+  which shuffles it once.
+- **A Hadamard transform of the gradient alone.** By default JAX-AITER multiplies each block of 16
+  values of the gradient by a Hadamard matrix before it rounds them, but not the operand that the
+  gradient multiplies, so the two transforms do not cancel: both gradients had relative errors of
+  1.4. The backend sets `JA_FP4_HADAMARD_PASSES=none`, as the recipe has no such transform.
+- **A race in the MXFP4 cast,** whose column-wise loads from shared memory were interleaved with
+  the exchanges of its row-wise reduction, fixed in JAX-AITER on 2026-12-04. Before it, with both
+  settings, the gradients had relative errors of 0.33 and 0.47, and differed from run to run.
+
+`python -m jax_titan.ops.conformance --providers=aiter --recipe=mxfp4` at Llama 3.1 8B's sizes
+(rows in [results/2026-12-29](results/2026-12-29)), with the relative error of the output and the
+gradients against float32:
+
+| Op | One GPU | vmap | Sharded | FSDP, the weight split in K or in N | shard_map | Forward plus backward on one GPU, against BF16 |
+|---|---|---|---|---|---|---|
+| linear, `attn.q` sizes | pass (0.16) | no batching rule | pass | pass | pass | 1.04-1.17x |
+| linear, `attn.k` sizes | pass (0.16) | no batching rule | pass | pass | pass | 0.47-0.55x |
+| swiglu | pass (0.29) | no batching rule | pass | pass | pass | 1.40-1.43x |
+
+These are the errors of `xla`'s MXFP4 (0.16 and 0.30), whose GEMMs on the same GPU run at
+0.68-0.76x, 0.07x and 0.78-0.79x the speed of BF16's.
+
+Training Llama 3.1 8B on synthetic data, 16 sequences of 2,048 tokens per step on 4 GPUs:
+
+| Layout | `--quantization` | Step | Throughput | Gradient norm at step 0 |
+|---|---|---|---|---|
+| `--data_parallel=4` | none (BF16) | 883 ms | 37.1k tokens/s | 24.24 |
+| `--data_parallel=4` | `mxfp4` on `aiter` | 1,272 ms | 25.7k tokens/s | 23.97 |
+| FSDP | none (BF16) | 889 ms | 36.9k tokens/s | 24.24 |
+| FSDP | `mxfp4` on `aiter` | refused | | |
+
+- **Slower than BF16 in training:** with data parallelism the step takes 1.44x as long, though the
+  MLP's GEMMs alone are 1.4x faster. The time is not profiled yet; the casts of every operand in
+  forward and backward, and the key and value projections, which take twice as long, are where to
+  look first.
+- **Refused with FSDP.** There the step does not compile: for the weight gradient of `w_down`,
+  Shardy hands JAX-AITER the MLP's activation split on its hidden dimension while the tokens are
+  split too, and JAX-AITER maps the data axis to both (`DuplicateSpecError`). With its
+  partitioning corrected for that, the step takes 1,492 ms against BF16's 889 ms, and the gradient
+  norm at step 0 is 26.23, 8% above BF16's, where data parallelism's is 1% below: the gradients
+  are wrong. The conformance's FSDP modes, where the activations stay split on tokens, pass.
+- **Dimensions of multiples of 256.** The kernels return NaN or garbage where they sum over a
+  dimension that is not one: the inputs in the forward GEMM, the outputs in the gradient of the
+  input, and the tokens in that of the weight. The backend declines such a GEMM, so a run with one
+  stops while its step is traced.
+- **Not checked:** tensor and pipeline parallelism, models other than Llama, and training on real
+  data.

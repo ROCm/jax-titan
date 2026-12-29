@@ -61,7 +61,7 @@ def test_parse_policy():
 @pytest.mark.parametrize("old, new", [
     ("xla_mxfp8", "write --quantization=mxfp8"),
     ("te_fp8", "write --quantization=fp8 --ops=linear=te,swiglu=te"),
-    ("aiter_mxfp4", "its output is wrong"),
+    ("aiter_mxfp4", "write --quantization=mxfp4 --ops=linear=aiter,swiglu=aiter"),
 ])
 def test_old_provider_names_are_refused(old, new):
   with pytest.raises(ValueError, match=f"operator provider '{old}' is gone: {new}"):
@@ -324,6 +324,16 @@ def test_te_quantized_on_gpu(recipe):
   rows = conformance.run(["te"], ["single"], quick=False, ops_filter={"linear", "swiglu"},
                          recipe=recipe)
   assert rows and all(r["status"] == "pass" for r in rows), rows
+
+
+@pytest.mark.gpu
+def test_aiter_mxfp4_on_gpu():
+  pytest.importorskip("jax_aiter")
+  rows, small = (conformance.run(["aiter"], ["single"], quick=quick, recipe="mxfp4",
+                                 ops_filter={"linear", "swiglu"}) for quick in (False, True))
+  assert rows and all(r["status"] == "pass" for r in rows), rows
+  # Its kernels are wrong where they sum over other than a multiple of 256.
+  assert small and all("a multiple of 256 tokens, not 64" in r["reason"] for r in small), small
 
 
 def test_trainer_records_ops(tmp_path):

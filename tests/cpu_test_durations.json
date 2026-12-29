@@ -322,7 +322,7 @@
     "tests/test_ops.py::test_native_attention_takes_a_mask": 0.4,
     "tests/test_ops.py::test_native_rope_rotates_pairs[per-sample]": 0.2,
     "tests/test_ops.py::test_native_rope_rotates_pairs[shared]": 0.2,
-    "tests/test_ops.py::test_old_provider_names_are_refused[aiter_mxfp4-its output is wrong]": 0.0,
+    "tests/test_ops.py::test_old_provider_names_are_refused[aiter_mxfp4-write --quantization=mxfp4 --ops=linear=aiter,swiglu=aiter]": 0.0,
     "tests/test_ops.py::test_old_provider_names_are_refused[te_fp8-write --quantization=fp8 --ops=linear=te,swiglu=te]": 0.0,
     "tests/test_ops.py::test_old_provider_names_are_refused[xla_mxfp8-write --quantization=mxfp8]": 0.0,
     "tests/test_ops.py::test_parse_policy": 0.0,
