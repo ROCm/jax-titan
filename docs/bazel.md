@@ -14,6 +14,10 @@ bazel test //tests/... --config=rocm_rbe_dev --config=multi_gpu  # those that ne
 bazel test //tests:test_losses --config=rocm_rbe_dev --test_filter=NAME
 ```
 
+Add `--test_env=XLA_PYTHON_CLIENT_PREALLOCATE=false` to a run of GPU tests, as the
+pull request workflow does: without it, the processes that tests start can find
+too little GPU memory.
+
 The RBE configurations are those of XLA's `rocm_xla.bazelrc`, for the
 Buildbarn cluster, which is reachable only from the AMD internal network:
 

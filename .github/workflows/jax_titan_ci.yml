@@ -39,12 +39,12 @@ jobs:
       - name: Run tests
         # These tag filters replace those of .bazelrc, which leave the gpu tests out.
         # The high_memory targets are left to ci.yml. Each target names its own pool.
+        # With preallocation off, the processes that GPU tests start find enough memory.
         run: |
           bazel test \
             //tests/... \
             --config=rocm_rbe_dev \
-            --build_tag_filters=-high_memory \
-            --test_tag_filters=-high_memory \
+            --test_env=XLA_PYTHON_CLIENT_PREALLOCATE=false \
             --keep_going \
             --remote_download_outputs=minimal \
             --curses=no \

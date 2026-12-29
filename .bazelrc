@@ -33,6 +33,7 @@ build:rocm_rbe_bb --bes_results_url=https://portal.bb-rbe.amd.com/bazel-invocati
 build:rocm_rbe_bb --host_platform=//bazel/platforms:linux_x64_bb
 build:rocm_rbe_bb --extra_execution_platforms=//bazel/platforms:linux_x64_bb
 build:rocm_rbe_bb --platforms=//bazel/platforms:linux_x64_bb
+build:rocm_rbe_bb --action_env=RBE_DOCKER_IMAGE="ghcr.io/rocm/jax-build-ubu24.rocmless@sha256:68854ed30b800d3e8c390f6e651721e2bead58830da1c59e1b828354eb8f077f"
 
 # mTLS client certificates.
 build:rocm_rbe_dev --config=rocm_rbe_bb
