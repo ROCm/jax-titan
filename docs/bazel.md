@@ -24,14 +24,23 @@ Buildbarn cluster, which is reachable only from the AMD internal network:
 
 A file `user.bazelrc` in the repository's root holds your own options.
 
+## Tests that need much memory
+
+The cluster's CPU workers give a test 8 GiB of memory. The CPU target of a file
+tagged `high_memory` runs in the `linux_x64_gpu` pool instead, whose workers set
+no such limit; it uses no GPU. Every test prints its peak memory at the end of
+its log; tag a file when it nears 8 GiB.
+
 ## Pull requests
 
 The workflow `JAX-Titan CI`
-([jax_titan_ci.yml](../.github/workflows/jax_titan_ci.yml)) runs the three
-commands above on every pull request, with `rocm_rbe_internal`. Its runner
-must reach AMD's internal network; the repository variable
-`JAX_TITAN_RBE_RUNNER` names it, and without the variable it is the GPU runner
-of [ci.md](ci.md). Pull requests from forks are not run.
+([jax_titan_ci.yml](../.github/workflows/jax_titan_ci.yml)) runs every test
+target but the `high_memory` ones on every pull request, in one `bazel test`
+with `rocm_rbe_dev`. The CPU jobs of [ci.md](ci.md) run the tests it leaves
+out. Its runner must resolve `bb-rbe.amd.com` and have the client certificate
+in `/data`; the repository variable `JAX_TITAN_RBE_RUNNER` names it, and
+without the variable it is the GPU runner of [ci.md](ci.md). Pull requests from
+forks are not run.
 
 ## Targets
 

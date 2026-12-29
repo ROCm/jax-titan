@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: MIT
 #
 # The test suite, run by Bazel on the Buildbarn cluster bb-rbe.amd.com
-# (docs/bazel.md): the CPU tests and the tests that need one and two GPUs. The
-# runner only drives Bazel, but it must reach AMD's internal network. It holds
-# no certificate: rocm_rbe_internal fetches short-lived tokens.
+# (docs/bazel.md): the CPU tests and the GPU tests, in one Bazel invocation. The
+# runner only drives Bazel. It must resolve
+# bb-rbe.amd.com and hold the client certificate of rocm_rbe_dev in /data.
 
 name: JAX-Titan CI
 
@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   rbe-tests:
-    name: RBE ${{ matrix.tests.name }} tests
+    name: RBE tests
     # A pull request from a fork never runs on a self-hosted runner.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # The repository variable JAX_TITAN_RBE_RUNNER names another runner.
@@ -32,32 +32,19 @@ jobs:
     defaults:
       run:
         shell: bash
-    strategy:
-      fail-fast: false
-      matrix:
-        tests:
-          - { name: CPU, config: "" }
-          - { name: single-GPU, config: --config=gpu }
-          - { name: multi-GPU, config: --config=multi_gpu }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check that the cluster is reachable
-        run: |
-          curl --silent --show-error --max-time 30 --output /dev/null https://token.bb-rbe.amd.com/ || {
-            echo "::error::This runner cannot reach bb-rbe.amd.com, which is internal to AMD."
-            exit 1
-          }
       - name: Run tests
-        env:
-          CONFIG: ${{ matrix.tests.config }}
-        # CONFIG is empty or one flag, so it is left unquoted.
+        # These tag filters replace those of .bazelrc, which leave the gpu tests out.
+        # The high_memory targets are left to ci.yml. Each target names its own pool.
         run: |
           bazel test \
             //tests/... \
             --config=rocm_rbe_dev \
-            $CONFIG \
+            --build_tag_filters=-high_memory \
+            --test_tag_filters=-high_memory \
             --keep_going \
             --remote_download_outputs=minimal \
             --curses=no \
@@ -66,6 +53,6 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-logs-${{ matrix.tests.name }}
+          name: test-logs
           path: bazel-testlogs/**/test.log
           if-no-files-found: ignore

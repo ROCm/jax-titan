@@ -84,7 +84,7 @@ def main() -> int:
   peak = [0]
   threading.Thread(target=_watch_memory, args=(peak,), daemon=True).start()
   code = pytest.main(args)
-  # tests/BUILD.bazel tags the tests that need most `local`.
+  # tests/BUILD.bazel tags the tests that need most `high_memory`.
   print(f"Peak memory of the test: {peak[0] / 2**30:.1f} GiB")
   # A file or a shard may hold only tests of the other kind, CPU or gpu.
   return 0 if code == pytest.ExitCode.NO_TESTS_COLLECTED else int(code)

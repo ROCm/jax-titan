@@ -18,7 +18,8 @@ def jax_titan_test(name, cpu_shards = 1, tags = []):
       cpu_shards: how many shards the CPU tests run in.
       tags: "gpu:N" declares a target on N GPUs for the file's gpu tests that
         need at most N: <name>_gpu for one GPU, <name>_gpu_N for more. N is 1,
-        2, 4 or 8. Other tags go to the CPU target.
+        2, 4 or 8. Other tags go to the CPU target; "high_memory" runs it in
+        the GPU pool, whose workers do not limit the memory of a test.
     """
     src = name + ".py"
     gpu_counts = []
@@ -52,6 +53,7 @@ def jax_titan_test(name, cpu_shards = 1, tags = []):
         args = ["tests/" + src],
         data = data,
         shard_count = cpu_shards if cpu_shards > 1 else None,
+        exec_properties = {"test.Pool": _GPU_POOLS[1]} if "high_memory" in cpu_tags else {},
         tags = cpu_tags,
         **common
     )

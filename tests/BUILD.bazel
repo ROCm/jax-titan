@@ -3,6 +3,9 @@ load(":defs.bzl", "jax_titan_test")
 
 exports_files(["BUILD.bazel"])
 
+# "high_memory" runs a file's CPU tests in the GPU pool: the CPU workers give a
+# test 8 GiB of memory, and these took 7.7 to 13.4 GiB.
+
 # What test files import besides the package.
 py_library(
     name = "helpers",
@@ -25,6 +28,7 @@ jax_titan_test(name = "test_bazel")
 jax_titan_test(
     name = "test_checkpoint",
     cpu_shards = 6,
+    tags = ["high_memory"],
 )
 
 jax_titan_test(name = "test_collectives")
@@ -42,7 +46,10 @@ jax_titan_test(
     cpu_shards = 4,
 )
 
-jax_titan_test(name = "test_compare")
+jax_titan_test(
+    name = "test_compare",
+    tags = ["high_memory"],
+)
 
 jax_titan_test(name = "test_counters")
 
@@ -60,7 +67,10 @@ jax_titan_test(name = "test_flux2_vae")
 
 jax_titan_test(name = "test_flydsl")
 
-jax_titan_test(name = "test_gemms")
+jax_titan_test(
+    name = "test_gemms",
+    tags = ["high_memory"],
+)
 
 jax_titan_test(name = "test_grad_norm")
 
@@ -87,17 +97,27 @@ jax_titan_test(
     tags = ["gpu:1", "gpu:2"],
 )
 
-jax_titan_test(name = "test_megatron_data")
+jax_titan_test(
+    name = "test_megatron_data",
+    tags = ["high_memory"],
+)
 
-jax_titan_test(name = "test_metrics")
+jax_titan_test(
+    name = "test_metrics",
+    tags = ["high_memory"],
+)
 
 jax_titan_test(name = "test_mlperf_contract")
 
-jax_titan_test(name = "test_mlperf_mllog")
+jax_titan_test(
+    name = "test_mlperf_mllog",
+    tags = ["high_memory"],
+)
 
 jax_titan_test(
     name = "test_mlperf_training",
     cpu_shards = 4,
+    tags = ["high_memory"],
 )
 
 jax_titan_test(name = "test_models")
@@ -105,11 +125,15 @@ jax_titan_test(name = "test_models")
 jax_titan_test(
     name = "test_mpmd_parity",
     cpu_shards = 8,
+    tags = ["high_memory"],
 )
 
 jax_titan_test(
     name = "test_ops",
-    tags = ["gpu:1"],
+    tags = [
+        "high_memory",
+        "gpu:1",
+    ],
 )
 
 jax_titan_test(name = "test_origami_bound")
@@ -118,7 +142,10 @@ jax_titan_test(name = "test_parallelism")
 
 jax_titan_test(name = "test_planning")
 
-jax_titan_test(name = "test_quantization")
+jax_titan_test(
+    name = "test_quantization",
+    tags = ["high_memory"],
+)
 
 jax_titan_test(name = "test_qwen3")
 
