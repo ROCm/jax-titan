@@ -16,9 +16,7 @@ WHEELS=${WHEELS:-jax,jaxlib,jax-rocm-plugin,jax-rocm-pjrt}
 BAZEL_CPUS=${BAZEL_CPUS:-160}
 ROCM_DISTRO_URL=${ROCM_DISTRO_URL:-https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.0.0.tar.gz}
 ROCM_DISTRO_HASH=${ROCM_DISTRO_HASH:-1c5e807875d26a2470ecc7323daa5b5b9009208a55c3290ac255a909cde15fc6}
-# More Bazel options, space separated. XLA from 2026-11-13 builds its Triton as
-# C++20, which needs "--cxxopt=-std=c++20 --host_cxxopt=-std=c++20
-# --repo_env=SYSROOT_DIST=linux_glibc_2_35".
+# More Bazel options, space separated.
 BAZEL_EXTRA=${BAZEL_EXTRA:-}
 extra=()
 for option in ${BAZEL_EXTRA}; do
@@ -28,12 +26,17 @@ done
 cd "${JAX_SRC}"
 mkdir -p dist
 
-# ROCM_PATH must stay empty so Bazel uses the TheRock tarball.
+# ROCM_PATH must stay empty so Bazel uses the TheRock tarball. The wheels are
+# versioned as a release with a local label, such as 0.12.2+jaxtitan: a released
+# jax requires jaxlib at its own version, which JAX's default of .dev0+selfbuilt
+# precedes, and the label tells the patched jaxlib from the one on PyPI.
 python3 build/build.py build \
   --wheels="${WHEELS}" \
   --rocm_amdgpu_targets="${AMDGPU_TARGETS}" \
   --rocm_version=10 \
   --bazel_options=--override_module=xla="${XLA_SRC}" \
+  --bazel_options=--repo_env=ML_WHEEL_TYPE=release \
+  --bazel_options=--repo_env=ML_WHEEL_VERSION_SUFFIX=+jaxtitan \
   --bazel_options=--config=rocm_clang_hermetic \
   --bazel_options=--repo_env=ROCM_PATH= \
   --bazel_options=--repo_env=ROCM_DISTRO_URL="${ROCM_DISTRO_URL}" \

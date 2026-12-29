@@ -67,7 +67,7 @@ for a later comparison: do not import from it or edit it.
   silently. A new provider op passes `python -m jax_titan.ops.conformance`
   in every mode before a policy uses it.
 - **MaxText models:** `models/adapters/maxtext.py` runs MaxText's models
-  from its own layers at the pinned release (`maxtext==0.2.5`, the `maxtext`
+  from its own layers at the pinned release (`maxtext==0.2.6`, the `maxtext`
   extra). `AdapterModel` calls MaxText's `Transformer` whole, as one stage
   with DP or FSDP, with no code per model family, and refuses a
   config whose loss has more terms than the cross-entropy and the MoE

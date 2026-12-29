@@ -33,11 +33,13 @@ plots = ["matplotlib>=3.8"]
 triton = ["triton>=3.7"]
 # MaxText models (jax_titan.models.adapters.maxtext). The maxtext package
 # declares no dependencies; these are what its model code imports.
+# flax is 0.12.12 and one commit: 0.12.12 imports a private name that JAX 0.12.2
+# removed. Return to a release once one after 0.12.12 is out.
 maxtext = [
-    "maxtext==0.2.5",
+    "maxtext==0.2.6",
     "aqtp",
     "drjax>=0.2.1",
-    "flax",
+    "flax @ git+https://github.com/google/flax.git@b3243f77ac3bb4a83c490357ff8a6b0444836adb",
     "grain",
     "huggingface_hub",
     "jinja2",
@@ -49,7 +51,7 @@ maxtext = [
     "qwix>=0.1.6",
     "sentencepiece",
     "sympy",
-    "tokamax>=0.0.14,!=0.1.0",
+    "tokamax>=0.0.18,!=0.1.0",
     "tokenizers",
     "transformers>=5.8.0",
 ]
@@ -59,7 +61,7 @@ maxtext = [
 maxdiffusion = [
     "aqtp",
     "einops",
-    "flax",
+    "flax @ git+https://github.com/google/flax.git@b3243f77ac3bb4a83c490357ff8a6b0444836adb",
     "google-cloud-storage",
     "huggingface_hub",
     "pillow",

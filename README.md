@@ -33,7 +33,7 @@ This is the target design; [What works](#what-works) lists what runs today.
   same stages.
 - Llama 3 models using MaxText's `llama3.1-8b` configuration, WikiText-103
   with the Llama 3 tokenizer, and throughput and MFU reporting.
-- MaxText models, built from MaxText 0.2.5's own layers and trained with
+- MaxText models, built from MaxText 0.2.6's own layers and trained with
   `--model=maxtext:<name>`: a model config with FSDP or data parallelism,
   with a loss equal to MaxText's and no code per model family, six models
   checked on GPUs ([docs/adapters/maxtext.md](docs/adapters/maxtext.md)).
@@ -217,7 +217,7 @@ JAX-Titan on AMD's SPUR cluster.
 ## Roadmap
 
 - Model reference providers: MaxText for LLMs (Llama 3, Qwen3 dense and MoE,
-  Mixtral, DeepSeek V4), pinned at `maxtext-v0.2.5`, and MaxDiffusion for
+  Mixtral, DeepSeek V4), pinned at `maxtext-v0.2.6`, and MaxDiffusion for
   diffusion models (Flux, then Wan 2.2 with its dual-expert training), pinned
   at `821afc36`. JAX-Titan takes their model definitions, configs and
   checkpoint converters, and replaces their trainers, sharding and TPU kernels

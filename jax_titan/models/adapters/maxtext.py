@@ -1,4 +1,4 @@
-"""MaxText's decoder-only models, pinned at maxtext-v0.2.5, as one stage.
+"""MaxText's decoder-only models, pinned at maxtext-v0.2.6, as one stage.
 
 MaxText supplies the model configs, the layers and the parameter layout;
 JAX-Titan supplies the loss, the mesh and the train step. Parameters are
@@ -37,7 +37,7 @@ from jax_titan.models import llama
 from jax_titan.models import losses
 from jax_titan.models.config import AdapterConfig
 
-PINNED_VERSION = "maxtext-v0.2.5"
+PINNED_VERSION = "maxtext-v0.2.6"
 
 
 def config(model_name: str, **overrides):

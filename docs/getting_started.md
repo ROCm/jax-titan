@@ -95,8 +95,10 @@ pip install --no-deps -e third_party/jax-triton
 every new shell, run `source scripts/env.sh`.
 
 For MaxText models, install the `maxtext` extra from the repository root:
-MaxText 0.2.5 and the packages its model code imports. Naming the installed
-jax and jaxlib keeps pip from replacing the ones built above.
+MaxText 0.2.6 and the packages its model code imports. Naming the installed
+jax and jaxlib keeps pip from replacing the ones built above. In a
+venv that already has flax 0.12.12 from PyPI, run `pip uninstall flax` first:
+the extra pins a later commit of the same version, which pip would skip.
 
 ```bash
 pip install -e ".[maxtext]" "jax==$(python -c 'import jax; print(jax.__version__)')" \
