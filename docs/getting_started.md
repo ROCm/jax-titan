@@ -142,6 +142,15 @@ settings. Generating text and caching conversations to fine-tune on need the
 the tokenizer and image files, and a checkpoint in the published layout, such
 as a snapshot of `CohereLabs/command-a-plus-05-2026-bf16`.
 
+JAX-Titan's own Qwen3-30B-A3B (`--model=qwen3-30b-a3b`) needs none of these
+either. Its test against transformers' model runs when `torch` and a
+`transformers` with `qwen3_moe` are installed, and is skipped otherwise. It
+trains on a token file of Qwen3's tokenizer, which
+`python -m jax_titan.data.text --tokenizer=DIR --name=qwen3` writes from a
+directory with the published tokenizer, and `--init_from` takes a checkpoint
+in the published layout, such as a snapshot of
+`Qwen/Qwen3-30B-A3B-Thinking-2507`.
+
 ## 5. Runs
 
 The node is shared, so check it is idle on the host first:
@@ -276,10 +285,19 @@ HIP_VISIBLE_DEVICES=0 python -m jax_titan.models.ideogram.generate --checkpoint=
 # and fine-tunes the published weights on conversations.
 HIP_VISIBLE_DEVICES=0,1,2,3 python -m jax_titan.models.command_a.generate --checkpoint=$CKPT \
   --prompt="What is in this image?" --image=docs/images/ideogram4_retriever.jpg
+
+# JAX-Titan's own Qwen3-30B-A3B (30.53B) on WikiText-103 in Qwen3's tokens,
+# with FSDP over all GPUs and no pipeline; docs/recipes/qwen3_30b_a3b.md has
+# the recipe, which also starts from the published weights.
+XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" python -m jax_titan.trainer.train \
+  --model=qwen3-30b-a3b \
+  --microbatches=1 --microbatch_size=32 --seq_len=2048 --steps=30 \
+  --data=${JAX_TITAN_ROOT}/data/wikitext103_train.qwen3.bin \
+  --eval_data=${JAX_TITAN_ROOT}/data/wikitext103_validation.qwen3.bin
 ```
 
 `--model_overrides` takes a JSON object of MaxText config, FLUX.1 transformer,
-Ideogram 4 or Command A+ config settings, for example
+Ideogram 4, Command A+ or Qwen3-30B-A3B config settings, for example
 `'{"base_num_decoder_layers": 4}'` for a 4-layer MaxText model. MaxText's
 `mistral-7b` config takes `'{"rope_max_timescale": 10000}'` to match the
 published Mistral 7B v0.1 weights ([adapters/maxtext.md](adapters/maxtext.md)).

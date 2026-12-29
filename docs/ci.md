@@ -91,8 +91,9 @@ When a test fails in CI and passes locally, two things can differ:
 
 - **Skipped tests.** The MaxText and MaxDiffusion tests are skipped where
   those packages are not installed, and they run in CI. Ideogram 4's
-  comparisons with diffusers', transformers' and the Ideogram branch's models
-  and Command A+'s comparisons with transformers' model and processor are
+  comparisons with diffusers', transformers' and the Ideogram branch's models,
+  Command A+'s comparisons with transformers' model and processor and
+  Qwen3-30B-A3B's comparison with transformers' model are
   skipped in CI: they are CPU tests, and the CPU job has neither `torch` nor
   that branch. They run only where these are installed. pytest ends with a
   line for every skipped test and its reason.

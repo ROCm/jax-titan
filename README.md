@@ -78,6 +78,12 @@ This is the target design; [What works](#what-works) lists what runs today.
   embedding frozen, and trains reduced sizes of the model from random weights
   with data parallelism or FSDP
   ([docs/recipes/command_a_plus.md](docs/recipes/command_a_plus.md)).
+- Qwen3-30B-A3B, the Qwen team's sparse mixture-of-experts language model, as
+  JAX-Titan's own model, written after transformers' implementation and
+  matching it in logits, loss and gradients. `--model=qwen3-30b-a3b` trains
+  its 30.53B parameters with FSDP on 8 GPUs, from random weights or from the
+  published ones, which give PyTorch's loss
+  ([docs/recipes/qwen3_30b_a3b.md](docs/recipes/qwen3_30b_a3b.md)).
 - Operator providers chosen per op with `--ops`: ROCm TE fused attention and
   GEMMs, JAX-AITER flash attention, RMSNorm, SiLU-and-mul and GEMMs,
   AITER's Triton RMSNorm, SiLU-and-mul and RoPE and a gfx950 Gluon GEMM through
@@ -198,7 +204,7 @@ JAX-Titan on AMD's SPUR cluster.
 |---|---|
 | `jax_titan/mpmd` | Topology, Shardy MPMD config and pipelined train steps |
 | `jax_titan/parallel` | A run's parallelism from its flags (the degrees, the stages and the device meshes), and DP, FSDP and TP shardings from logical parameter axes |
-| `jax_titan/models` | Llama 3 and Ideogram 4, with parameters grouped by pipeline stage; FLUX.1's denoiser; Ideogram 4's text encoder, autoencoder, published-weights reader and generation; Command A+ with its vision tower and generation; and the models of MaxText, MaxDiffusion, transformers and diffusers, each called whole, with the stages of MaxDiffusion's Ideogram branch (`adapters/`) |
+| `jax_titan/models` | Llama 3 and Ideogram 4, with parameters grouped by pipeline stage; FLUX.1's denoiser; Ideogram 4's text encoder, autoencoder, published-weights reader and generation; Command A+ with its vision tower and generation; Qwen3-30B-A3B; and the models of MaxText, MaxDiffusion, transformers and diffusers, each called whole, with the stages of MaxDiffusion's Ideogram branch (`adapters/`) |
 | `jax_titan/ops` | Semantic operators: per-op provider policy, native JAX, ROCm TE, JAX-AITER and JAX-Triton (Triton and Gluon) providers, and the conformance harness |
 | `jax_titan/data` | Llama 3's tokenizer and a published model's, and pretokenized text sampling; Megatron's indexed datasets in Megatron-core's sample order; the cache of Ideogram 4's image tokens and text features; Command A+'s chat template, tokenizer and image tiles, and its cache of conversations |
 | `jax_titan/trainer` | Training entry point (`python -m jax_titan.trainer.train`) and Orbax checkpoints |
@@ -207,7 +213,7 @@ JAX-Titan on AMD's SPUR cluster.
 | `jax_titan/tuning` | hipBLASLt kernel selection for the GEMMs a program runs on ROCm: capture, sweep, override file and its checks; new kernels with TensileLite |
 | `jax_titan/mlperf` | MLPerf Training: the benchmarks' contracts, MLLOG from the trainer's records, the trial runner and its configs |
 | `examples/` | MPMD spike, parity checks, an example caption for Ideogram 4 and example conversations for Command A+ |
-| `tests/` | CPU tests: schedules and layouts against `jax.jit`, checkpoint resume, MaxText, MaxDiffusion, Ideogram 4, Command A+ and FLUX.1 models, the comparison of runs |
+| `tests/` | CPU tests: schedules and layouts against `jax.jit`, checkpoint resume, MaxText, MaxDiffusion, Ideogram 4, Command A+, Qwen3-30B-A3B and FLUX.1 models, the comparison of runs |
 | `scripts/` | Container, build, environment, GPU-availability and post-run cleanup scripts |
 | `.cursor/skills/`, `.claude/skills/` | Agent skills for Cursor and Claude Code (identical copies): coding rules, upstream debugging, and running and cleaning up training jobs |
 | `third_party/patches/` | jaxlib and MaxDiffusion patches |

@@ -138,6 +138,15 @@ for a later comparison: do not import from it or edit it.
   `load_stages` reads its checkpoint stage by stage onto several, a run of
   layers on each, with the transposing and casting done on the device, and
   generation runs over these stages.
+- **Qwen3-30B-A3B:** `models/qwen3_moe.py` is JAX-Titan's own model, written
+  after transformers' `qwen3_moe`: Qwen3 with a sparse mixture of experts, as
+  one stage with DP or FSDP on token windows (`--model=qwen3-30b-a3b`). Its
+  parameters are the published checkpoint's, with kernels as [in, out] and
+  layers and experts stacked; `params_from_tensors` and `tensors_from_params`
+  map both ways, so keep them inverse, and `place` reads the published
+  weights straight onto their shardings. Every token goes through every
+  expert, weighted by zero outside its router's choice. Compute its rotary
+  tables on the host, in transformers' fp32 arithmetic.
 - **Frozen parameters:** a staged model may train part of its parameters:
   `is_frozen(path)` names the rest (Command A+'s `freeze`). The layouts of
   `trainer/layout.py` keep frozen parameters out of the trained state, in
@@ -189,9 +198,9 @@ for a later comparison: do not import from it or edit it.
   adapter, with the patches) installed, so the adapter tests run there; the
   GPU job also installs the `transformers` and `diffusers` extras with
   PyTorch's CPU build. The CPU job has neither `torch` nor MaxDiffusion's
-  Ideogram branch, so Ideogram 4's and Command A+'s comparisons with other
-  implementations, which are CPU tests, run only locally: run them after
-  changing one of these models.
+  Ideogram branch, so Ideogram 4's, Command A+'s and Qwen3-30B-A3B's
+  comparisons with other implementations, which are CPU tests, run only
+  locally: run them after changing one of these models.
 - Mark a test that needs a GPU `gpu`, or `gpu(n)` for n GPUs.
   `python -m pytest tests/` never runs it; `python -m pytest tests/ --gpus=N`
   runs only the `gpu` tests, with JAX on ROCm, and skips those that need more
@@ -254,6 +263,15 @@ for a later comparison: do not import from it or edit it.
   fine-tuning from a cache of conversations to generated answers.
   `tests/command_a_checkpoint.py` writes a checkpoint in the published layout
   at toy size.
+- `tests/test_qwen3_moe.py` checks `models/qwen3_moe.py` against
+  transformers' model in logits, loss and gradients (skipped without `torch`
+  and a `transformers` with `qwen3_moe`), its routing against each token's
+  experts one by one, FSDP against data parallelism, a resumed run, and a
+  start from a checkpoint in the published layout and from saved parameters.
+  As Command A+'s tests do, it holds the loss and gradient norm of the test
+  model as recorded on CPU, which a `gpu` test repeats on ROCm, and pins the
+  checkpoint layout by a digest: record new ones only while the comparison
+  with transformers passes.
 - A performance claim needs a GPU run on an idle node against the
   no-pipeline baseline from the same stack (see `jax_titan_training`), with
   its JSONL in `docs/results/<date>/`.

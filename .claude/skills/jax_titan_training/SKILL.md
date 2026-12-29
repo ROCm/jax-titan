@@ -110,6 +110,12 @@ XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" timeout -s KILL 1800 python -m jax_titan.t
 ... --model=command-a-plus --pipeline_parallel=4 --microbatches=4 \
   --microbatch_size=2 --lr=1e-5 --data=$CACHE --init_from=$CKPT \
   --freeze=experts,embed --save_params=$OUT ...
+
+# JAX-Titan's own Qwen3-30B-A3B (30.53B) on token windows of Qwen3's
+# tokenizer, with FSDP (docs/recipes/qwen3_30b_a3b.md); --init_from takes the
+# published weights.
+... --model=qwen3-30b-a3b --microbatches=1 --microbatch_size=32 \
+  --data=$JAX_TITAN_ROOT/data/wikitext103_train.qwen3.bin ...
 ```
 
 Layout flags: the degrees multiply to the GPUs of the run, and FSDP takes
@@ -142,7 +148,7 @@ and gradients are reduced per microbatch; `--stage_layers` counts their
 layers or blocks, and `--model_overrides` takes JSON config overrides.
 `command-a-plus` is one stage, or more with `--freeze=embed`. Any other
 `maxtext:`, `maxdiffusion:`, `transformers:` or `diffusers:` model, and
-`flux-dev` and `flux-schnell`, has no pipeline: it trains with FSDP (no
+`flux-dev`, `flux-schnell` and `qwen3-30b-a3b`, has no pipeline: it trains with FSDP (no
 flag) or `--data_parallel`, a language model on token files of its own
 tokenizer (`--data` and `--eval_data` default to Llama 3's).
 
