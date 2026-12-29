@@ -340,8 +340,9 @@ def test_the_file_export_is_atomrls_and_served_over_http(shared, tmp_path):
   assert served == json.loads((tmp_path / "model.safetensors.index.json").read_text())
 
   name = sorted(want)[0]
-  only = shared.export_state_dict_safetensors(str(tmp_path / "one"), include_names=[name])
-  assert (only["num_params"], only["num_shards"]) == (1, 1)
+  only = shared.export_state_dict_safetensors(str(tmp_path / "one"), include_names=[name],
+                                              publish_http=False)
+  assert (only["num_params"], only["num_shards"], only["weight_url"]) == (1, 1, "")
   assert list(weights.read(tmp_path / "one")) == [name]
 
 
@@ -382,11 +383,40 @@ def test_checkpoints_restore_the_policy_and_return_the_step(fresh, tmp_path):
   assert fresh.policy.step == 1
   jax.tree.map(np.testing.assert_array_equal, jax.device_get(fresh.policy.params), saved)
 
-  for step in (2, 3):
+  for step in (2, 3, 4):
     (root / f"global_step_{step}" / "actor").mkdir(parents=True)
-  assert fresh.prune_checkpoints(str(root), 2) == [str(root / "global_step_1")]
+  # Step 4's save crashed: it goes first, and does not count among the two kept.
+  assert fresh.prune_checkpoints(str(root), 2, discard_step=4) == [
+      str(root / "global_step_4"), str(root / "global_step_1")]
+  assert fresh.prune_checkpoints(str(root), 1) == [str(root / "global_step_2")]
   with pytest.raises(FileNotFoundError, match="no JAX actor checkpoint"):
-    fresh.load_checkpoint(str(root / "global_step_2" / "actor"))
+    fresh.load_checkpoint(str(root / "global_step_3" / "actor"))
+
+
+def test_atomrls_controller_saves_and_resumes_the_actor(fresh, tmp_path):
+  """AtomRL's checkpoint callback saves a step through the actor, and its
+  trainer resumes from it, which it refuses unless what the save returned
+  agrees with the actor's `get_checkpoint_commit`."""
+  from atomrl.core.config import AtomRLConfig  # pylint: disable=g-import-not-at-top
+  from atomrl.trainer.callbacks import CheckpointCallback  # pylint: disable=g-import-not-at-top
+  from atomrl.trainer.rl_trainer import RLTrainer  # pylint: disable=g-import-not-at-top
+
+  class Group:
+    """AtomRL's worker group, over the actor in this process."""
+
+    def execute_all_sync(self, method, *args, **kwargs):
+      return [getattr(fresh, method)(*args, **kwargs)]
+
+  config = AtomRLConfig()
+  config.checkpointing.checkpoint_dir = str(tmp_path)
+  trainer = object.__new__(RLTrainer)
+  trainer.__dict__.update(config=config, _actor_wg=Group(), _rollout_weight_version=0)
+  callback = CheckpointCallback(str(tmp_path), save_interval=1, save_total_limit=1)
+  for step in (1, 2):
+    callback._save_ray_controller_checkpoint(trainer, step, {})  # pylint: disable=protected-access
+  assert [p.name for p in tmp_path.glob("global_step_*")] == ["global_step_2"]
+  trainer._try_resume_ray_checkpoint()  # pylint: disable=protected-access
+  assert trainer._resume_step == 2  # pylint: disable=protected-access
 
 
 def test_what_the_jax_actor_refuses(shared, model_dir):

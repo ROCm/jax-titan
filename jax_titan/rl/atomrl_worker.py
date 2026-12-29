@@ -84,7 +84,7 @@ logger = logging.getLogger(__name__)
 # The ROCm/ATOM commit whose AtomRL CI tests this actor against: its trainer
 # contract (atomrl/architecture/abc/worker_roles.py) and its controller's checks
 # of a configuration.
-ATOMRL_COMMIT = "de17af49f127480274b01b89aa7baaf8f7a4543e"
+ATOMRL_COMMIT = "848229b38cb4e1f671e329b3d4e4cb798774b41e"
 OPTIONS = ("maxtext_model", "load_parameters_path", "random_init", "maxtext_overrides", "model",
            "compute_dtype", "ops", "quantization", "quantization_include", "quantization_exclude",
            "fsdp", "schedule", "reference_dtype", "hf_config_path", "export_dtype", "policy_loss",
@@ -586,9 +586,13 @@ class JaxActorWorker:
     the process's."""
     return True
 
-  def free_cached_memory(self) -> dict[str, float]:
-    """XLA's allocator keeps its pool: what a colocated engine may use is what
-    JAX did not take (`XLA_PYTHON_CLIENT_MEM_FRACTION`)."""
+  def free_cached_memory(self, need_free_bytes: float | None = None, drain: bool = False,
+                         release_runtime_caches: bool = False,
+                         wait: bool = True) -> dict[str, float]:
+    """XLA's allocator keeps its pool, so there is nothing to release or to
+    wait for: what a colocated engine may use is what JAX did not take
+    (`XLA_PYTHON_CLIENT_MEM_FRACTION`)."""
+    del need_free_bytes, drain, release_runtime_caches, wait
     reserved = self._device_memory()["reserved_bytes"] if self.policy is not None else 0.0
     return {"reserved_before_bytes": reserved, "reserved_after_bytes": reserved}
 
@@ -632,10 +636,11 @@ class JaxActorWorker:
     return {name: to_torch(value) for name, value in self._hf_tensors()}
 
   def export_state_dict_safetensors(self, sync_dir: str, max_shard_bytes: int = 4 << 30,
-                                    include_names: list[str] | None = None) -> dict[str, Any]:
+                                    include_names: list[str] | None = None,
+                                    publish_http: bool = True) -> dict[str, Any]:
     """Writes the weights into `sync_dir` as AtomRL's actor does (its file sync,
-    and the fallback of its CUDA IPC sync), and serves the directory over HTTP
-    for rollout replicas on other nodes."""
+    and the fallback of its CUDA IPC sync), and with `publish_http` serves the
+    directory over HTTP for rollout replicas on other nodes."""
     from jax_titan.rl import hf  # pylint: disable=g-import-not-at-top
 
     self._require_policy("export_state_dict_safetensors")
@@ -651,7 +656,7 @@ class JaxActorWorker:
     directory = pathlib.Path(sync_dir)
     files = hf.write_safetensors(directory, counted(), int(max_shard_bytes))
     return {"writer": True, "num_params": count, "total_bytes": total, "num_shards": len(files),
-            "weight_url": self._serve(directory)}
+            "weight_url": self._serve(directory) if publish_http else ""}
 
   def _serve(self, directory: pathlib.Path) -> str:
     import http.server  # pylint: disable=g-import-not-at-top
@@ -791,6 +796,11 @@ class JaxActorWorker:
          "model": options.get("model")}))
     return True
 
+  def get_checkpoint_commit(self, local_path: str) -> None:
+    """None: a save writes no commit file, which its True tells the controller,
+    so a resume has none to compare with the checkpoint's manifest."""
+    del local_path
+
   def load_checkpoint(self, local_path: str) -> int:
     """Reads what `save_checkpoint` wrote and returns its global step."""
     self._require_policy("load_checkpoint")
@@ -801,19 +811,22 @@ class JaxActorWorker:
     self.policy.restore(path / "policy")
     return int(json.loads(meta.read_text())["global_step"])
 
-  def prune_checkpoints(self, checkpoint_root: str, max_to_keep: int) -> list[str]:
-    """Removes all but the newest `max_to_keep` `global_step_N` directories."""
+  def prune_checkpoints(self, checkpoint_root: str, max_to_keep: int,
+                        discard_step: int | None = None) -> list[str]:
+    """Removes all but the newest `max_to_keep` `global_step_N` directories, not
+    counting that of `discard_step`, left by a save that crashed, which goes
+    first."""
     root = pathlib.Path(checkpoint_root)
     if self.rank != 0 or not root.is_dir():
       return []
     steps = sorted((int(m.group(1)), child) for child in root.iterdir()
                    if child.is_dir() and (m := re.fullmatch(r"global_step_(\d+)", child.name)))
-    removed = []
-    while len(steps) > max(0, int(max_to_keep)):
-      _, old = steps.pop(0)
-      shutil.rmtree(old)
-      removed.append(str(old))
-    return removed
+    kept = [child for step, child in steps if step != discard_step]
+    removed = [child for step, child in steps if step == discard_step]
+    removed += kept[:max(0, len(kept) - max(0, int(max_to_keep)))]
+    for child in removed:
+      shutil.rmtree(child)
+    return [str(child) for child in removed]
 
   def cleanup(self) -> None:
     self.weight_sync_close()
