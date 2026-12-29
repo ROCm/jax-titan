@@ -86,15 +86,18 @@ names the model has, and so does a region without a linear layer.
 
 Each recipe on each backend, in the parallel strategies that Llama has trained with on GPUs:
 
-| Strategy | `fp8` on `xla` | `fp8_delayed` on `xla` | `mxfp8` on `xla` | `mxfp4` on `xla` | `fp8` on `te` | `fp8_delayed` on `te` | `mxfp8` on `te` |
-|---|---|---|---|---|---|---|---|
-| DP (`--data_parallel`) | yes | yes | yes | yes | yes | yes | yes |
-| FSDP (no flag) | yes | yes | yes | yes | no | yes | yes |
-| TP + DP (`--tensor_parallel` with `--data_parallel`) | yes | yes | yes | yes | yes | yes | yes |
-| PP + DP (`--pipeline_parallel` with `--data_parallel`) | yes | no | yes | yes | yes, with `--per_device=shard_map` | no | yes, with `--per_device=shard_map` |
+| Strategy | `fp8` on `xla` | `fp8_delayed` on `xla` | `mxfp8` on `xla` | `mxfp4` on `xla` | `fp8` on `te` | `fp8_delayed` on `te` | `mxfp8` on `te` | `mxfp4` on `aiter` |
+|---|---|---|---|---|---|---|---|---|
+| DP (`--data_parallel`) | yes | yes | yes | yes | yes | yes | yes | yes |
+| FSDP (no flag) | yes | yes | yes | yes | no | yes | yes | no |
+| TP + DP (`--tensor_parallel` with `--data_parallel`) | yes | yes | yes | yes | yes | yes | yes | not run |
+| PP + DP (`--pipeline_parallel` with `--data_parallel`) | yes | no | yes | yes | yes, with `--per_device=shard_map` | no | yes, with `--per_device=shard_map` | not run |
 
-`te` has no `mxfp4`: with it, the run stops while the step is traced. JAX-AITER takes no recipe,
-since its MXFP4 GEMM gives wrong output.
+`te` has no `mxfp4`: with it, the run stops while the step is traced. `aiter` (JAX-AITER) has
+`mxfp4` alone, and is refused with FSDP, where JAX-AITER partitions the GEMMs of Llama's MLP
+wrongly. Its GEMMs need dimensions that are multiples of 256, and sequences of a multiple of 256
+tokens. On Llama 3.1 8B its training steps are slower than BF16's
+([pipelines.md](pipelines.md#mxfp4-gemms-of-jax-aiter-2026-12-29-4x-mi355x)).
 
 ## Requirements and pitfalls
 

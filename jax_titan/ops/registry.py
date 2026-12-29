@@ -31,7 +31,7 @@ _REPLACED = {
     "xla_mxfp4": "write --quantization=mxfp4",
     "te_fp8": "write --quantization=fp8 --ops=linear=te,swiglu=te",
     "te_mxfp8": "write --quantization=mxfp8 --ops=linear=te,swiglu=te",
-    "aiter_mxfp4": "its output is wrong, and it is not registered",
+    "aiter_mxfp4": "write --quantization=mxfp4 --ops=linear=aiter,swiglu=aiter",
 }
 
 

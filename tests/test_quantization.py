@@ -144,6 +144,15 @@ def test_fp8_on_te_is_refused_with_fsdp():
   _layout("--quantization=mxfp8", "--ops=linear=te,swiglu=te")
 
 
+def test_mxfp4_on_aiter_is_refused_with_fsdp():
+  with pytest.raises(NotImplementedError, match="--quantization=mxfp4 on aiter is wrong with FSDP"):
+    _layout("--quantization=mxfp4", "--ops=linear=aiter,swiglu=aiter")
+  with pytest.raises(NotImplementedError, match="--quantization=mxfp4 on aiter is wrong with FSDP"):
+    _layout("--quantization=mxfp4", "--ops=stage1.linear=aiter:xla", "--num_stages=2")
+  _layout("--quantization=mxfp4", "--ops=linear=aiter,swiglu=aiter", "--data_parallel=8")
+  _layout("--quantization=mxfp4")
+
+
 def test_models_of_other_repositories_are_refused():
   with pytest.raises(NotImplementedError, match="runs its own linear layers"):
     _layout("--model=maxtext:llama2-7b", "--quantization=fp8")

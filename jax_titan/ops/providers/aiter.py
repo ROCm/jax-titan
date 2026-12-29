@@ -1,19 +1,18 @@
 """JAX-AITER ops, from the third_party/jax-aiter submodule.
 
 `bf16()` gives flash attention, RMSNorm, the SiLU-and-mul of `swiglu` and BF16
-GEMMs. `mxfp4()` gives MXFP4 GEMMs for `linear` and the three in `swiglu`,
-whose output is wrong (docs/pipelines.md), so `jax_titan.ops` registers it for
-no recipe.
+GEMMs. `mxfp4()` gives MXFP4 GEMMs for `linear` and the three in `swiglu`, for
+the recipe `mxfp4`.
 AITER GEMMs compute A @ B^T, so weights [in, out] are transposed per call.
 """
 
+import os
 import sys
 
 import jax
 import jax.numpy as jnp
 from jax_aiter.activation import silu_and_mul
 from jax_aiter.gemm import gemm
-from jax_aiter.gemm_fp4 import gemm_fp4_bf16
 from jax_aiter.mha import flash_attn_func
 from jax_aiter.rmsnorm import rms_norm as aiter_rms_norm
 
@@ -126,11 +125,39 @@ def bf16():
   }
 
 
+def _mxfp4_supports(x, *ws):
+  """The kernels return NaN or garbage where they sum over a dimension that is
+  not a multiple of 256: the inputs in the output, the outputs in the gradient
+  of `x` and the tokens in that of the weight. Each device holds whole
+  sequences, so sequences of a multiple of 256 tokens keep its tokens a
+  multiple of 256 however the batch is split."""
+  reason = _gemm_supports(256, 256)(x, *ws)
+  tokens = x.shape[-2] if x.ndim > 1 else 1
+  if reason is None and tokens % 256:
+    reason = f"needs sequences of a multiple of 256 tokens, not {tokens}"
+  return reason
+
+
+# What JAX-AITER's MXFP4 module reads when it is imported. By default it shuffles
+# a weight for the kernel twice in a GEMM that is not partitioned, and it takes a
+# Hadamard transform of the gradient alone, without that of the operand it
+# multiplies, which would undo it. The recipe has no such transform.
+_MXFP4_SETTINGS = {"JA_FP4_PACK_GATEUP_AG": "0", "JA_FP4_HADAMARD_PASSES": "none"}
+
+
 def mxfp4():
   _require_gpu()
+  module = "jax_aiter.gemm_fp4.gemm_fp4"
+  if module in sys.modules and any(os.environ.get(k) != v for k, v in _MXFP4_SETTINGS.items()):
+    raise RuntimeError(
+        f"{module} was imported before the aiter backend could set "
+        f"{', '.join(f'{k}={v}' for k, v in _MXFP4_SETTINGS.items())}, without which its "
+        "MXFP4 GEMMs are wrong: set them in the environment of the process")
+  os.environ.update(_MXFP4_SETTINGS)
+  from jax_aiter.gemm_fp4 import gemm_fp4_bf16  # pylint: disable=g-import-not-at-top
+
   linear = _gemm(gemm_fp4_bf16)
   return {
-      "linear": Impl(linear, "AITER MXFP4 ASM GEMM", _gemm_supports(256, 32)),
-      "swiglu": Impl(_swiglu(linear), "AITER MXFP4 ASM GEMMs and SiLU-and-mul",
-                     _gemm_supports(256, 32)),
+      "linear": Impl(linear, "AITER MXFP4 ASM GEMM", _mxfp4_supports),
+      "swiglu": Impl(_swiglu(linear), "AITER MXFP4 ASM GEMMs and SiLU-and-mul", _mxfp4_supports),
   }
