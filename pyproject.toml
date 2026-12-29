@@ -9,7 +9,7 @@ description = "A JAX-native MPMD training framework"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}
-# JAX-Titan also needs the patched jax/jaxlib/ROCm wheels and Shardy's
+# JAX-Titan also needs the patched jax/jaxlib/ROCm v0.12.2 wheels and Shardy's
 # `shardy-mpmd` JAX package; see docs/getting_started.md.
 dependencies = [
     "absl-py",
@@ -19,6 +19,7 @@ dependencies = [
     "optax",
     "orbax-checkpoint",
     "pyarrow",
+    "scipy",
     "tiktoken",
     "typing_extensions",
 ]

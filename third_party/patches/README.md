@@ -5,25 +5,30 @@ land upstream.
 
 | Patch | Applies to | Change | Upstream |
 |---|---|---|---|
-| `jaxlib-ifrt-ir-on-pjrt.patch` | jax-ml/jax | Compile IFRT IR MPMD programs on PJRT-backed IFRT clients | |
-| `shardy-mpmd-oss-mlir-import.patch` | openxla/shardy | Import MLIR from JAX in the MPMD JAX API | |
-| `shardy-mpmd-parse-partitioning-options.patch` | openxla/shardy | Pass every boolean MPMD partitioning option to the partitioner. jaxlib dropped five of them silently, including `mpmd_merge_inferred_after_scheduling` | |
+| `jaxlib-ifrt-ir-on-pjrt.patch` | jax-ml/jax | Compile IFRT IR MPMD programs on PJRT-backed IFRT clients | [jax-ml/jax#42394](https://github.com/jax-ml/jax/pull/42394), open |
 | `maxdiffusion-optional-torch.patch` | AI-Hypercomputer/maxdiffusion | Import the PyTorch weight converter only when loading PyTorch weights, so Flax models import without PyTorch | |
 | `maxdiffusion-flux1-guidance-embedding.patch` | AI-Hypercomputer/maxdiffusion | FLUX.1 with guidance (FLUX.1-dev): project timestep and guidance to sinusoids once, as before the FLUX.2 Klein change `64450df4`, instead of twice | |
 
-jaxlib compiles Shardy's MPMD partitioner from the Shardy source tree, so
-`scripts/build_jax_rocm.sh` builds against the patched `shardy` worktree
-instead of the archive XLA pins.
+The jaxlib patch applies to the revision of `scripts/setup_sources.sh`, the
+branch `rocm-jaxlib-v0.12.2` of ROCm/jax.
 
-CI runs the tests on wheels built with the jaxlib and Shardy patches. After
-changing one of them, or a revision in `scripts/setup_sources.sh`, publish new
+CI runs the tests on wheels built with the jaxlib patch. After changing it, or
+a revision in `scripts/setup_sources.sh`, publish new
 wheels ([docs/ci.md](../../docs/ci.md#new-wheels)), or CI keeps testing the
 old build. The MaxDiffusion patches need no such step: every CI run applies
 them to a new checkout.
 
-The XLA patch that accepted the ROCm platform in the IFRT IR atom program
-passes is gone: it landed upstream as
-[openxla/xla#52290](https://github.com/openxla/xla/pull/52290) (`dfca2c9`).
+Patches that landed upstream and are gone from here, all in the revisions JAX
+v0.12.2 pins:
+
+- XLA: accept the ROCm platform in the IFRT IR atom program passes,
+  [openxla/xla#52290](https://github.com/openxla/xla/pull/52290) (`dfca2c9`).
+- Shardy: pass every boolean MPMD partitioning option to the partitioner,
+  [openxla/shardy#1821](https://github.com/openxla/shardy/pull/1821)
+  (`330568b6`).
+- Shardy: import MLIR from JAX in the MPMD JAX API,
+  [openxla/shardy#1822](https://github.com/openxla/shardy/pull/1822)
+  (`449ee45d`).
 
 The MaxDiffusion patches apply to the pinned commit `821afc36`. Since
 `64450df4`, FLUX.1-dev embeds its timestep and guidance twice, and its forward

@@ -160,18 +160,16 @@ compiled = mpmd.jit(
 
 ## Requirements
 
-JAX-Titan needs small patches to jaxlib and Shardy, kept in
-[third_party/patches](third_party/patches):
+JAX-Titan runs on JAX v0.12.2, built from the `rocm-jaxlib-v0.12.2` branches of
+[ROCm/jax](https://github.com/ROCm/jax/tree/rocm-jaxlib-v0.12.2) and
+[ROCm/xla](https://github.com/ROCm/xla/tree/rocm-jaxlib-v0.12.2), with one
+small patch to jaxlib, kept in [third_party/patches](third_party/patches): it
+compiles IFRT IR MPMD programs on PJRT-backed IFRT clients. Upstream jaxlib
+only compiles them through Pathways
+([jax-ml/jax#42394](https://github.com/jax-ml/jax/pull/42394) is open).
 
-- **jaxlib:** compile IFRT IR MPMD programs on PJRT-backed IFRT clients.
-  Upstream jaxlib only compiles them through Pathways.
-- **Shardy MPMD:** an import fix for open-source builds, and passing every
-  partitioning option to the partitioner (jaxlib dropped five, including the
-  one that keeps 1F1B in order).
-
-XLA needs no patch: ROCm support in the IFRT IR atom-program passes landed as
-[openxla/xla#52290](https://github.com/openxla/xla/pull/52290) (`dfca2c9`), so
-build against XLA `main` at or after that commit.
+XLA and Shardy need no patch: the fixes JAX-Titan needs are upstream and in the
+revisions those branches pin.
 
 The optional MaxDiffusion models need two MaxDiffusion patches, kept
 there too: one imports PyTorch only to load PyTorch weights, and one fixes
@@ -212,7 +210,7 @@ JAX-Titan on AMD's SPUR cluster.
 | `tests/` | CPU tests: schedules and layouts against `jax.jit`, checkpoint resume, MaxText, MaxDiffusion, Ideogram 4, Command A+ and FLUX.1 models, the comparison of runs |
 | `scripts/` | Container, build, environment, GPU-availability and post-run cleanup scripts |
 | `.cursor/skills/`, `.claude/skills/` | Agent skills for Cursor and Claude Code (identical copies): coding rules, upstream debugging, and running and cleaning up training jobs |
-| `third_party/patches/` | jaxlib, Shardy and MaxDiffusion patches |
+| `third_party/patches/` | jaxlib and MaxDiffusion patches |
 | `third_party/jaxpp/` | The earlier JaxPP project, kept as-is for a later comparison |
 | `third_party/jax-aiter/`, `third_party/jax-triton/`, `third_party/gfx950-gluon-tutorials/` | JAX-AITER, JAX-Triton and the gfx950 Gluon GEMMs (git submodules), for the operator providers |
 
@@ -242,5 +240,5 @@ and two directories keep the Apache License 2.0:
 
 - `third_party/jaxpp/`: the original JaxPP project, with its own `LICENSE` and
   file headers.
-- `third_party/patches/`: patches to jax, Shardy and MaxDiffusion, which are
+- `third_party/patches/`: patches to jax and MaxDiffusion, which are
   Apache-2.0 projects. See [third_party/patches/README.md](third_party/patches/README.md).

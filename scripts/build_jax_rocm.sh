@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# Builds the jax, jaxlib, jax-rocm-plugin and jax-rocm-pjrt wheels from source,
-# following the "Building jax-ml/jax:main against openxla/xla:main" recipe on
-# the ROCm/xla rocm-dev-infra branch. Run inside the TheRock container.
+# Builds the jax, jaxlib, jax-rocm-plugin and jax-rocm-pjrt wheels from the trees
+# of scripts/setup_sources.sh, following the "Building jax-ml/jax:main against
+# openxla/xla:main" recipe on the ROCm/xla rocm-dev-infra branch. Run inside the
+# TheRock container.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 JAX_TITAN_ROOT=${JAX_TITAN_ROOT:-$(dirname "${REPO}")/.jax_titan}
 JAX_SRC=${JAX_SRC:-${JAX_TITAN_ROOT}/src/jax}
 XLA_SRC=${XLA_SRC:-${JAX_TITAN_ROOT}/src/xla}
-# Must be the Shardy commit pinned by XLA, with the Shardy patches applied.
-SHARDY_SRC=${SHARDY_SRC:-${JAX_TITAN_ROOT}/src/shardy}
 BAZEL_ROOT=${BAZEL_ROOT:-${JAX_TITAN_ROOT}/bazel}
 AMDGPU_TARGETS=${AMDGPU_TARGETS:-gfx950}
 WHEELS=${WHEELS:-jax,jaxlib,jax-rocm-plugin,jax-rocm-pjrt}
@@ -35,7 +34,6 @@ python3 build/build.py build \
   --rocm_amdgpu_targets="${AMDGPU_TARGETS}" \
   --rocm_version=10 \
   --bazel_options=--override_module=xla="${XLA_SRC}" \
-  --bazel_options=--override_repository=shardy="${SHARDY_SRC}" \
   --bazel_options=--config=rocm_clang_hermetic \
   --bazel_options=--repo_env=ROCM_PATH= \
   --bazel_options=--repo_env=ROCM_DISTRO_URL="${ROCM_DISTRO_URL}" \

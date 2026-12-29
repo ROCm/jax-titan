@@ -144,7 +144,7 @@ else
     source $VENV/bin/activate
     pip install -q $DIST/jax-*.whl $DIST/jaxlib-*.whl
     pip install -q --no-deps $DIST/jax_rocm10_plugin-*.whl $DIST/jax_rocm10_pjrt-*.whl
-    pip install -q optax tiktoken pyarrow jaxtyping absl-py immutabledict typing_extensions chex orbax-checkpoint pytest
+    pip install -q optax scipy tiktoken pyarrow jaxtyping absl-py immutabledict typing_extensions chex orbax-checkpoint pytest
     pip install -q --no-deps -e $JAX_TITAN_ROOT/src/shardy/shardy/integrations/python/jax/mpmd
     touch $VENV/.jax_titan_ok" || die 5 "venv setup failed"
 fi

@@ -20,18 +20,25 @@ runs as your uid, so files keep their host owner.
 
 ## 2. Sources
 
-Create worktrees in `${JAX_TITAN_ROOT}/src` and apply the patches from
-`third_party/patches`:
+`scripts/setup_sources.sh` creates these trees in `${JAX_TITAN_ROOT}/src` and
+applies the jaxlib patch from `third_party/patches`:
 
 | Tree | Revision | Patch |
 |---|---|---|
-| `jax` | jax-ml/jax main (`6b39d495e5` was tested) | `jaxlib-ifrt-ir-on-pjrt.patch` |
-| `xla` | openxla/xla main at or after `dfca2c9`, which has the ROCm IFRT IR fix ([#52290](https://github.com/openxla/xla/pull/52290); `d23c30982a` was tested) | none |
-| `shardy` | the commit pinned in that XLA's `third_party/shardy/workspace.bzl` (`b6b99997`) | `shardy-mpmd-oss-mlir-import.patch`, `shardy-mpmd-parse-partitioning-options.patch` |
+| `jax` | ROCm/jax [`rocm-jaxlib-v0.12.2`](https://github.com/ROCm/jax/tree/rocm-jaxlib-v0.12.2) (`bf8427aeb2`): the tag `jax-v0.12.2` with XLA pinned to the tree below | `jaxlib-ifrt-ir-on-pjrt.patch` |
+| `xla` | ROCm/xla [`rocm-jaxlib-v0.12.2`](https://github.com/ROCm/xla/tree/rocm-jaxlib-v0.12.2) (`34f9aac6d4`): the XLA that `jax-v0.12.2` pins and three ROCm commits | none |
+| `shardy` | the commit pinned in that XLA's `third_party/shardy/workspace.bzl` (`b0fe9487`) | none |
 
-jax's `MODULE.bazel` can pin an older XLA than the fix; the build script
-overrides it with the `xla` tree, and the Shardy that XLA pins with the
-patched `shardy` tree.
+The build script builds against the `xla` tree, which is the commit jax's
+`MODULE.bazel` pins, so a change there is built. Shardy's C++ comes from XLA's
+own archive of the pinned commit; the `shardy` tree is where step 4 installs
+the MPMD Python package from.
+
+To move an existing `JAX_TITAN_ROOT` to new revisions, remove its `jax`, `xla`
+and `shardy` trees first (`git worktree remove --force` for a worktree): the
+script leaves a tree that exists as it is, and warns when it lacks the tested
+revision. Then build again and make a new `venv`. A second `JAX_TITAN_ROOT`
+keeps the old stack beside the new one.
 
 The operator providers JAX-AITER and JAX-Triton, and the Gluon GEMMs of
 gfx950-gluon-tutorials, are git submodules in `third_party/`, pinned to tested
@@ -69,7 +76,7 @@ source ${JAX_TITAN_ROOT}/venv/bin/activate
 D=${JAX_TITAN_ROOT}/src/jax/dist
 pip install $D/jax-*.whl $D/jaxlib-*.whl
 pip install --no-deps $D/jax_rocm10_plugin-*.whl $D/jax_rocm10_pjrt-*.whl
-pip install optax tiktoken pyarrow jaxtyping absl-py immutabledict typing_extensions chex
+pip install optax scipy tiktoken pyarrow jaxtyping absl-py immutabledict typing_extensions chex
 pip install --no-deps -e ${JAX_TITAN_ROOT}/src/shardy/shardy/integrations/python/jax/mpmd
 # Optional, for TE operators: the ROCm/maxtext nightly TE wheel of 2026-11-02
 # (TE 199f548960fa). It pins jax==0.12.0; --no-deps keeps the jax built above.

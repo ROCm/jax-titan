@@ -707,8 +707,8 @@ This section asks nothing new of the stack. Shardy MPMD provides the stages on t
 meshes, the calls of the microbatches, the schedules and the transfers; the reduction of gradients
 once per step is JAX-Titan's own, built on top from a copy of the parameters for each device
 (4.2.4). All of it has run through the trainer of `main`, with FSDP or with TP inside the stages
-([../pipelines.md](../pipelines.md)), on JAX, XLA and Shardy at fixed revisions with three patches
-to jaxlib and Shardy that are not upstream yet
+([../pipelines.md](../pipelines.md)), on JAX, XLA and Shardy at fixed revisions with one patch to
+jaxlib that is not upstream yet
 ([third_party/patches](../../third_party/patches/README.md)).
 
 ### 4.1 The flags

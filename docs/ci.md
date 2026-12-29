@@ -97,10 +97,10 @@ Every package CI installs has its version fixed in the repository:
 
 ### New wheels
 
-The wheels hold jaxlib and Shardy with the patches of
+The wheels hold jaxlib with the patch of
 [third_party/patches](../third_party/patches), built at the revisions of
-`scripts/setup_sources.sh`. After a change to one of those patches or
-revisions, CI keeps testing the old build until `WHEELS` names a new one:
+`scripts/setup_sources.sh`. After a change to that patch or a revision, CI
+keeps testing the old build until `WHEELS` names a new one:
 
 1. Build the wheels with `scripts/build_jax_rocm.sh`
    ([getting_started.md](getting_started.md#3-build)).
@@ -113,7 +113,7 @@ revisions, CI keeps testing the old build until `WHEELS` names a new one:
 
 ## Pitfalls
 
-- **Old wheels.** A change to a jaxlib or Shardy patch, or to a revision in
+- **Old wheels.** A change to a jaxlib patch, or to a revision in
   `scripts/setup_sources.sh`, passes CI untested until `WHEELS` names a build
   that has it.
 - **A package without a line.** pip installs a package that
