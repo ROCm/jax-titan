@@ -1,6 +1,6 @@
 # MaxText adapter
 
-`--model=maxtext:<name>` trains a model config of MaxText 0.2.5 with JAX-Titan's
+`--model=maxtext:<name>` trains a model config of MaxText 0.2.6 with JAX-Titan's
 trainer. The model is MaxText's and runs as MaxText wrote it; the training is
 JAX-Titan's. A model family needs no code in JAX-Titan: `AdapterModel`
 (`models/adapters/maxtext.py`) calls MaxText's `Transformer` whole, with FSDP,
@@ -117,7 +117,7 @@ Not checked:
 These are runs of the trainer on the adapter's models, launched by hand on
 GPUs. They are not part of the test suite, and neither the scripts that
 launched them nor the script of the PyTorch reference are in the repository.
-They ran on 8x MI350X on 2026-11-19, Llama 3.1 8B's `dp` runs on 2026-11-20,
+They ran on 8x MI350X with MaxText 0.2.5 on 2026-11-19, Llama 3.1 8B's `dp` runs on 2026-11-20,
 and take the six models of [Models](#models), in bf16 with fp32 parameters and
 AdamW state unless a row says fp32, on WikiText-103 in each model's own
 tokens.

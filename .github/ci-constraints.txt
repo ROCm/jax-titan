@@ -81,7 +81,7 @@ lazy-importer==0.1.0
 markdown-it-py==4.3.0
 MarkupSafe==3.0.4
 matplotlib==3.11.2
-maxtext==0.2.5
+maxtext==0.2.6
 mdurl==0.1.2
 ml_dtypes==0.7.0
 more-itertools==11.2.1
@@ -134,7 +134,7 @@ tensorboardX==2.6.5
 tensorstore==0.1.86
 termcolor==3.3.0
 tiktoken==0.14.0
-tokamax==0.0.17
+tokamax==0.0.18
 tokenizers==0.23.3
 toolz==1.2.0
 torch==2.10.0+cpu
