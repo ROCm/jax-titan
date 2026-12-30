@@ -99,7 +99,12 @@ A test target in [tests/BUILD.bazel](../tests/BUILD.bazel) names the package
 groups it needs, and the nightly installs the matching extras of
 `pyproject.toml`. The two lists do not agree everywhere, and where they do not
 the tests **skip rather than fail**, so the nightly stays green while covering
-less. Before changing an extra above, check this table:
+less.
+
+Under Bazel this cannot happen: `--fail-on-skip` turns a skip nobody declared
+into a failure ([bazel.md](bazel.md#targets)). The nightly
+runs pytest outside Bazel and has no such guard, so the gaps below are held by
+this table alone. Check it before changing an extra above:
 
 | Not installed | Where | Tests that skip | Why not |
 |---|---|---|---|
