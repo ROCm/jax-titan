@@ -113,9 +113,9 @@ this table alone. Check it before changing an extra above:
 | `diffusers` | CPU job | `test_flux`, `test_flux2_vae`, `test_counters`, `test_grad_norm` | The same. |
 
 `tunix` is the one that was fixed rather than written down: `jax_titan/rl/`
-imports it, and nothing outside the ATOM image used to install it, so all ten
-tests of `test_rl_tunix_loss.py` skipped everywhere. `//:tunix_tar` is why they
-no longer do.
+imports it, and nothing outside the ATOM image used to install it, so every one
+of the 20 cases of `test_rl_tunix_loss.py` skipped in a pip environment.
+`//:tunix_tar` is why they no longer do.
 
 A skip is silent in a green run, so `addopts` in `pyproject.toml` carries
 `-rfEs`: every job's log ends with a line per skipped test and its reason. Read
