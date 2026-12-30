@@ -48,6 +48,7 @@ jobs:
             --config=rocm_rbe_dev \
             --test_env=XLA_PYTHON_CLIENT_PREALLOCATE=false \
             --keep_going \
+            --repository_cache=/bazel-repo-cache/repo \
             --remote_download_outputs=minimal \
             --jobs=50 \
             --curses=no \
