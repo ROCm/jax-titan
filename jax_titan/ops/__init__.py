@@ -21,8 +21,9 @@ for `mxfp4`; `triton` (AITER's Triton kernels) and `gluon` (gfx950 Gluon GEMMs),
 both through JAX-Triton; `flydsl` (FlyDSL GEMMs compiled ahead of time, through
 XLA's FFI);
 `xla` (GEMMs that XLA compiles from quantized operands) for `fp8`,
-`fp8_delayed`, `mxfp8` and `mxfp4`. Packages can add more, in BF16, under the
-`jax_titan.ops_providers` entry-point group.
+`fp8_delayed`, `mxfp8` and `mxfp4`, and for `fp8_block` and `fp8_block_pow2`
+BF16 GEMMs with the FP8 rounding of a quantized rollout. Packages can add more,
+in BF16, under the `jax_titan.ops_providers` entry-point group.
 """
 
 import importlib
@@ -72,6 +73,8 @@ for _name, _recipe, _module, _factory in (
     ("xla", "fp8_delayed", "jax_titan.ops.providers.xla", "fp8_delayed"),
     ("xla", "mxfp8", "jax_titan.ops.providers.xla", "mxfp8"),
     ("xla", "mxfp4", "jax_titan.ops.providers.xla", "mxfp4"),
+    ("xla", "fp8_block", "jax_titan.ops.providers.xla", "fp8_block"),
+    ("xla", "fp8_block_pow2", "jax_titan.ops.providers.xla", "fp8_block_pow2"),
 ):
   register(Provider(_name, _lazy(_module, _factory), _recipe))
 

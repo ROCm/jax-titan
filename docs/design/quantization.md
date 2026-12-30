@@ -86,7 +86,9 @@ result is multiplied by the scales and returned in BF16.
 - **Nothing quantized is kept.** Parameters and optimizer state stay FP32, and every step
   quantizes the current values again. A run resumes from a checkpoint of another recipe, and only
   `fp8_delayed` adds something to a checkpoint (5.3).
-- **The recipes are fixed.** A user chooses among the four and defines none (6).
+- **The recipes are fixed.** A user chooses among the four and defines none (6). JAX-Titan's
+  actor under AtomRL takes two more on `xla`, `fp8_block` and `fp8_block_pow2`, which round as a
+  rollout in vLLM's `fp8_per_block` does and run BF16 GEMMs ([../quantization.md](../quantization.md)).
 - **What a recipe costs in loss** was measured on Llama 3.1 8B over 500 steps
   ([../quantization_vs_maxtext.md](../quantization_vs_maxtext.md)): `fp8` ends 2.36% above BF16,
   `mxfp8` 0.86% and `mxfp4` 1.05%, where a second BF16 seed ends 1.27% from the first.

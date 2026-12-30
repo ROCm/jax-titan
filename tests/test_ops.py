@@ -250,7 +250,7 @@ def test_conformance_native_on_gpu():
 
 _QUANTIZED = pytest.mark.parametrize("recipe, qtype", [
     ("fp8", "f8E4M3FN"), ("fp8_delayed", "f8E4M3FN"), ("mxfp8", "f8E4M3FN"),
-    ("mxfp4", "f4E2M1FN")])
+    ("mxfp4", "f4E2M1FN"), ("fp8_block", "f8E4M3FN"), ("fp8_block_pow2", "f8E4M3FN")])
 
 
 def _check_quantized(recipe, qtype, modes, quick):
@@ -334,6 +334,43 @@ def test_aiter_mxfp4_on_gpu():
   assert rows and all(r["status"] == "pass" for r in rows), rows
   # Its kernels are wrong where they sum over other than a multiple of 256.
   assert small and all("a multiple of 256 tokens, not 64" in r["reason"] for r in small), small
+
+
+def test_fp8_block_gradients_pass_through_the_quantization():
+  """The product and its gradient are those of the BF16 GEMM of the dequantized
+  operands."""
+  from jax_titan.ops.providers import xla  # pylint: disable=g-import-not-at-top
+
+  rng = np.random.default_rng(2)
+  x = jnp.asarray(rng.standard_normal((2, 8, 256)), jnp.bfloat16)
+  w = jnp.asarray(rng.standard_normal((256, 320)) / 16, jnp.bfloat16)
+  ct = jnp.asarray(rng.standard_normal((2, 8, 320)), jnp.float32)
+  qx, sx = xla.quantize_input_groups(x)
+  qw, sw = xla.quantize_weight_blocks(w)
+  xd = (qx.astype(jnp.float32) * sx).astype(jnp.bfloat16).reshape(x.shape)
+  scales = jnp.repeat(jnp.repeat(sw, 128, axis=0), 128, axis=1)[:, :320]
+  wd = (qw.astype(jnp.float32) * scales).astype(jnp.bfloat16)
+
+  def loss(linear):
+    return lambda x, w: jnp.sum(linear(x, w).astype(jnp.float32) * ct)
+
+  linear = xla.fp8_block()["linear"].fn
+  np.testing.assert_array_equal(linear(x, w), xd @ wd)
+  for got, want in zip(jax.grad(loss(linear), argnums=(0, 1))(x, w),
+                       jax.grad(loss(jnp.matmul), argnums=(0, 1))(xd, wd)):
+    np.testing.assert_array_equal(got, want)
+
+
+def test_fp8_block_needs_whole_groups_of_inputs_alone():
+  from jax_titan.ops.providers import xla  # pylint: disable=g-import-not-at-top
+
+  supports = xla.fp8_block()["swiglu"].supports
+  x = jnp.zeros((3, 256), jnp.bfloat16)
+  assert supports(x, jnp.zeros((256, 320)), jnp.zeros((256, 320)), jnp.zeros((320, 256))) == (
+      "needs input dimensions that are multiples of 128, not [256, 256, 320]")
+  assert supports(x, jnp.zeros((256, 384)), jnp.zeros((256, 384)), jnp.zeros((384, 256))) is None
+  assert supports(x.astype(jnp.float32), jnp.zeros((256, 384)), jnp.zeros((256, 384)),
+                  jnp.zeros((384, 256))) == "needs bf16 x, not float32"
 
 
 def test_trainer_records_ops(tmp_path):

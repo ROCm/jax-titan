@@ -40,7 +40,8 @@ from collections.abc import Callable
 import numpy as np
 
 # Relative error allowed per quantized GEMM, by recipe; ops multiply it by their GEMM count.
-TOLERANCE = {"fp8": 0.06, "fp8_delayed": 0.06, "mxfp8": 0.06, "mxfp4": 0.25}
+TOLERANCE = {"fp8": 0.06, "fp8_delayed": 0.06, "mxfp8": 0.06, "mxfp4": 0.25,
+             "fp8_block": 0.06, "fp8_block_pow2": 0.06}
 GEMMS = {"swiglu": 2}
 MODES = ("single", "vmap", "sharded", "fsdp_k", "fsdp_n", "manual", "mpmd", "bench")
 # The calls that a recipe quantizes, each named after its op.
