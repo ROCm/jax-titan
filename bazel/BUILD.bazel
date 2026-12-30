@@ -1,4 +1,3 @@
-load("@pypi//:requirements.bzl", "all_requirements")
 load("@rules_python//python:defs.bzl", "py_library")
 
 exports_files([
@@ -6,9 +5,78 @@ exports_files([
     "requirements_lock.txt",
 ])
 
-# Every package of the lock, and MaxDiffusion: what a test can import.
+# What every test needs: pytest and what pytest_main.py imports.
 py_library(
     name = "test_deps",
-    deps = all_requirements + ["@maxdiffusion"],
+    deps = [
+        "@pypi//psutil",
+        "@pypi//pytest",
+        "@pypi//pytest_split",
+    ],
     visibility = ["//visibility:public"],
 )
+
+# The extras of pyproject.toml. A test names those it uses, so that a new
+# version of a package reruns only the tests that have it.
+[
+    py_library(
+        name = name,
+        deps = deps,
+        visibility = ["//visibility:public"],
+    )
+    for name, deps in {
+        "command_a": [
+            "@pypi//jinja2",
+            "@pypi//pillow",
+            "@pypi//tokenizers",
+        ],
+        "diffusers": [
+            "@pypi//diffusers",
+            "@pypi//torch",
+            "@pypi//torchax",
+        ],
+        "ideogram": [
+            "@pypi//pillow",
+            "@pypi//tokenizers",
+        ],
+        "maxdiffusion": [
+            "@maxdiffusion",
+            "@pypi//aqtp",
+            "@pypi//einops",
+            "@pypi//flax",
+            "@pypi//google_cloud_storage",
+            "@pypi//huggingface_hub",
+            "@pypi//pillow",
+            "@pypi//pyyaml",
+            "@pypi//requests",
+            "@pypi//tensorboardx",
+        ],
+        "maxtext": [
+            "@pypi//aqtp",
+            "@pypi//drjax",
+            "@pypi//flax",
+            "@pypi//grain",
+            "@pypi//huggingface_hub",
+            "@pypi//jinja2",
+            "@pypi//maxtext",
+            "@pypi//omegaconf",
+            "@pypi//pathwaysutils",
+            "@pypi//pillow",
+            "@pypi//psutil",
+            "@pypi//pydantic",
+            "@pypi//qwix",
+            "@pypi//sentencepiece",
+            "@pypi//sympy",
+            "@pypi//tokamax",
+            "@pypi//tokenizers",
+            "@pypi//transformers",
+        ],
+        "mlperf": ["@pypi//mlperf_logging"],
+        "plots": ["@pypi//matplotlib"],
+        "transformers": [
+            "@pypi//torch",
+            "@pypi//torchax",
+            "@pypi//transformers",
+        ],
+    }.items()
+]

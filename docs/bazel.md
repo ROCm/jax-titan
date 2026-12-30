@@ -92,7 +92,7 @@ The wheels' GPU kernels are built for gfx950.
 After a change to `bazel/requirements.in` or `.github/ci-constraints.txt`, run
 `bazel/update_lock.sh` (it needs [uv](https://docs.astral.sh/uv/)) and commit
 the lock. A new release of wheels ([ci.md](ci.md#new-wheels)) goes into
-`requirements.in` as well; `//tests:test_bazel` fails until it does.
+`requirements.in` as well.
 
 Unlike CI's CPU job, the CPU tests here have PyTorch, transformers and
 diffusers, so the comparisons of Ideogram 4 and Command A+ with those run too.

@@ -24,15 +24,3 @@ filegroup(
     srcs = glob(["examples/**"]),
     visibility = ["//tests:__pkg__"],
 )
-
-# The files tests/test_bazel.py holds to each other.
-filegroup(
-    name = "build_pins",
-    srcs = [
-        ".github/ci-wheels.sha256",
-        ".github/workflows/ci.yml",
-        "MODULE.bazel",
-        "//bazel:requirements_lock.txt",
-    ],
-    visibility = ["//tests:__pkg__"],
-)

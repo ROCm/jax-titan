@@ -22,8 +22,8 @@ use_repo(pip, "pypi")
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 # MaxDiffusion at the PINNED_COMMIT of jax_titan/models/adapters/maxdiffusion.py,
-# which tests/test_bazel.py holds to this one. Its own requirements are not
-# installed: they include PyTorch and TensorFlow.
+# to be changed together with it. Its own requirements are not installed: they
+# include PyTorch and TensorFlow.
 MAXDIFFUSION_COMMIT = "821afc364ac1889c1039112843f4f7a17c1bef7b"
 
 http_archive(

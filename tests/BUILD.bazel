@@ -6,6 +6,7 @@ load(":defs.bzl", "jax_titan_test")
 jax_titan_test(
     name = "test_adapter_training",
     cpu_shards = 3,
+    deps = ["//bazel:maxdiffusion", "//bazel:maxtext"],
 )
 
 jax_titan_test(
@@ -17,7 +18,6 @@ jax_titan_test(
     name = "test_bazel",
     data = [
         "BUILD.bazel",
-        "//:build_pins",
     ] + glob(["test_*.py"]),
 )
 
@@ -37,22 +37,26 @@ jax_titan_test(
     cpu_shards = 2,
     tags = ["gpu:1"],
     helpers = ["command_a_checkpoint.py"],
+    deps = ["//bazel:command_a", "//bazel:transformers"],
 )
 
 jax_titan_test(
     name = "test_command_a_generate",
     helpers = ["command_a_checkpoint.py"],
+    deps = ["//bazel:command_a", "//bazel:transformers"],
 )
 
 jax_titan_test(
     name = "test_command_a_training",
     cpu_shards = 4,
     helpers = ["command_a_checkpoint.py"],
+    deps = ["//bazel:command_a", "//bazel:transformers"],
 )
 
 jax_titan_test(
     name = "test_compare",
     tags = ["high_memory"],
+    deps = ["//bazel:plots"],
 )
 
 jax_titan_test(name = "test_counters")
@@ -60,14 +64,19 @@ jax_titan_test(name = "test_counters")
 jax_titan_test(
     name = "test_diffusers_adapter",
     tags = ["gpu:1", "gpu:2"],
+    deps = ["//bazel:diffusers"],
 )
 
 jax_titan_test(
     name = "test_flux",
     tags = ["gpu:1", "gpu:2"],
+    deps = ["//bazel:diffusers"],
 )
 
-jax_titan_test(name = "test_flux2_vae")
+jax_titan_test(
+    name = "test_flux2_vae",
+    deps = ["//bazel:diffusers"],
+)
 
 jax_titan_test(name = "test_flydsl")
 
@@ -84,13 +93,18 @@ jax_titan_test(
     name = "test_ideogram",
     cpu_shards = 3,
     helpers = ["ideogram_checkpoint.py"],
+    deps = ["//bazel:diffusers", "//bazel:ideogram"],
 )
 
-jax_titan_test(name = "test_ideogram_adapter")
+jax_titan_test(
+    name = "test_ideogram_adapter",
+    deps = ["//bazel:maxdiffusion"],
+)
 
 jax_titan_test(
     name = "test_ideogram_generate",
     helpers = ["ideogram_checkpoint.py"],
+    deps = ["//bazel:ideogram"],
 )
 
 jax_titan_test(name = "test_losses")
@@ -98,11 +112,13 @@ jax_titan_test(name = "test_losses")
 jax_titan_test(
     name = "test_maxdiffusion_adapter",
     tags = ["gpu:1", "gpu:2"],
+    deps = ["//bazel:maxdiffusion"],
 )
 
 jax_titan_test(
     name = "test_maxtext_adapter",
     tags = ["gpu:1", "gpu:2"],
+    deps = ["//bazel:maxtext"],
 )
 
 jax_titan_test(
@@ -114,6 +130,7 @@ jax_titan_test(
     name = "test_metrics",
     tags = ["high_memory"],
     data = ["//:docs_results"],
+    deps = ["//bazel:plots"],
 )
 
 jax_titan_test(name = "test_mlperf_contract")
@@ -122,15 +139,20 @@ jax_titan_test(
     name = "test_mlperf_mllog",
     tags = ["high_memory"],
     data = ["//:docs_results"],
+    deps = ["//bazel:mlperf"],
 )
 
 jax_titan_test(
     name = "test_mlperf_training",
     cpu_shards = 4,
     tags = ["high_memory"],
+    deps = ["//bazel:command_a", "//bazel:transformers"],
 )
 
-jax_titan_test(name = "test_models")
+jax_titan_test(
+    name = "test_models",
+    deps = ["//bazel:maxtext", "//bazel:mlperf"],
+)
 
 jax_titan_test(
     name = "test_mpmd_parity",
@@ -154,29 +176,39 @@ jax_titan_test(name = "test_parallelism")
 jax_titan_test(
     name = "test_planning",
     data = ["//:docs_results"],
+    deps = ["//bazel:maxtext"],
 )
 
 jax_titan_test(
     name = "test_quantization",
     tags = ["high_memory"],
+    deps = ["//bazel:maxtext"],
 )
 
 jax_titan_test(
     name = "test_qwen3",
     helpers = ["ideogram_checkpoint.py"],
+    deps = ["//bazel:ideogram", "//bazel:transformers"],
 )
 
 jax_titan_test(name = "test_scaling")
 
 jax_titan_test(name = "test_sharding")
 
-jax_titan_test(name = "test_tensilelite")
+jax_titan_test(
+    name = "test_tensilelite",
+    deps = ["@pypi//pyyaml"],
+)
 
 jax_titan_test(
     name = "test_transformers_adapter",
     tags = ["gpu:1", "gpu:2"],
+    deps = ["//bazel:transformers"],
 )
 
 jax_titan_test(name = "test_watchdog")
 
-jax_titan_test(name = "test_weights")
+jax_titan_test(
+    name = "test_weights",
+    deps = ["@pypi//safetensors"],
+)

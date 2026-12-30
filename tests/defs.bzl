@@ -10,7 +10,7 @@ _GPU_POOLS = {
     8: "linux_x64_multigpu_8",
 }
 
-def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = []):
+def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = [], deps = []):
     """Declares the targets that run tests/<name>.py with pytest.
 
     Args:
@@ -22,6 +22,7 @@ def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = []):
         the GPU pool, whose workers do not limit the memory of a test.
       data: the files the test reads besides jax_titan.
       helpers: the modules of tests/ that it imports.
+      deps: the packages the test uses beyond those of jax_titan.
     """
     src = name + ".py"
     gpu_counts = []
@@ -38,13 +39,10 @@ def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = []):
     common = {
         "srcs": ["//bazel:pytest_main.py", "conftest.py", src] + helpers,
         "main": "//bazel:pytest_main.py",
-        "deps": [
-            "//bazel:test_deps",
-            "//jax_titan",
-        ],
         "size": "large",
     }
     data = ["//:pyproject.toml"] + data
+    deps = ["//bazel:test_deps", "//jax_titan"] + deps
 
     py_test(
         name = name,
@@ -54,6 +52,7 @@ def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = []):
         shard_count = cpu_shards if cpu_shards > 1 else None,
         exec_properties = {"test.Pool": _GPU_POOLS[1]} if "high_memory" in cpu_tags else {},
         tags = cpu_tags,
+        deps = deps,
         **common
     )
 
@@ -70,5 +69,10 @@ def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = []):
             exec_properties = {"test.Pool": _GPU_POOLS[count]},
             # The first tag is what --config=gpu and --config=multi_gpu select.
             tags = ["gpu" if count == 1 else "multi_gpu", "gpu:%d" % count],
+            # The ROCm plugin wheels, which only these targets need.
+            deps = deps + [
+                "@pypi//jax_rocm10_pjrt",
+                "@pypi//jax_rocm10_plugin",
+            ],
             **common
         )
