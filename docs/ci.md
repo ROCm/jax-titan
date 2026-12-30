@@ -86,7 +86,7 @@ python -m pytest tests/ --store-durations --clean-durations \
 | MaxDiffusion | `MAXDIFFUSION_COMMIT` in `MODULE.bazel` and `PINNED_COMMIT` in `jax_titan/models/adapters/maxdiffusion.py`, with `third_party/patches/maxdiffusion-*.patch` | Change both commits together |
 | AtomRL and Tunix | `ATOMRL_COMMIT` and `TUNIX_COMMIT` in `MODULE.bazel` and in `jax_titan/rl/`; AtomRL's requirements are in the lock | Change both copies of a commit together |
 | Every other Python package | `bazel/requirements_lock.txt`, at the versions of [.github/ci-constraints.txt](../.github/ci-constraints.txt) | Edit the versions, then run `bazel/update_lock.sh` |
-| The ROCm of the GPU tests | `MODULE.bazel`: 10.2.0 | Change the tarball and its checksum |
+| The ROCm of the wheel build and the GPU tests | `.bazelrc` and `MODULE.bazel`: 10.1.0 | Change the tarball and its checksum in both |
 | The container of the job and of the cluster's workers | The workflow and `.bazelrc` | Change the digest in both |
 | GitHub Actions | Commit hashes in the workflow | Dependabot opens the pull requests |
 
@@ -104,8 +104,6 @@ patch needs no new wheels for CI. To publish wheels for use without a build:
 ## Pitfalls
 
 - **Released wheels.** CI does not test them.
-- **ROCm versions differ.** CI runs the GPU tests on ROCm 10.2.0, and the
-  containers of [getting_started.md](getting_started.md) run 10.1.
 - **Versions written twice.** `tests/test_bazel.py` fails when `MODULE.bazel` and
   the adapter name different MaxDiffusion, AtomRL or Tunix commits.
 - **GPUs.** CI has targets for the counts that `tests/BUILD.bazel` tags, so far
