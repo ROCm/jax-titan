@@ -144,11 +144,11 @@ def test_fp8_on_te_is_refused_with_fsdp():
   _layout("--quantization=mxfp8", "--ops=linear=te,swiglu=te")
 
 
-def test_mxfp4_on_aiter_is_refused_with_fsdp():
-  with pytest.raises(NotImplementedError, match="--quantization=mxfp4 on aiter is wrong with FSDP"):
-    _layout("--quantization=mxfp4", "--ops=linear=aiter,swiglu=aiter")
-  with pytest.raises(NotImplementedError, match="--quantization=mxfp4 on aiter is wrong with FSDP"):
-    _layout("--quantization=mxfp4", "--ops=stage1.linear=aiter:xla", "--num_stages=2")
+def test_mxfp4_on_aiter_is_taken_with_fsdp():
+  """JAX-AITER partitions its MXFP4 GEMMs exactly under FSDP with the patch of
+  ROCm/jax-aiter#48 in third_party/patches."""
+  _layout("--quantization=mxfp4", "--ops=linear=aiter,swiglu=aiter")
+  _layout("--quantization=mxfp4", "--ops=stage1.linear=aiter:xla", "--num_stages=2")
   _layout("--quantization=mxfp4", "--ops=linear=aiter,swiglu=aiter", "--data_parallel=8")
   _layout("--quantization=mxfp4")
 
