@@ -37,8 +37,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Run tests
-        # The tag filters of .bazelrc leave the gpu targets out. Each target names its
-        # own pool. The keywords make the invocation searchable in the build portal.
+        # Every target, CPU and GPU: each names its own pool. The keywords make the
+        # invocation searchable in the build portal.
         # With preallocation off, the processes that GPU tests start find enough memory.
         run: |
           bazel test \

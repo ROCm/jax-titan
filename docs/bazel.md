@@ -2,17 +2,27 @@
 
 Bazel runs the tests of `tests/` on a remote execution cluster, with bzlmod
 (`MODULE.bazel`). It does not replace pip: JAX-Titan installs as
-[getting_started.md](getting_started.md) says, and GitHub CI runs pytest
-([ci.md](ci.md)). It needs Bazel 9.4 (`.bazelversion`).
+[getting_started.md](getting_started.md) says. It needs Bazel 9.4
+(`.bazelversion`).
 
 ## Running the tests
 
 ```bash
-bazel test //tests/... --config=rocm_rbe_dev                  # the CPU tests
-bazel test //tests/... --config=rocm_rbe_dev --config=gpu     # the tests that need one GPU
-bazel test //tests/... --config=rocm_rbe_dev --config=multi_gpu  # those that need two
+bazel test //tests/... --config=rocm_rbe_dev    # every test, CPU and GPU
 bazel test //tests:test_losses --config=rocm_rbe_dev --test_filter=NAME
 ```
+
+To run one kind of target, give both tag filters the same value: `gpu` for the
+tests that need one GPU, `multi_gpu` for those that need two, or
+`-gpu,-multi_gpu` for the CPU tests:
+
+```bash
+bazel test //tests/... --config=rocm_rbe_dev \
+  --build_tag_filters=gpu --test_tag_filters=gpu
+```
+
+The GPU targets compile XLA to build the ROCm PJRT and plugin wheels, which
+takes long when the cluster has not cached it.
 
 Add `--test_env=XLA_PYTHON_CLIENT_PREALLOCATE=false` to a run of GPU tests, as the
 pull request workflow does: without it, the processes that tests start can find
@@ -26,8 +36,6 @@ Buildbarn cluster, which is reachable only from the AMD internal network:
 - **`rocm_rbe_internal`** authenticates with bearer tokens that
   `bazel/rbe/bb_rbe_credential_helper.py` fetches; it needs no files.
 
-A file `user.bazelrc` in the repository's root holds your own options.
-
 ## Tests that need much memory
 
 The cluster's CPU workers give a test 8 GiB of memory. The CPU target of a file
@@ -39,12 +47,11 @@ its log; tag a file when it nears 8 GiB.
 
 The workflow `JAX-Titan CI`
 ([jax_titan_ci.yml](../.github/workflows/jax_titan_ci.yml)) runs every test
-target but the `high_memory` ones on every pull request, in one `bazel test`
-with `rocm_rbe_dev`. The CPU jobs of [ci.md](ci.md) run the tests it leaves
-out. Its runner must resolve `bb-rbe.amd.com` and have the client certificate
-in `/data`; the repository variable `JAX_TITAN_RBE_RUNNER` names it, and
-without the variable it is the GPU runner of [ci.md](ci.md). Pull requests from
-forks are not run.
+target, CPU and GPU, on every pull request, in one `bazel test` with
+`rocm_rbe_dev`. Its runner must resolve `bb-rbe.amd.com` and have the client
+certificate in `/data`; the repository variable `JAX_TITAN_RBE_RUNNER` names
+it, and without the variable it is `amd-do-linux.jax-titan.gpu.gfx950.1`. Pull
+requests from forks are not run.
 
 ## Targets
 
@@ -56,7 +63,7 @@ The tags of its entry in `tests/BUILD.bazel` declare more:
 | `gpu:1` | `test_x_gpu`, for tests marked `gpu` | `linux_x64_gpu` |
 | `gpu:2`, `gpu:4`, `gpu:8` | `test_x_gpu_N`, for tests marked `gpu(N)` or less | `linux_x64_multigpu_N` |
 
-`--config=gpu` runs the `gpu:1` targets and `--config=multi_gpu` the others.
+The `gpu:1` targets have the Bazel tag `gpu` and the others `multi_gpu`.
 `tests/BUILD.bazel` also gives the number of shards of the slow files;
 `tests/test_bazel.py` fails when a test file has no entry there. Add the tag
 when a file gets its first test for that number of GPUs.

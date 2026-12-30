@@ -67,7 +67,7 @@ def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = [], dep
             ],
             data = data + [rocm, "@rocm_dist"],
             exec_properties = {"test.Pool": _GPU_POOLS[count]},
-            # The first tag is what --config=gpu and --config=multi_gpu select.
+            # The first tag selects single or multi GPU targets with a tag filter.
             tags = ["gpu" if count == 1 else "multi_gpu", "gpu:%d" % count],
             # The ROCm plugin wheels, built from source, which only these targets need.
             deps = deps + [
