@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Submits scripts/slurm_job.sh as a one-node Slurm batch job with 8 GPUs,
 # exclusive, logs in ${JAX_TITAN_ROOT}/logs/slurm/<JobID>.out and .err. Run on
-# the login node, after scripts/setup_sources.sh. Prints the JobID on the last
-# line.
+# the login node. Prints the JobID on the last line.
 #
 #   slurm_submit.sh [OPTIONS] [-- TRAINER FLAGS...]
 #
@@ -62,10 +61,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 JOB_ARGS+=("$@")
-
-for d in jax xla shardy; do
-  [[ -d $JAX_TITAN_ROOT/src/$d ]] || { echo "missing $JAX_TITAN_ROOT/src/$d: run scripts/setup_sources.sh first" >&2; exit 2; }
-done
 
 # shellcheck disable=SC2206  # JT_GPU_REQUEST, JT_SIGNAL and SBATCH_EXTRA are split into flags on purpose.
 ARGS=(-N1 --exclusive --parsable ${JT_GPU_REQUEST:---gpus-per-node=8}

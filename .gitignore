@@ -95,4 +95,3 @@ gpucore.*
 # Bazel.
 /bazel-*
 /execution_log.binpb.zst
-/user.bazelrc

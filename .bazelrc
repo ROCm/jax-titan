@@ -25,6 +25,9 @@ common --repo_env=LLVM_VERSION=22
 common --repo_env=SYSROOT_DIST=linux_glibc_2_27
 common --repo_env=TF_NEED_ROCM=1
 common --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950
+# The version of the wheels built from source, as scripts/build_jax_rocm.sh sets it.
+common --repo_env=ML_WHEEL_TYPE=release
+common --repo_env=ML_WHEEL_VERSION_SUFFIX=+jaxtitan
 common --repo_env=PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=upb
 
 build --action_env=PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=upb
@@ -41,17 +44,20 @@ build --copt=-fvisibility=hidden --copt=-Wno-sign-compare
 build --copt=-Wno-unknown-warning-option --copt=-Wno-gnu-offsetof-extensions --copt=-Qunused-arguments
 build --cxxopt=-std=c++20 --host_cxxopt=-std=c++20
 build --@rules_python//python/config_settings:precompile=force_disabled
-build --@local_config_rocm//rocm:rocm_path_type=link_only
 build --@rules_ml_toolchain//common:stdlib=libc++
 build --@rules_ml_toolchain//common:static_libcxx=true
-build --@rules_ml_toolchain//common:enable_rocm=True
 build --@rules_ml_toolchain//common:enable_cuda=False
 build --@rules_ml_toolchain//common:enable_sycl=False
 build --@rules_ml_toolchain//common:enable_hermetic_cc=True
 build --strategy=CppLink=local
 
+# The GPU targets need ROCm, a download of 10 GB. CPU targets do without it.
+build:rocm --@local_config_rocm//rocm:rocm_path_type=link_only
+build:rocm --@rules_ml_toolchain//common:enable_rocm=True
+
 # The RBE settings of XLA's build_tools/rocm/rocm_xla.bazelrc. Buildbarn is
 # reachable only from the AMD internal network.
+build:rocm_rbe_bb --config=rocm
 build:rocm_rbe_bb --bes_timeout=600s
 build:rocm_rbe_bb --spawn_strategy=remote,local
 build:rocm_rbe_bb --strategy=TestRunner=remote,local

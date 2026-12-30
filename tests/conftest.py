@@ -21,6 +21,30 @@ def pytest_addoption(parser):
   parser.addoption(
       "--gpus", type=int, default=0,
       help="Run only the tests marked gpu that need at most this many GPUs, on ROCm.")
+  parser.addoption(
+      "--gpu-targets", default=None,
+      help="The GPU counts Bazel declares targets for, such as 1,2. A test that "
+      "needs another count is an error (tests/defs.bzl).")
+
+
+def _gpus_needed(item):
+  """The GPUs the test's gpu marker asks for; 0 without the marker."""
+  marker = item.get_closest_marker("gpu")
+  return (marker.args[0] if marker.args else 1) if marker else 0
+
+
+def _check_gpu_targets(config, items):
+  """Fails when no Bazel target would run a test marked gpu."""
+  declared = config.getoption("--gpu-targets")
+  if declared is None:
+    return
+  have = {int(n) for n in declared.split(",") if n}
+  missing = [item for item in items if _gpus_needed(item) not in have | {0}]
+  if missing:
+    tags = ", ".join(sorted({f'"gpu:{_gpus_needed(item)}"' for item in missing}))
+    raise pytest.UsageError(
+        f"add the tags {tags} to the file's target in tests/BUILD.bazel, or these "
+        "tests never run:\n  " + "\n  ".join(item.nodeid for item in missing))
 
 
 def pytest_configure(config):
@@ -48,11 +72,11 @@ def pytest_configure(config):
 
 
 def pytest_collection_modifyitems(config, items):
+  _check_gpu_targets(config, items)
   gpus = config.getoption("--gpus")
   kept, dropped = [], []
   for item in items:
-    marker = item.get_closest_marker("gpu")
-    needs = (marker.args[0] if marker.args else 1) if marker else 0
+    needs = _gpus_needed(item)
     if bool(needs) != bool(gpus):
       dropped.append(item)
       continue

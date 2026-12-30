@@ -1,50 +1,61 @@
 #!/usr/bin/env bash
-# Builds the jax, jaxlib, jax-rocm-plugin and jax-rocm-pjrt wheels from the trees
-# of scripts/setup_sources.sh, following the "Building jax-ml/jax:main against
-# openxla/xla:main" recipe on the ROCm/xla rocm-dev-infra branch. Run inside the
-# TheRock container.
+# Builds the jax, jaxlib, jax-rocm-plugin and jax-rocm-pjrt wheels with this
+# repository's Bazel build, so from the JAX and XLA of MODULE.bazel with its
+# patches, and Shardy's MPMD package from the Shardy that XLA pins. Run inside
+# the TheRock container. The wheels go to ${DIST}.
+#
+# Environment: JAX_TITAN_ROOT, DIST (default ${JAX_TITAN_ROOT}/dist), BAZEL_ROOT,
+# BAZEL_CPUS, AMDGPU_TARGETS, WHEELS (jax,jaxlib,jax-rocm-plugin,jax-rocm-pjrt,
+# shardy-mpmd), and BAZEL_EXTRA: more Bazel options, space separated, such as
+# --config=rocm_rbe_dev or --override_module=xla=/path/to/xla.
 set -euo pipefail
 
-REPO=$(cd "$(dirname "$0")/.." && pwd)
+REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 JAX_TITAN_ROOT=${JAX_TITAN_ROOT:-$(dirname "${REPO}")/.jax_titan}
-JAX_SRC=${JAX_SRC:-${JAX_TITAN_ROOT}/src/jax}
-XLA_SRC=${XLA_SRC:-${JAX_TITAN_ROOT}/src/xla}
+DIST=${DIST:-${JAX_TITAN_ROOT}/dist}
 BAZEL_ROOT=${BAZEL_ROOT:-${JAX_TITAN_ROOT}/bazel}
 AMDGPU_TARGETS=${AMDGPU_TARGETS:-gfx950}
-WHEELS=${WHEELS:-jax,jaxlib,jax-rocm-plugin,jax-rocm-pjrt}
+WHEELS=${WHEELS:-jax,jaxlib,jax-rocm-plugin,jax-rocm-pjrt,shardy-mpmd}
 # Leave headroom on shared machines.
 BAZEL_CPUS=${BAZEL_CPUS:-160}
-ROCM_DISTRO_URL=${ROCM_DISTRO_URL:-https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.0.0.tar.gz}
-ROCM_DISTRO_HASH=${ROCM_DISTRO_HASH:-1c5e807875d26a2470ecc7323daa5b5b9009208a55c3290ac255a909cde15fc6}
-# More Bazel options, space separated.
-BAZEL_EXTRA=${BAZEL_EXTRA:-}
-extra=()
-for option in ${BAZEL_EXTRA}; do
-  extra+=("--bazel_options=${option}")
+read -ra extra <<<"${BAZEL_EXTRA:-}"
+
+declare -A TARGETS=(
+  [jax]=@jax_module//:jax_wheel
+  [jaxlib]=@jax_module//jaxlib/tools:jaxlib_wheel
+  [jax-rocm-plugin]=@jax_module//jaxlib/tools:jax_rocm_plugin_wheel
+  [jax-rocm-pjrt]=@jax_module//jaxlib/tools:jax_rocm_pjrt_wheel
+  [shardy-mpmd]=@shardy_mpmd//:wheel
+)
+targets=()
+for wheel in ${WHEELS//,/ }; do
+  targets+=("${TARGETS[$wheel]:?unknown wheel $wheel}")
 done
 
-cd "${JAX_SRC}"
-mkdir -p dist
+cd "${REPO}"
+mkdir -p "${DIST}"
+bazel=(bazel "--output_user_root=${BAZEL_ROOT}")
+options=(--config=rocm "--repo_env=TF_ROCM_AMDGPU_TARGETS=${AMDGPU_TARGETS}" "${extra[@]}")
+# The file a label names, in the repository Bazel fetched.
+source_file() { "${bazel[@]}" query "${options[@]}" --output=location "$1" | sed 's/:[0-9]*:[0-9]*:.*//'; }
 
-# ROCM_PATH must stay empty so Bazel uses the TheRock tarball. The wheels are
-# versioned as a release with a local label, such as 0.12.2+jaxtitan: a released
-# jax requires jaxlib at its own version, which JAX's default of .dev0+selfbuilt
-# precedes, and the label tells the patched jaxlib from the one on PyPI.
-python3 build/build.py build \
-  --wheels="${WHEELS}" \
-  --rocm_amdgpu_targets="${AMDGPU_TARGETS}" \
-  --rocm_version=10 \
-  --bazel_options=--override_module=xla="${XLA_SRC}" \
-  --bazel_options=--repo_env=ML_WHEEL_TYPE=release \
-  --bazel_options=--repo_env=ML_WHEEL_VERSION_SUFFIX=+jaxtitan \
-  --bazel_options=--config=rocm_clang_hermetic \
-  --bazel_options=--repo_env=ROCM_PATH= \
-  --bazel_options=--repo_env=ROCM_DISTRO_URL="${ROCM_DISTRO_URL}" \
-  --bazel_options=--repo_env=ROCM_DISTRO_HASH="${ROCM_DISTRO_HASH}" \
-  --bazel_options=--repo_env=TF_ROCM_AMDGPU_TARGETS="${AMDGPU_TARGETS}" \
-  --bazel_options=--local_resources=cpu="${BAZEL_CPUS}" \
-  "${extra[@]}" \
-  --bazel_startup_options="--bazelrc=build/rocm/rocm.bazelrc" \
-  --bazel_startup_options="--output_user_root=${BAZEL_ROOT}"
+"${bazel[@]}" build "${options[@]}" "--local_resources=cpu=${BAZEL_CPUS}" \
+  --remote_download_outputs=toplevel "${targets[@]}"
+for target in "${targets[@]}"; do
+  out=$("${bazel[@]}" cquery "${options[@]}" --output=files "$target" | grep '\.whl$')
+  name=$(basename "$out")
+  rm -f "${DIST}/${name%%-*}"-*.whl
+  install -m 644 "$out" "${DIST}/"
+done
+install -m 644 "$(source_file @jax_module//:LICENSE)" "${DIST}/LICENSE.jax"
+SHARDY_REV=$(sed -n 's/.*SHARDY_COMMIT = "\([0-9a-f]*\)".*/\1/p' \
+  "$(source_file @xla//third_party/shardy:workspace.bzl)")
 
-ls -l dist/
+# What the wheels were built from, for scripts/publish_ci_wheels.sh.
+cat > "${DIST}/revisions.env" <<EOF
+JAX_REV=$(sed -n 's/^JAX_COMMIT = "\([0-9a-f]*\)"$/\1/p' MODULE.bazel)
+XLA_REV=$(sed -n 's/.*strip_prefix = "xla-\([0-9a-f]*\)",$/\1/p' MODULE.bazel)
+SHARDY_REV=${SHARDY_REV}
+EOF
+
+ls -l "${DIST}"

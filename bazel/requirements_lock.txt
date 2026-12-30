@@ -1066,8 +1066,6 @@ iniconfig==2.3.1 \
 jaraco-functools==4.6.0 \
     --hash=sha256:880c577ec9720b3a052d5bc611fb9f2269b3d87902ef42440df443b88e443280 \
     --hash=sha256:99e3dc0060c5cbe8fcd1cdb36258e2a65ca40f1566b2033b12abb1bb44dd3c30
-jaxlib @ https://github.com/ROCm/jax-titan/releases/download/jax-wheels-2026-12-29-bf8427a/jaxlib-0.12.2%2Bjaxtitan-cp312-cp312-manylinux_2_27_x86_64.whl#sha256=9c29c0bfc6f83c89001346ef44c3045b16833e90c911193f7d7225dcd2403bf7 \
-    --hash=sha256:9c29c0bfc6f83c89001346ef44c3045b16833e90c911193f7d7225dcd2403bf7
 jaxtyping==0.3.11 \
     --hash=sha256:8a4bedc4e3f963fa82df41bd13c7ebc2bad925601eb48614c65798f21329d4e3 \
     --hash=sha256:b09c14acf6686feb9e0df5b0d8c6e7c5b6f8d36bf059ee54cd522a186c2ef050
@@ -2689,8 +2687,6 @@ sentencepiece==0.2.3 \
 setuptools==84.2.1 \
     --hash=sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc \
     --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
-shardy-mpmd @ https://github.com/ROCm/jax-titan/releases/download/jax-wheels-2026-12-29-bf8427a/shardy_mpmd-0.0.1-py3-none-any.whl#sha256=381184d33a1994cbbca9fa58fa6626503c62671109d0944432a5b814e8a34dc5 \
-    --hash=sha256:381184d33a1994cbbca9fa58fa6626503c62671109d0944432a5b814e8a34dc5
 shellingham==1.5.4 \
     --hash=sha256:7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686 \
     --hash=sha256:8dbca0739d487e5bd35ab3ca4b36e11c4078f3a234bfce294b0a0291363404de

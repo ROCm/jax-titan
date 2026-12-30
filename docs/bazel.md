@@ -21,8 +21,10 @@ bazel test //tests/... --config=rocm_rbe_dev \
   --build_tag_filters=gpu --test_tag_filters=gpu
 ```
 
-The GPU targets compile XLA to build the ROCm PJRT and plugin wheels, which
-takes long when the cluster has not cached it.
+Every target builds `jaxlib` from JAX's source, with XLA, and the GPU targets
+also the ROCm PJRT and plugin wheels. Without the cluster, or when it has not
+cached them, that takes long. The GPU targets need ROCm, which `--config=rocm`
+adds and the RBE configurations include.
 
 Add `--test_env=XLA_PYTHON_CLIENT_PREALLOCATE=false` to a run of GPU tests, as the
 pull request workflow does: without it, the processes that tests start can find
@@ -55,9 +57,9 @@ requests from forks are not run.
 
 ## Targets
 
-Each file `tests/test_x.py` has a target `//tests:test_x` for its CPU tests,
-unless its entry says `cpu = False` because all its tests are marked `gpu`.
-The tags of its entry in `tests/BUILD.bazel` declare more:
+Each file `tests/test_x.py` has a target `//tests:test_x` for its CPU tests. It
+fails when a test of the file is marked `gpu(N)` and the entry has no tag
+`gpu:N`, as no target would run that test. The tags of its entry in `tests/BUILD.bazel` declare more:
 
 | Tag | Target | Pool |
 |---|---|---|
@@ -87,9 +89,8 @@ skipped, not failed, so check the skips in its log after changing `deps`.
 | Dependency | Where it is fixed |
 |---|---|
 | Python 3.12 | `MODULE.bazel` |
-| JAX's Python code | `MODULE.bazel`: a commit of ROCm/jax, the one `jaxlib` is built from |
-| The ROCm PJRT and plugin wheels | Built by Bazel from that commit, as the JAX module of `MODULE.bazel`, with XLA |
-| jaxlib, Shardy's MPMD package | `bazel/requirements.in`: the release of wheels that CI installs |
+| JAX: its Python code, `jaxlib`, the ROCm PJRT and plugin wheels | `JAX_COMMIT` in `MODULE.bazel`, a commit of ROCm/jax; Bazel builds the wheels, with XLA |
+| Shardy's MPMD package | The Shardy that XLA pins (`bazel/third_party/shardy_mpmd.bzl`) |
 | Every other Python package | `bazel/requirements_lock.txt`, at the versions of `.github/ci-constraints.txt` |
 | MaxDiffusion | `MODULE.bazel`, with `third_party/patches/maxdiffusion-*.patch` |
 | ROCm for the GPU tests | `MODULE.bazel`: by default the 10.2.0 tarball the ROCm wheels were built for |
@@ -103,14 +104,11 @@ The GPU tests take another ROCm from `--repo_env`:
 
 `ROCM_PATH` wins over the URL. The rule is a copy of `rules_ml_toolchain`'s.
 
-`jaxlib` comes from the released wheels and JAX's Python code from source. Only
-the GPU tests compile XLA, for the ROCm PJRT and plugin wheels.
-The wheels' GPU kernels are built for gfx950.
+The ROCm kernels are built for gfx950.
 
 After a change to `bazel/requirements.in` or `.github/ci-constraints.txt`, run
 `bazel/update_lock.sh` (it needs [uv](https://docs.astral.sh/uv/)) and commit
-the lock. A new release of wheels ([ci.md](ci.md#new-wheels)) goes into
-`requirements.in` as well.
+the lock.
 
 The CPU tests have PyTorch, transformers and diffusers, so the comparisons of
 Ideogram 4 and Command A+ with those run too.

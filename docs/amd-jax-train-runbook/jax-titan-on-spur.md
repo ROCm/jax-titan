@@ -184,7 +184,7 @@ chmod +x "$JT_SPUR/container.sh" "$JT_SPUR/jt.sh"
 ```bash
 cat > "$JT_SPUR/build.sh" <<'EOF'
 #!/usr/bin/env bash
-# Builds the JAX wheels into $JT_ROOT/src/jax/dist, with the Bazel output root
+# Builds the JAX wheels into $JT_ROOT/dist, with the Bazel output root
 # on node-local scratch. Arguments are extra settings such as WHEELS=jaxlib.
 # Logs to $JT_ROOT/logs/build_jax_rocm.log.
 set -euo pipefail
@@ -203,11 +203,11 @@ source "$(dirname "$(readlink -f "$0")")/spur.env"
 JAX_TITAN_ROOT=$JT_ROOT
 python3 -m venv --system-site-packages ${JAX_TITAN_ROOT}/venv
 source ${JAX_TITAN_ROOT}/venv/bin/activate
-D=${JAX_TITAN_ROOT}/src/jax/dist
+D=${JAX_TITAN_ROOT}/dist
 pip install $D/jax-*.whl $D/jaxlib-*.whl
 pip install --no-deps $D/jax_rocm10_plugin-*.whl $D/jax_rocm10_pjrt-*.whl
 pip install optax scipy tiktoken pyarrow jaxtyping absl-py immutabledict typing_extensions chex
-pip install --no-deps -e ${JAX_TITAN_ROOT}/src/shardy/shardy/integrations/python/jax/mpmd
+pip install --no-deps $D/shardy_mpmd-*.whl
 pip install orbax-checkpoint pytest
 EOF
 
@@ -341,12 +341,12 @@ What differs from `scripts/container.sh` and getting_started.md section 1:
 
 ## 6. Build the wheels, or reuse them
 
-The wheels land in `$JT_ROOT/src/jax/dist` on the shared home, so you build
+The wheels land in `$JT_ROOT/dist` on the shared home, so you build
 them once and reuse them on any node. If the four wheels are there
 (`jax`, `jaxlib`, `jax_rocm10_plugin`, `jax_rocm10_pjrt`), skip this section:
 
 ```bash
-ls -l "$JT_ROOT/src/jax/dist"        # on the login node
+ls -l "$JT_ROOT/dist"        # on the login node
 ```
 
 Otherwise build them, detached, and follow the log from the login node:
@@ -778,7 +778,7 @@ on_node 'docker exec "$JT_CONTAINER" find "$JT_SCRATCH" -mindepth 1 -delete'
 - [ ] The job is `RUNNING`; `JOBID` is set and spur.env is sourced.
 - [ ] `rocm-smi` shows 8 GPUs; `gpus_free.sh` prints `free`.
 - [ ] Container started; `in_jt id` shows your uid.
-- [ ] Wheels in `$JT_ROOT/src/jax/dist` and the venv in `$JT_ROOT/venv`.
+- [ ] Wheels in `$JT_ROOT/dist` and the venv in `$JT_ROOT/venv`.
 - [ ] Data in `$JT_ROOT/data`; CPU tests pass.
 - [ ] Before each GPU run, `gpus_free.sh` prints `free` and none of your runs
       is still going.

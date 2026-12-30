@@ -60,9 +60,6 @@ df -h "$JT_SCRATCH" | tail -1
 command -v docker >/dev/null || die 7 "docker is not installed on $(hostname)"
 docker info >/dev/null 2>&1 || die 7 "docker is not usable by $U on $(hostname) (daemon down or no permission); this script needs docker"
 echo "docker $(docker version --format '{{.Server.Version}}')"
-for d in jax xla shardy; do
-  [[ -d $JAX_TITAN_ROOT/src/$d ]] || die 2 "missing $JAX_TITAN_ROOT/src/$d: run scripts/setup_sources.sh on the login node"
-done
 "$REPO/scripts/gpus_free.sh" || die 3 "GPUs are busy"
 
 STARTED=false
@@ -122,8 +119,8 @@ in_ct() {
 in_ct 'id; python3 --version'
 in_ct "test -r $REPO/scripts/env.sh" || die 7 "the container cannot read $REPO: is it on a filesystem the node mounts?"
 
-DIST=$JAX_TITAN_ROOT/src/jax/dist
-if ls "$DIST"/jaxlib-*.whl "$DIST"/jax_rocm10_plugin-*.whl "$DIST"/jax_rocm10_pjrt-*.whl >/dev/null 2>&1; then
+DIST=$JAX_TITAN_ROOT/dist
+if ls "$DIST"/jaxlib-*.whl "$DIST"/jax_rocm10_plugin-*.whl "$DIST"/jax_rocm10_pjrt-*.whl "$DIST"/shardy_mpmd-*.whl >/dev/null 2>&1; then
   stage "build: wheels exist in $DIST, skipping"
 else
   BUILD_LOG=$JAX_TITAN_ROOT/logs/build_jax_rocm.log
@@ -145,7 +142,7 @@ else
     pip install -q $DIST/jax-*.whl $DIST/jaxlib-*.whl
     pip install -q --no-deps $DIST/jax_rocm10_plugin-*.whl $DIST/jax_rocm10_pjrt-*.whl
     pip install -q optax scipy tiktoken pyarrow jaxtyping absl-py immutabledict typing_extensions chex orbax-checkpoint pytest
-    pip install -q --no-deps -e $JAX_TITAN_ROOT/src/shardy/shardy/integrations/python/jax/mpmd
+    pip install -q --no-deps $DIST/shardy_mpmd-*.whl
     touch $VENV/.jax_titan_ok" || die 5 "venv setup failed"
 fi
 

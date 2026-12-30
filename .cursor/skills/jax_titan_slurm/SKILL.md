@@ -6,9 +6,9 @@ description: >-
   benchmark JAX-Titan (a Llama, MaxText or FLUX.1 model) through Slurm,
   sbatch or a cluster scheduler; when a submitted job stays pending and you
   need to know why or how long; when the job's container, wheel build, venv
-  or trainer fails on the node; when setting up the source trees for a first
+  or trainer fails on the node; when preparing a first
   job; and when adapting the scripts to a new cluster. Covers
-  scripts/setup_sources.sh, scripts/slurm_submit.sh and scripts/slurm_job.sh.
+  scripts/slurm_submit.sh and scripts/slurm_job.sh.
 ---
 
 # JAX-Titan with Slurm sbatch
@@ -61,18 +61,17 @@ cluster values. Command-line options (`-p`, `-q`, `-A`, `-t`) override it.
 
 | Step | Where | Command | Time |
 |---|---|---|---|
-| Source trees, once | login node | `scripts/setup_sources.sh` | 1-3 min |
 | Submit | login node | `scripts/slurm_submit.sh [-p P] [-q Q] [-A A] [-t T] -- TRAINER FLAGS` | seconds |
 | Job | compute node | `scripts/slurm_job.sh` (sbatch runs it) | see below |
 
 `slurm_job.sh` prints each stage as `=== <time> <stage>` and skips a setup
 stage whose output exists on the shared filesystem:
 
-1. `node`: host, scratch, the requirements above, the source trees,
+1. `node`: host, scratch, the requirements above,
    `gpus_free.sh` (exit 3 when another process holds a GPU).
 2. `container`: pulls the image (about 1.5 min), starts
    `<user>_therock-10.1_jax_titan_<JobID>` with the job user's uid.
-3. `build wheels`: only when `${JAX_TITAN_ROOT}/src/jax/dist` lacks them;
+3. `build wheels`: only when `${JAX_TITAN_ROOT}/dist` lacks them;
    about 10 min on 236 CPUs, log in `logs/build_jax_rocm.log`.
 4. `venv`: only when `${JAX_TITAN_ROOT}/venv/.jax_titan_ok` is missing;
    about 2 min.
@@ -85,16 +84,13 @@ stage whose output exists on the shared filesystem:
    container, removes the container, waits up to 60 s for `gpus_free.sh`,
    prints `GPU state after N s: free` and `job exit=<rc>`.
 
-Exit codes: 2 missing source trees, 3 GPUs busy, 4 build failed, 5 venv
+Exit codes: 3 GPUs busy, 4 build failed, 5 venv
 failed, 6 no GPUs in JAX, 7 a requirement is missing, 143 SIGTERM; otherwise
 the trainer's (137 = `TRAIN_TIMEOUT`).
 
 ## Before Submitting
 
-1. `scripts/setup_sources.sh` once: jax and xla become detached worktrees of
-   sibling `../jax` and `../xla` checkouts when they exist (the user's
-   checkouts do not change), Shardy is cloned at the commit XLA pins, and the
-   patches are applied. Existing trees are left alone.
+1. No source checkout is needed: the wheel build fetches JAX, XLA and Shardy.
 2. `df -h` the shared filesystem: sources, wheels and venv take about 3 GB,
    an 8B checkpoint 80 GB.
 3. Pick partition, QOS and account, and read why a job pends:
@@ -163,11 +159,10 @@ grep -E 'GPU state after|job exit=' $LOGS/<JobID>.out       # free, exit=0
 
 | Symptom | Cause and fix |
 |---|---|
-| Exit 2, `missing .../src/<tree>` | Run `scripts/setup_sources.sh` on the login node |
 | Exit 3, `GPUs are busy` | Another process holds a GPU on that node; resubmit with `SBATCH_EXTRA="-x <node>"` |
 | Exit 7, `docker is not usable` | The cluster does not give jobs docker: stop and tell the user |
 | sbatch rejects `--signal` or `--gpus-per-node` | Set `JT_SIGNAL=` or `JT_GPU_REQUEST=--gres=gpu:8` in the cluster settings |
-| Exit 4, build failed | Read the end of `logs/build_jax_rocm.log`; a patch that no longer applies means the trees moved off the tested revisions |
+| Exit 4, build failed | Read the end of `logs/build_jax_rocm.log`; a patch that no longer applies does not match the commit in `MODULE.bazel` |
 | Download 404 from `mirror.bazel.build` | Normal: Bazel falls back to the next URL |
 | `CANCELLED` under a preemptible QOS | Preempted; resubmit, the finished setup stages are skipped |
 | Exit 137 | `TRAIN_TIMEOUT` killed the trainer; raise it or lower `--steps` |

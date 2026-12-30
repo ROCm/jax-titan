@@ -2,7 +2,7 @@
 
 JAX-Titan runs in a TheRock ROCm container with JAX built from source, because
 the stock jaxlib cannot compile Shardy MPMD programs without Pathways. All
-build trees, the venv, data and logs live in `JAX_TITAN_ROOT`, which defaults to
+build output, the venv, data and logs live in `JAX_TITAN_ROOT`, which defaults to
 `.jax_titan` next to this repository.
 
 ## 1. Container
@@ -20,25 +20,9 @@ runs as your uid, so files keep their host owner.
 
 ## 2. Sources
 
-`scripts/setup_sources.sh` creates these trees in `${JAX_TITAN_ROOT}/src` and
-applies the jaxlib patch from `third_party/patches`:
-
-| Tree | Revision | Patch |
-|---|---|---|
-| `jax` | ROCm/jax [`rocm-jaxlib-v0.12.2`](https://github.com/ROCm/jax/tree/rocm-jaxlib-v0.12.2) (`bf8427aeb2`): the tag `jax-v0.12.2` with XLA pinned to the tree below | `jaxlib-ifrt-ir-on-pjrt.patch` |
-| `xla` | ROCm/xla [`rocm-jaxlib-v0.12.2`](https://github.com/ROCm/xla/tree/rocm-jaxlib-v0.12.2) (`34f9aac6d4`): the XLA that `jax-v0.12.2` pins and three ROCm commits | none |
-| `shardy` | the commit pinned in that XLA's `third_party/shardy/workspace.bzl` (`b0fe9487`) | none |
-
-The build script builds against the `xla` tree, which is the commit jax's
-`MODULE.bazel` pins, so a change there is built. Shardy's C++ comes from XLA's
-own archive of the pinned commit; the `shardy` tree is where step 4 installs
-the MPMD Python package from.
-
-To move an existing `JAX_TITAN_ROOT` to new revisions, remove its `jax`, `xla`
-and `shardy` trees first (`git worktree remove --force` for a worktree): the
-script leaves a tree that exists as it is, and warns when it lacks the tested
-revision. Then build again and make a new `venv`. A second `JAX_TITAN_ROOT`
-keeps the old stack beside the new one.
+JAX, XLA and Shardy need no checkout: Bazel fetches JAX and XLA at the commits
+of `MODULE.bazel` and applies the patches of `third_party/patches`, and the
+the MPMD package comes from the Shardy that XLA pins.
 
 The operator providers JAX-AITER and JAX-Triton, and the Gluon GEMMs of
 gfx950-gluon-tutorials, are git submodules in `third_party/`, pinned to tested
@@ -57,27 +41,31 @@ one.
 
 ## 3. Build
 
-Inside the container, build the `jax`, `jaxlib`, `jax-rocm-plugin` and
-`jax-rocm-pjrt` wheels for gfx950:
+Inside the container, build the `jax`, `jaxlib`, `jax-rocm-plugin`,
+`jax-rocm-pjrt` and `shardy-mpmd` wheels for gfx950 into
+`${JAX_TITAN_ROOT}/dist`:
 
 ```bash
-scripts/build_jax_rocm.sh                 # about 25 minutes on 256 cores
-WHEELS=jaxlib scripts/build_jax_rocm.sh   # jaxlib only, about 2 minutes
+scripts/build_jax_rocm.sh
+WHEELS=jaxlib scripts/build_jax_rocm.sh   # jaxlib only
 ```
 
-The script follows the ROCm/xla `rocm-dev-infra` README: hermetic Clang and
-the TheRock 10.0 tarball for the build. Runs use the container's ROCm 10.1.
+The script runs this repository's Bazel build ([bazel.md](bazel.md)), so the
+wheels are built as CI builds what it tests. To build from your own checkout of
+JAX or XLA, apply the patches `MODULE.bazel` names to it, and pass it in
+`BAZEL_EXTRA`, such as `BAZEL_EXTRA=--override_module=xla=/path/to/xla`. Runs
+use the container's ROCm 10.1.
 
 ## 4. Python environment
 
 ```bash
 python3 -m venv --system-site-packages ${JAX_TITAN_ROOT}/venv
 source ${JAX_TITAN_ROOT}/venv/bin/activate
-D=${JAX_TITAN_ROOT}/src/jax/dist
+D=${JAX_TITAN_ROOT}/dist
 pip install $D/jax-*.whl $D/jaxlib-*.whl
 pip install --no-deps $D/jax_rocm10_plugin-*.whl $D/jax_rocm10_pjrt-*.whl
 pip install optax scipy tiktoken pyarrow jaxtyping absl-py immutabledict typing_extensions chex
-pip install --no-deps -e ${JAX_TITAN_ROOT}/src/shardy/shardy/integrations/python/jax/mpmd
+pip install --no-deps $D/shardy_mpmd-*.whl
 # Optional, for TE operators: the ROCm/maxtext nightly TE wheel of 2026-11-02
 # (TE 199f548960fa). It pins jax==0.12.0; --no-deps keeps the jax built above.
 pip install --no-deps "https://github.com/ROCm/maxtext/releases/download/te-rocm-wheels-2026-11-02-199f548960fa/transformer_engine-2.20.0.dev0%2B199f54896-1.mi355-cp312-cp312-linux_x86_64.whl"

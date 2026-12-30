@@ -19,6 +19,16 @@ filegroup(
     visibility = ["//tests:__pkg__"],
 )
 
+# The files that write a version that another one writes too (tests/test_bazel.py).
+filegroup(
+    name = "pinned_versions",
+    srcs = [
+        "MODULE.bazel",
+        "//jax_titan:models/adapters/maxdiffusion.py",
+    ],
+    visibility = ["//tests:__pkg__"],
+)
+
 filegroup(
     name = "examples",
     srcs = glob(["examples/**"]),

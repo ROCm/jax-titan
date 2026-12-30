@@ -43,7 +43,7 @@ def test_on_4_gpus():
 
 Bazel runs the two kinds as separate targets, which `tests/BUILD.bazel`
 declares: add the tag `gpu:N` when a file gets its first test for N GPUs
-([bazel.md](bazel.md#targets)). [tests/conftest.py](../tests/conftest.py) makes
+([bazel.md](bazel.md#targets)). The file's CPU target fails until it is there. [tests/conftest.py](../tests/conftest.py) makes
 each pytest command run one kind:
 
 - **`python -m pytest tests/`** runs the CPU tests, with JAX on 8 CPU devices,
@@ -81,20 +81,18 @@ python -m pytest tests/ --store-durations --clean-durations \
 
 | Package | Fixed by | To update |
 |---|---|---|
-| JAX's Python code and the ROCm PJRT and plugin wheels | `MODULE.bazel`: a commit of ROCm/jax, from whose source Bazel takes them | Change the commit, and copy JAX's overrides and their patches from it |
-| jaxlib and Shardy's MPMD package | `bazel/requirements.in`: a release of wheels of this repository, with the checksums in `.github/ci-wheels.sha256` | Publish new wheels (below) |
+| JAX: its Python code, `jaxlib` and the ROCm PJRT and plugin wheels | `JAX_COMMIT` and `JAX_SHA256` in `MODULE.bazel`, from whose source Bazel builds them | Change both, and copy JAX's overrides and their patches from that commit |
+| Shardy's MPMD package | The Shardy that XLA pins, through `bazel/third_party/shardy_mpmd.bzl` | Changes with the XLA commit |
 | MaxDiffusion | `MAXDIFFUSION_COMMIT` in `MODULE.bazel` and `PINNED_COMMIT` in `jax_titan/models/adapters/maxdiffusion.py`, with `third_party/patches/maxdiffusion-*.patch` | Change both commits together |
 | Every other Python package | `bazel/requirements_lock.txt`, at the versions of [.github/ci-constraints.txt](../.github/ci-constraints.txt) | Edit the versions, then run `bazel/update_lock.sh` |
-| The ROCm of the GPU tests | `MODULE.bazel` | Change the tarball and its checksum |
+| The ROCm of the GPU tests | `MODULE.bazel`: 10.2.0 | Change the tarball and its checksum |
 | The container of the job and of the cluster's workers | The workflow and `.bazelrc` | Change the digest in both |
 | GitHub Actions | Commit hashes in the workflow | Dependabot opens the pull requests |
 
 ### New wheels
 
-The wheels hold jaxlib with the patch of
-[third_party/patches](../third_party/patches), built at the revisions of
-`scripts/setup_sources.sh`. After a change to that patch or a revision, CI keeps
-testing the old build until `bazel/requirements.in` names a new one:
+Bazel builds JAX and Shardy's MPMD package from source, so a new commit or
+patch needs no new wheels for CI. To publish wheels for use without a build:
 
 1. Build the wheels with `scripts/build_jax_rocm.sh`
    ([getting_started.md](getting_started.md#3-build)).
@@ -102,19 +100,15 @@ testing the old build until `bazel/requirements.in` names a new one:
    draft release and writes their checksums to `.github/ci-wheels.sha256`.
 3. Review the draft, and publish it with the `gh release edit` command the
    script prints.
-4. Put the URLs and checksums of the `jaxlib` and `shardy-mpmd` wheels into
-   `bazel/requirements.in`, run `bazel/update_lock.sh`, set `JAX_COMMIT` in
-   `MODULE.bazel` to the revision of JAX the wheels were built from, and commit
-   these with the checksum file.
-
 ## Pitfalls
 
-- **Old wheels.** A change to a jaxlib patch, or to a revision in
-  `scripts/setup_sources.sh`, passes CI untested until the wheels hold it.
-- **Nothing compares the pins.** A version that is written in two places, such
-  as MaxDiffusion's commit, must be changed in both.
-- **GPUs.** CI has targets for one and two GPUs. Run a test marked `gpu(4)` or
-  higher by hand, or add its tag to `tests/BUILD.bazel`.
+- **Released wheels.** CI does not test them.
+- **ROCm versions differ.** CI runs the GPU tests on ROCm 10.2.0, and the
+  containers of [getting_started.md](getting_started.md) run 10.1.
+- **Versions written twice.** `tests/test_bazel.py` fails when `MODULE.bazel` and
+  the adapter name different MaxDiffusion commits.
+- **GPUs.** CI has targets for the counts that `tests/BUILD.bazel` tags, so far
+  one and two GPUs. A test marked `gpu(4)` needs the tag `gpu:4`.
 - **No autotuning.** Unless `XLA_FLAGS` is set, `--gpus` makes XLA run
   hipBLASLt's first choice for every GEMM
   (`--xla_gpu_autotune_level=0 --xla_gpu_enable_triton_gemm=false`). With XLA's

@@ -4,11 +4,8 @@
 # maxdiffusion, transformers, diffusers, ideogram, command_a and mlperf.
 --extra-index-url https://download.pytorch.org/whl/cpu
 
-# The wheels of .github/ci-wheels.sha256, but for jax, which MODULE.bazel builds
-# from source (update_lock.sh keeps it out of the lock), and the ROCm wheels,
-# which Bazel builds from source.
-jaxlib @ https://github.com/ROCm/jax-titan/releases/download/jax-wheels-2026-12-29-bf8427a/jaxlib-0.12.2%2Bjaxtitan-cp312-cp312-manylinux_2_27_x86_64.whl#sha256=9c29c0bfc6f83c89001346ef44c3045b16833e90c911193f7d7225dcd2403bf7
-shardy-mpmd @ https://github.com/ROCm/jax-titan/releases/download/jax-wheels-2026-12-29-bf8427a/shardy_mpmd-0.0.1-py3-none-any.whl#sha256=381184d33a1994cbbca9fa58fa6626503c62671109d0944432a5b814e8a34dc5
+# MODULE.bazel builds jax, jaxlib, the ROCm wheels and Shardy's MPMD package from
+# source; update_lock.sh keeps jax and jaxlib out of the lock.
 
 # Source archives, at the revisions of pyproject.toml.
 flax @ https://github.com/google/flax/archive/b3243f77ac3bb4a83c490357ff8a6b0444836adb.tar.gz

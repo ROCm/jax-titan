@@ -20,18 +20,29 @@ pip.parse(
 )
 use_repo(pip, pypi = "jax_titan_pypi")
 
-# JAX as a Bazel module, to build the ROCm PJRT and plugin wheels from source with
+# The ROCm/jax commit, on the branch rocm-jaxlib-v0.12.2, that JAX's Python code,
+# jaxlib and the ROCm PJRT and plugin wheels are all built from.
+JAX_COMMIT = "bf8427aeb22d55917fb7302810f19134e40c51c4"
+
+JAX_SHA256 = "e1c2d1ed4f095bf244c07952a9da665222f76ec114e44fa50f924b08837b9057"
+
+# JAX as a Bazel module, to build jaxlib and the ROCm wheels from source with
 # XLA. Bazel takes overrides from the root module only, so those of JAX's
 # MODULE.bazel are repeated here; change them together with JAX_COMMIT.
 bazel_dep(name = "jax", repo_name = "jax_module")
 archive_override(
     module_name = "jax",
     patch_strip = 1,
-    # Declares JAX's pypi packages also when JAX is not the root module.
-    patches = ["//bazel/third_party/jax:pypi.patch"],
-    sha256 = "e1c2d1ed4f095bf244c07952a9da665222f76ec114e44fa50f924b08837b9057",
-    strip_prefix = "jax-bf8427aeb22d55917fb7302810f19134e40c51c4",
-    urls = ["https://github.com/ROCm/jax/archive/bf8427aeb22d55917fb7302810f19134e40c51c4.tar.gz"],
+    patches = [
+        # Declares JAX's pypi packages also when JAX is not the root module.
+        "//bazel/third_party/jax:pypi.patch",
+        # Builds the jax wheel also when JAX is not the root module.
+        "//bazel/third_party/jax:wheel_sources.patch",
+        "//third_party/patches:jaxlib-ifrt-ir-on-pjrt.patch",
+    ],
+    sha256 = JAX_SHA256,
+    strip_prefix = "jax-" + JAX_COMMIT,
+    urls = ["https://github.com/ROCm/jax/archive/%s.tar.gz" % JAX_COMMIT],
 )
 
 bazel_dep(name = "rules_fortran")
@@ -127,14 +138,22 @@ override_repo(
     config_rocm_hipcc = "config_rocm_hipcc",
 )
 
+# Shardy's MPMD package, from the Shardy that XLA builds jaxlib with.
+third_party = use_extension("@xla//third_party/extensions:third_party.bzl", "third_party_ext")
+use_repo(third_party, "shardy")
+
+shardy_mpmd = use_repo_rule("//bazel/third_party:shardy_mpmd.bzl", "shardy_mpmd")
+
+shardy_mpmd(
+    name = "shardy_mpmd",
+    shardy_file = "@shardy//shardy/integrations/python/jax/mpmd/jaxlib:BUILD",
+)
+
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
-# JAX from source: the head of the branch rocm-jaxlib-v0.12.2 of ROCm/jax, from
-# which the jaxlib and ROCm plugin wheels of bazel/requirements.in are built.
-# The lock holds no jax wheel. The version is the one those wheels carry; without
-# it, JAX names itself after the day it runs.
-JAX_COMMIT = "bf8427aeb22d55917fb7302810f19134e40c51c4"
-
+# JAX's Python code. The lock holds no jax or jaxlib wheel. The version is that of
+# the wheels built from source (.bazelrc); without it, JAX names itself after the
+# day it runs.
 http_archive(
     name = "jax",
     build_file = "//bazel/third_party:jax.BUILD",
@@ -146,7 +165,7 @@ http_archive(
         "mkdir jax-0.12.2+jaxtitan.dist-info",
         "printf 'Metadata-Version: 2.1\\nName: jax\\nVersion: 0.12.2+jaxtitan\\n' > jax-0.12.2+jaxtitan.dist-info/METADATA",
     ],
-    sha256 = "e1c2d1ed4f095bf244c07952a9da665222f76ec114e44fa50f924b08837b9057",
+    sha256 = JAX_SHA256,
     strip_prefix = "jax-" + JAX_COMMIT,
     urls = ["https://github.com/ROCm/jax/archive/%s.tar.gz" % JAX_COMMIT],
 )
@@ -171,7 +190,7 @@ http_archive(
 
 # The ROCm of the gpu tests. --repo_env=ROCM_PATH=<dir> takes a local one, and
 # --repo_env=ROCM_DISTRO_URL= with ROCM_DISTRO_HASH= another tarball. The default
-# is the one the plugin wheels above were built for. They hold no ROCm
+# is what the plugin wheels are built with here. They hold no ROCm
 # libraries, and the RBE workers have no ROCm.
 rocm_hermetic_download = use_repo_rule(
     "//bazel/third_party:rocm_download.bzl",

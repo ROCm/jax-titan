@@ -4,7 +4,8 @@
 # The test suite, run by Bazel on the Buildbarn cluster bb-rbe.amd.com
 # (docs/bazel.md): the CPU tests and the GPU tests, in one Bazel invocation. The
 # runner only drives Bazel. It must resolve
-# bb-rbe.amd.com and hold the client certificate of rocm_rbe_dev in /data.
+# bb-rbe.amd.com and hold the client certificate of rocm_rbe_dev in /data. A
+# volume mounted at /bazel-repo-cache keeps Bazel's downloads between runs.
 
 name: JAX-Titan CI
 

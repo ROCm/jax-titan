@@ -10,7 +10,7 @@ _GPU_POOLS = {
     8: "linux_x64_multigpu_8",
 }
 
-def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = [], deps = [], cpu = True):
+def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = [], deps = []):
     """Declares the targets that run tests/<name>.py with pytest.
 
     Args:
@@ -23,7 +23,6 @@ def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = [], dep
       data: the files the test reads besides jax_titan.
       helpers: the modules of tests/ that it imports.
       deps: the packages the test uses beyond those of jax_titan.
-      cpu: False for a file whose tests are all marked gpu.
     """
     src = name + ".py"
     gpu_counts = []
@@ -45,18 +44,22 @@ def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = [], dep
     data = ["//:pyproject.toml"] + data
     deps = ["//bazel:test_deps", "//jax_titan"] + deps
 
-    if cpu:
-        py_test(
-            name = name,
-            args = ["tests/" + src],
-            # pytest-split reads the durations to make the shards.
-            data = data + (["cpu_test_durations.json"] if cpu_shards > 1 else []),
-            shard_count = cpu_shards if cpu_shards > 1 else None,
-            exec_properties = {"test.Pool": _GPU_POOLS[1]} if "high_memory" in cpu_tags else {},
-            tags = cpu_tags,
-            deps = deps,
-            **common
-        )
+    # Every file has a CPU target, also one whose tests are all marked gpu: it
+    # fails when a marker has no gpu:N tag (tests/conftest.py).
+    py_test(
+        name = name,
+        args = [
+            "tests/" + src,
+            "--gpu-targets=" + ",".join([str(count) for count in gpu_counts]),
+        ],
+        # pytest-split reads the durations to make the shards.
+        data = data + (["cpu_test_durations.json"] if cpu_shards > 1 else []),
+        shard_count = cpu_shards if cpu_shards > 1 else None,
+        exec_properties = {"test.Pool": _GPU_POOLS[1]} if "high_memory" in cpu_tags else {},
+        tags = cpu_tags,
+        deps = deps,
+        **common
+    )
 
     rocm = "@rocm_dist//:rocm_dist/.info/version"
     for count in gpu_counts:

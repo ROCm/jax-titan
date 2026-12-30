@@ -195,12 +195,8 @@ for a later comparison: do not import from it or edit it.
   (hipBLASLt's first choice for every GEMM): with autotuning the tests take
   several times as long. CI runs the targets for one and two GPUs, so a test
   that needs more GPUs runs only by hand on a dev node.
-- CI takes JAX's Python code and the ROCm wheels from the source of the commit
-  `MODULE.bazel` names, and jaxlib from a release of wheels that
-  `bazel/requirements.in` names. After a change to a revision in
-  `scripts/setup_sources.sh` or to a patch, build again, publish new wheels with
-  `scripts/publish_ci_wheels.sh` and follow `docs/ci.md`, or CI tests the old
-  stack.
+- CI builds JAX, XLA and Shardy's MPMD package from source, at the commits of
+  `MODULE.bazel` and with its patches, so it tests a change to them as it is.
 - CI installs every other package at the version `.github/ci-constraints.txt`
   names, so a new release of a dependency cannot turn CI red. After editing it,
   run `bazel/update_lock.sh`.

@@ -1,5 +1,8 @@
 load("@rules_python//python:defs.bzl", "py_library")
 
+# tests/test_bazel.py compares its commit with MODULE.bazel's.
+exports_files(["models/adapters/maxdiffusion.py"])
+
 py_library(
     name = "jax_titan",
     srcs = glob(["**/*.py"]),
@@ -18,14 +21,14 @@ py_library(
         "@jax",
         "@pypi//absl_py",
         "@pypi//immutabledict",
-        "@pypi//jaxlib",
+        "@jax_module//jaxlib/tools:jaxlib_py_import",
         "@pypi//jaxtyping",
         "@pypi//numpy",
         "@pypi//optax",
         "@pypi//orbax_checkpoint",
         "@pypi//pyarrow",
         "@pypi//scipy",
-        "@pypi//shardy_mpmd",
+        "@shardy_mpmd",
         "@pypi//tiktoken",
         "@pypi//typing_extensions",
     ],

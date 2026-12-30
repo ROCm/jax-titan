@@ -20,9 +20,9 @@ upstream bug inside `jax_titan`.
 | Owner | Source tree | Fix goes to |
 |-------|-------------|-------------|
 | JAX-Titan | `jax_titan/` | Normal commit |
-| jaxlib (`sdy_mpmd.cc`, `py_mpmd_loaded_executable.cc`) | `${JAX_TITAN_ROOT}/src/jax` | `third_party/patches/jaxlib-*.patch` |
-| Shardy MPMD: Python API, partitioner, jaxlib glue (`mpmd_program.cc`) | `${JAX_TITAN_ROOT}/src/shardy` | `third_party/patches/shardy-*.patch` (none today) |
-| XLA: IFRT IR (`xla/python/ifrt/ir`), PJRT (`xla/pjrt`), GPU compiler, ROCm profiler | `${JAX_TITAN_ROOT}/src/xla` | `third_party/patches/xla-*.patch` (none today) |
+| jaxlib (`sdy_mpmd.cc`, `py_mpmd_loaded_executable.cc`) | your checkout of ROCm/jax | `third_party/patches/jaxlib-*.patch` |
+| Shardy MPMD: Python API, partitioner, jaxlib glue (`mpmd_program.cc`) | your checkout of openxla/shardy | `third_party/patches/shardy-*.patch` (none today) |
+| XLA: IFRT IR (`xla/python/ifrt/ir`), PJRT (`xla/pjrt`), GPU compiler, ROCm profiler | your checkout of ROCm/xla | `third_party/patches/xla-*.patch` (none today) |
 | MaxDiffusion model code (MaxText needs no patch today) | `${JAX_TITAN_ROOT}/src/maxdiffusion` | `third_party/patches/maxdiffusion-*.patch` |
 | TE and JAX-AITER kernels | the TE wheel; `third_party/jax-aiter` | Report upstream; meanwhile make the provider's `supports()` decline the case |
 | ROCm, RCCL, driver | none | File an issue; work around only in the environment |
@@ -47,9 +47,9 @@ JAX-Titan bug; fix the caller.
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | `PjRtCompiler requires an HloProgram` | jaxlib without the IFRT-IR-on-PJRT patch | Rebuild with `jaxlib-ifrt-ir-on-pjrt.patch` |
-| The ROCm platform is rejected in the IFRT IR atom-program passes | XLA older than openxla/xla#52290 | Build against the revisions of `scripts/setup_sources.sh` |
-| `ModuleNotFoundError: mlir` from Shardy's `jit.py` | Shardy older than openxla/shardy#1822 | Install the MPMD package from the `shardy` tree of `scripts/setup_sources.sh` |
-| A partitioning option has no effect | jaxlib built with a Shardy older than openxla/shardy#1821, whose `ParsePartitioningOptions` dropped it | Build at the revisions of `scripts/setup_sources.sh`; check Shardy's log of the per-mesh fragment order |
+| The ROCm platform is rejected in the IFRT IR atom-program passes | XLA older than openxla/xla#52290 | Build at the commits of `MODULE.bazel` |
+| `ModuleNotFoundError: mlir` from Shardy's `jit.py` | Shardy older than openxla/shardy#1822 | Install the MPMD wheel of `scripts/build_jax_rocm.sh` |
+| A partitioning option has no effect | jaxlib built with a Shardy older than openxla/shardy#1821, whose `ParsePartitioningOptions` dropped it | Build at the commits of `MODULE.bazel`; check Shardy's log of the per-mesh fragment order |
 | Microbatch 0's backward runs last in 1F1B | Optimizer update merged before scheduling | `mpmd_merge_inferred_after_scheduling` (default in `make_config`) |
 | `No module named 'torch'` importing MaxDiffusion's FLUX.1 | MaxDiffusion imports its PyTorch weight converter at module level | `maxdiffusion-optional-torch.patch` |
 | FLUX.1-dev fails with a broadcast error in `time_text_embed` or its first block | MaxDiffusion embeds timestep and guidance twice since `64450df4` | `maxdiffusion-flux1-guidance-embedding.patch` |
@@ -70,21 +70,18 @@ JAX-Titan bug; fix the caller.
 
 1. Log the bug in `${JAX_TITAN_ROOT}/notes/debug-log.md`: symptom, trace,
    owner.
-2. Check whether upstream already fixed it:
-   `git -C ${JAX_TITAN_ROOT}/src/<tree> fetch origin main` and
-   `git show origin/main:<path>`.
-3. Edit the worktree in `${JAX_TITAN_ROOT}/src/<tree>`, never the user's own
-   checkouts.
-4. Regenerate the patch:
-   `git -C ${JAX_TITAN_ROOT}/src/<tree> diff -- <paths> > third_party/patches/<name>.patch`,
-   and describe it in `third_party/patches/README.md`.
-5. Rebuild: `WHEELS=jaxlib scripts/build_jax_rocm.sh` for jaxlib (2-4
-   minutes), or the full build for XLA changes in the ROCm plugin. For Shardy
-   C++, which otherwise comes from the archive XLA pins, add
-   `BAZEL_EXTRA=--override_repository=shardy=${JAX_TITAN_ROOT}/src/shardy`.
-   Python-only Shardy changes need no rebuild.
+2. Check whether upstream already fixed it, in a clone of its repository:
+   `git fetch origin main` and `git show origin/main:<path>`.
+3. Edit a new worktree at the commit `MODULE.bazel` or XLA names, never the
+   user's own checkouts, and apply the patches `MODULE.bazel` names to it.
+4. Regenerate the patch: `git diff -- <paths> > third_party/patches/<name>.patch`
+   in that worktree, and describe it in `third_party/patches/README.md`.
+5. Rebuild with the worktree: `WHEELS=jaxlib scripts/build_jax_rocm.sh` for
+   jaxlib, or the full build for XLA changes in the ROCm plugin, with
+   `BAZEL_EXTRA=--override_module=jax=<worktree>` (or `xla=`). For Shardy,
+   `BAZEL_EXTRA=--override_repository=xla++third_party_ext+shardy=<worktree>`.
 6. Reinstall:
-   `pip install --force-reinstall --no-deps ${JAX_TITAN_ROOT}/src/jax/dist/<wheel>`.
+   `pip install --force-reinstall --no-deps ${JAX_TITAN_ROOT}/dist/<wheel>`.
 7. Verify: the failing case, then `python -m pytest tests/`, then one GPU run
    on an idle node.
 8. Record the result in the notes, and list the patch as an upstream PR to
@@ -96,8 +93,7 @@ JAX-Titan bug; fix the caller.
   `jax_titan/_compat.py`.
 - Never copy upstream files into `jax_titan` to work around a bug.
 - One patch file per upstreamable change; patches stay Apache-2.0.
-- XLA stays at the revision `scripts/setup_sources.sh` names, which is the one
-  ROCm/jax pins; the build script builds against `${JAX_TITAN_ROOT}/src/xla`.
+- XLA stays at the commit `MODULE.bazel` names, which is the one ROCm/jax pins.
 - Never push, and never target the rocm-xla `main` branch, which is a mirror.
 
 ## Pairing

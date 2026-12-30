@@ -1,7 +1,7 @@
 load("@rules_python//python:defs.bzl", "py_library")
 
 # The Python package of jax/, as the jax wheel holds it. jaxlib, with the
-# compiled code, comes from our wheel release.
+# compiled code, is built from the same source.
 py_library(
     name = "jax",
     srcs = glob(["jax/**/*.py"]),
@@ -13,7 +13,7 @@ py_library(
     imports = ["."],
     visibility = ["//visibility:public"],
     deps = [
-        "@pypi//jaxlib",
+        "@jax_module//jaxlib/tools:jaxlib_py_import",
         "@pypi//ml_dtypes",
         "@pypi//numpy",
         "@pypi//opt_einsum",
