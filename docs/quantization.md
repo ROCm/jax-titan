@@ -89,14 +89,14 @@ Each recipe on each backend, in the parallel strategies that Llama has trained w
 | Strategy | `fp8` on `xla` | `fp8_delayed` on `xla` | `mxfp8` on `xla` | `mxfp4` on `xla` | `fp8` on `te` | `fp8_delayed` on `te` | `mxfp8` on `te` | `mxfp4` on `aiter` |
 |---|---|---|---|---|---|---|---|---|
 | DP (`--data_parallel`) | yes | yes | yes | yes | yes | yes | yes | yes |
-| FSDP (no flag) | yes | yes | yes | yes | no | yes | yes | no |
+| FSDP (no flag) | yes | yes | yes | yes | no | yes | yes | yes |
 | TP + DP (`--tensor_parallel` with `--data_parallel`) | yes | yes | yes | yes | yes | yes | yes | not run |
 | PP + DP (`--pipeline_parallel` with `--data_parallel`) | yes | no | yes | yes | yes, with `--per_device=shard_map` | no | yes, with `--per_device=shard_map` | not run |
 
 `te` has no `mxfp4`: with it, the run stops while the step is traced. `aiter` (JAX-AITER) has
-`mxfp4` alone, and is refused with FSDP, where JAX-AITER partitions the GEMMs of Llama's MLP
-wrongly. Its GEMMs need dimensions that are multiples of 256, and sequences of a multiple of 256
-tokens. On Llama 3.1 8B its training steps are slower than BF16's
+`mxfp4` alone. Its GEMMs need dimensions that are multiples of 256, and sequences of a multiple
+of 256 tokens; with FSDP, each device's share of a weight must be a multiple of 256 as well
+([below](#requirements-and-pitfalls)). On Llama 3.1 8B its training steps are slower than BF16's
 ([pipelines.md](pipelines.md#mxfp4-gemms-of-jax-aiter-2026-12-29-4x-mi355x)).
 
 ## Requirements and pitfalls
@@ -130,3 +130,13 @@ tokens. On Llama 3.1 8B its training steps are slower than BF16's
 - **The first step of `fp8_delayed` casts with scales of 1,** as in Transformer Engine and MaxText,
   and so does the first step after a resume that starts the state new: small values become zero in
   that step.
+- **`mxfp4` on `aiter` with FSDP needs each device's share of a weight to be a multiple of 256**
+  in the weight's first dimension, along which FSDP splits it. Llama 3.1 8B meets this on 4 and
+  on 8 GPUs. A model that does not fails while its step compiles, with JAX-AITER's
+  `Mismatch in result shapes`: use `--data_parallel` for it.
+- **Two runs of `mxfp4` on `aiter` are not the same bit for bit.** One of JAX-AITER's GEMMs
+  returns slightly different values in two identical calls, and rounding to 4 bits makes that
+  another draw of the rounding noise within a few GEMMs. Two runs of one step agree in loss and in
+  gradient norm, and not gradient by gradient; neither do FSDP and data parallelism. Compare such
+  runs by their loss curves, over several runs of each
+  ([pipelines.md](pipelines.md#mxfp4-gemms-of-jax-aiter-with-fsdp-2026-12-30-8x-mi350x)).

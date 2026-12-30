@@ -368,12 +368,11 @@ The implementations of `ops.linear`:
 - **A recipe has the same formats on every backend,** those of 1.1. The results differ in the last
   bits, and for `fp8` in the values that one scale covers: on `te` X and G take one for each device
   (4.1).
-- **`aiter` has `mxfp4` alone, and not with FSDP.** At the JAX-AITER of `third_party/jax-aiter`,
-  with two settings of its own that the backend sets, its MXFP4 GEMMs pass `ops.conformance` in
-  every mode but `vmap`
-  ([../pipelines.md](../pipelines.md#mxfp4-gemms-of-jax-aiter-2026-12-29-4x-mi355x)). With FSDP,
-  JAX-AITER partitions the weight gradient of Llama's MLP wrongly, so the trainer refuses the
-  pair. The GEMMs decline dimensions that are not multiples of 256.
+- **`aiter` has `mxfp4` alone.** At the JAX-AITER of `third_party/jax-aiter`, with two settings
+  of its own that the backend sets, its MXFP4 GEMMs pass `ops.conformance` in every mode but
+  `vmap` ([../pipelines.md](../pipelines.md#mxfp4-gemms-of-jax-aiter-2026-12-29-4x-mi355x)). The
+  backend keeps the input of each GEMM in the batch's tensor placement, which FSDP needs (4.1).
+  The GEMMs decline dimensions that are not multiples of 256.
 - **What the MX recipes need on `xla`** is in
   [../quantization.md](../quantization.md#requirements-and-pitfalls), and which kernels XLA picked
   for them in [../quantization_vs_maxtext.md](../quantization_vs_maxtext.md#gemms).
@@ -480,6 +479,18 @@ Both are automatic, and the user sets nothing:
   weights sharded along K. So JAX-Titan names no axis, and the refusal stays.
 - **`fp8_delayed` runs on `te` with FSDP.** Its scale is a state that every device holds the same,
   so a gathered weight is decoded with the scale it was cast with (5.2).
+- **`mxfp4` on `aiter` runs with FSDP, with the input of each GEMM in the batch's tensor
+  placement.** JAX-AITER partitions the gradient of a weight for an input that is split along its
+  tokens alone. A model keeps its activations so at stage boundaries, and the input of `swiglu`'s
+  third GEMM is inside the op: FSDP splits `w_down` along the MLP's hidden dimension, and Shardy
+  split that input along it too, which JAX-AITER's partitioning cannot name. So a layout gives the
+  ops the batch's tensor placement while it traces a stage, and the backend keeps each input in
+  it. `ops.conformance` runs its two FSDP modes as a training step does, with that placement set
+  and each gradient in the tensor placement of its weight, where the failure shows without it
+  ([../pipelines.md](../pipelines.md#mxfp4-gemms-of-jax-aiter-with-fsdp-2026-12-30-8x-mi350x)).
+  JAX-AITER also needs each device's share of a weight to be a multiple of 256 in the dimension
+  that FSDP splits it along, which no call of the op shows: a model that does not meet this fails
+  while its step compiles.
 
 **TP needs nothing more.** TP never gathers a weight that it shards, so on both backends every
 shard is decoded with the scale it was cast with. Llama 3.1 8B trains with TP 2 and DP 2 under

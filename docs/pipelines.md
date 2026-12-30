@@ -525,21 +525,135 @@ Training Llama 3.1 8B on synthetic data, 16 sequences of 2,048 tokens per step o
 | `--data_parallel=4` | none (BF16) | 883 ms | 37.1k tokens/s | 24.24 |
 | `--data_parallel=4` | `mxfp4` on `aiter` | 1,272 ms | 25.7k tokens/s | 23.97 |
 | FSDP | none (BF16) | 889 ms | 36.9k tokens/s | 24.24 |
-| FSDP | `mxfp4` on `aiter` | refused | | |
 
 - **Slower than BF16 in training:** with data parallelism the step takes 1.44x as long, though the
   MLP's GEMMs alone are 1.4x faster. The time is not profiled yet; the casts of every operand in
   forward and backward, and the key and value projections, which take twice as long, are where to
   look first.
-- **Refused with FSDP.** There the step does not compile: for the weight gradient of `w_down`,
-  Shardy hands JAX-AITER the MLP's activation split on its hidden dimension while the tokens are
-  split too, and JAX-AITER maps the data axis to both (`DuplicateSpecError`). With its
-  partitioning corrected for that, the step takes 1,492 ms against BF16's 889 ms, and the gradient
-  norm at step 0 is 26.23, 8% above BF16's, where data parallelism's is 1% below: the gradients
-  are wrong. The conformance's FSDP modes, where the activations stay split on tokens, pass.
+- **With FSDP the step did not compile** on that day, and the trainer refused the pair:
+  [the next section](#mxfp4-gemms-of-jax-aiter-with-fsdp-2026-12-30-8x-mi350x) has the cause and
+  the runs with FSDP.
 - **Dimensions of multiples of 256.** The kernels return NaN or garbage where they sum over a
   dimension that is not one: the inputs in the forward GEMM, the outputs in the gradient of the
   input, and the tokens in that of the weight. The backend declines such a GEMM, so a run with one
   stops while its step is traced.
-- **Not checked:** tensor and pipeline parallelism, models other than Llama, and training on real
-  data.
+- **Not checked:** tensor and pipeline parallelism, and models other than Llama.
+
+## MXFP4 GEMMs of JAX-AITER with FSDP (2026-12-30, 8x MI350X)
+
+With FSDP the step of `--quantization=mxfp4 --ops=linear=aiter,swiglu=aiter` did not compile:
+`DuplicateSpecError ... P('data', 'data')` from JAX-AITER's `_fp4_wgrad_partition`, in `swiglu`'s
+third GEMM. It compiles now, and FSDP computes the step that data parallelism computes.
+
+- **The cause.** JAX-AITER partitions the gradient of a weight for an input that is split along
+  its tokens alone. A model keeps its activations in the batch's tensor placement at stage
+  boundaries, and the input of `swiglu`'s third GEMM is inside the op: FSDP splits `w_down` along
+  the MLP's hidden dimension, Shardy split that input along it too, and JAX-AITER then named the
+  data axis for two dimensions of one array.
+- **The fix is in JAX-Titan.** The `aiter` backend keeps the input of each MXFP4 GEMM in the
+  batch's tensor placement, which a layout gives the ops while it traces a stage
+  (`registry.in_batch_placement`). JAX-AITER is unchanged. Correcting its partitioning for the
+  split input instead was tried on 2026-12-29: the step compiled, and its gradient norm at step 0
+  was 8% above BF16's.
+- **`ops.conformance` shows the failure now.** Its two FSDP modes returned each gradient where
+  Shardy put it; a training step takes it in the tensor placement of its weight. The modes run so
+  now, with the batch's tensor placement set: `swiglu` with its weights split in K fails there
+  without the fix, with the trainer's error, and passes with it. On 4 MI350X every mode but `vmap`
+  passes, with the errors of the table above (rows in [results/2026-12-30](results/2026-12-30)).
+
+Llama 3.1 8B on WikiText-103, 32 sequences of 2,048 tokens a step on 8 GPUs, 300 steps of AdamW
+at the trainer's defaults, validation every 50 steps on 4 batches. BF16 ran once in each layout,
+`mxfp4` on `xla` once with data parallelism, and `mxfp4` on `aiter` four times in each layout,
+since two of its runs are not the same (below). Tokens/s per GPU is the median over steps 5 to
+299, and over the runs of a row:
+
+| Layout | `--quantization` | Runs | Tokens/s per GPU | Against BF16 | Peak HBM per GPU | Validation loss after 300 steps |
+|---|---|---|---|---|---|---|
+| `--data_parallel=8` | none (BF16) | 1 | 8,444 |  | 127.6 GiB | 5.5761 |
+| `--data_parallel=8` | `mxfp4` on `xla` | 1 | 6,340 | 0.75x | 141.4 GiB | 5.4981 |
+| `--data_parallel=8` | `mxfp4` on `aiter` | 4 | 5,922 | 0.70x | 141.4 GiB | 5.6504 to 5.7977, mean 5.7116 |
+| FSDP | none (BF16) | 1 | 8,772 |  | 26.5 GiB | 5.5780 |
+| FSDP | `mxfp4` on `aiter` | 4 | 6,326 | 0.72x | 29.3 GiB | 5.4814 to 5.6789, mean 5.5546 |
+
+Training loss, the mean over each 50 steps:
+
+| Layout | `--quantization` | Run | 0-49 | 50-99 | 100-149 | 150-199 | 200-249 | 250-299 |
+|---|---|---|---|---|---|---|---|---|
+| `--data_parallel=8` | none (BF16) | 1 | 9.7358 | 7.0722 | 6.4479 | 6.0846 | 5.8154 | 5.6707 |
+| `--data_parallel=8` | `mxfp4` on `xla` | 1 | 9.4371 | 6.9455 | 6.3328 | 5.9762 | 5.7285 | 5.5929 |
+| `--data_parallel=8` | `mxfp4` on `aiter` | 1 | 9.5405 | 7.0825 | 6.5415 | 6.1214 | 5.8671 | 5.7400 |
+| `--data_parallel=8` | `mxfp4` on `aiter` | 2 | 9.3447 | 7.0863 | 6.5126 | 6.1688 | 5.9419 | 5.8181 |
+| `--data_parallel=8` | `mxfp4` on `aiter` | 3 | 9.4185 | 7.1520 | 6.5871 | 6.2517 | 6.0122 | 5.8843 |
+| `--data_parallel=8` | `mxfp4` on `aiter` | 4 | 9.3014 | 7.1143 | 6.5022 | 6.1461 | 5.9016 | 5.7639 |
+| `--data_parallel=8` | `mxfp4` on `aiter` | mean of 4 | 9.4013 | 7.1088 | 6.5358 | 6.1720 | 5.9307 | 5.8016 |
+| FSDP | none (BF16) | 1 | 9.7435 | 7.0860 | 6.4652 | 6.0784 | 5.8117 | 5.6733 |
+| FSDP | `mxfp4` on `aiter` | 1 | 10.3317 | 7.0862 | 6.3870 | 5.9946 | 5.7265 | 5.5782 |
+| FSDP | `mxfp4` on `aiter` | 2 | 9.8676 | 7.0191 | 6.3691 | 6.0272 | 5.7903 | 5.6642 |
+| FSDP | `mxfp4` on `aiter` | 3 | 10.0223 | 6.9033 | 6.3912 | 6.1011 | 5.8801 | 5.7638 |
+| FSDP | `mxfp4` on `aiter` | 4 | 9.4765 | 6.9432 | 6.3334 | 5.9730 | 5.7261 | 5.5886 |
+| FSDP | `mxfp4` on `aiter` | mean of 4 | 9.9245 | 6.9879 | 6.3702 | 6.0240 | 5.7807 | 5.6487 |
+
+Validation loss after each 50 steps:
+
+| Layout | `--quantization` | Run | 50 | 100 | 150 | 200 | 250 | 300 |
+|---|---|---|---|---|---|---|---|---|
+| `--data_parallel=8` | none (BF16) | 1 | 7.4517 | 6.6591 | 6.2156 | 5.9088 | 5.7063 | 5.5761 |
+| `--data_parallel=8` | `mxfp4` on `xla` | 1 | 7.3611 | 6.5569 | 6.0905 | 5.8167 | 5.6123 | 5.4981 |
+| `--data_parallel=8` | `mxfp4` on `aiter` | 1 | 7.3935 | 6.8044 | 6.2435 | 5.9576 | 5.7567 | 5.6504 |
+| `--data_parallel=8` | `mxfp4` on `aiter` | 2 | 7.4555 | 6.6963 | 6.2767 | 6.0182 | 5.8411 | 5.7289 |
+| `--data_parallel=8` | `mxfp4` on `aiter` | 3 | 7.5142 | 6.7468 | 6.3747 | 6.0994 | 5.9055 | 5.7977 |
+| `--data_parallel=8` | `mxfp4` on `aiter` | 4 | 7.4475 | 6.6898 | 6.2530 | 5.9921 | 5.7908 | 5.6692 |
+| `--data_parallel=8` | `mxfp4` on `aiter` | mean of 4 | 7.4527 | 6.7343 | 6.2870 | 6.0168 | 5.8235 | 5.7116 |
+| FSDP | none (BF16) | 1 | 7.4366 | 6.7032 | 6.1999 | 5.9092 | 5.7019 | 5.5780 |
+| FSDP | `mxfp4` on `aiter` | 1 | 7.4600 | 6.6980 | 6.1146 | 5.8309 | 5.6103 | 5.4814 |
+| FSDP | `mxfp4` on `aiter` | 2 | 7.4557 | 6.5686 | 6.1365 | 5.8734 | 5.6855 | 5.5713 |
+| FSDP | `mxfp4` on `aiter` | 3 | 7.2486 | 6.6024 | 6.2067 | 5.9615 | 5.7829 | 5.6789 |
+| FSDP | `mxfp4` on `aiter` | 4 | 7.3560 | 6.5803 | 6.0678 | 5.8100 | 5.6107 | 5.4869 |
+| FSDP | `mxfp4` on `aiter` | mean of 4 | 7.3801 | 6.6123 | 6.1314 | 5.8689 | 5.6724 | 5.5546 |
+
+- **FSDP computes the step of data parallelism.** Steps 0 and 1, both at the initial weights, have
+  the same loss and gradient norm in all eight runs of `mxfp4` on `aiter`, to every digit the
+  trainer prints (12.5964 and 20.401, then 12.5854 and 20.554). At weights that training has
+  moved, those of 8 layers of the model after 150 steps, restored into each layout, a step on two
+  batches has losses of 5.936642 and 6.159062 in both layouts, and gradient norms of 0.791859 and
+  0.992839 with data parallelism against 0.791860 and 0.992839 with FSDP.
+- **Then every run takes its own course,** from step 2 on, and most of all in the loss spikes of
+  the warm-up (steps 4 to 12), which BF16 has too. After 300 steps the validation loss is 5.65 to
+  5.80 in the four runs with data parallelism and 5.48 to 5.68 in the four with FSDP: 0.16 lower
+  on average, with one run of FSDP above two of data parallelism. A step is the same in the two
+  layouts, so no cause for a difference is known, and four runs of each do not tell one from
+  chance. BF16 ends at 5.58 in both layouts, and `mxfp4` on `xla` at 5.50 with data parallelism.
+- **Two runs are not the same bit for bit,** where two runs of BF16 are. JAX-AITER's GEMM at the
+  sizes of the key and value projections (4096 to 1024) returns slightly different values in
+  identical calls, and its GEMMs at the other sizes return the same bits. The gradient of its
+  weight differs in a third of its elements, mostly by one or two BF16 spacings, with every input
+  tried, of 1 to 8 sequences. Its output differs too with 1 or 2 sequences, by 0.3% of its root
+  mean square between two calls and with no bias, where the recipe's rounding error is 16%, and
+  is the same with 4 or 8. So in the runs above, with 4 sequences on a device, a step's loss is
+  the same in every run and two gradients of each layer are not, and the runs part once the
+  weights move. Rounding to 4 bits makes such a difference another draw of the rounding noise
+  within a few GEMMs: with 2 sequences on a device, on 2 layers of Llama 3.1 8B's widths on 4
+  GPUs, the gradients of the quantized weights differ between two runs of one step by 42% to 48%
+  of their norm, weight by weight, with FSDP, with data parallelism, and between the two, while
+  the norms agree to 3 digits or more. The rounding noise itself is the recipe's: against the
+  BF16 gradient, that of `aiter` is 82% to 85% of its norm away, and that of `xla` 85% to 88%.
+- **Slower than BF16 in both layouts:** 0.70x with data parallelism and 0.72x with FSDP. The four
+  runs of a layout are within 0.1% of each other in speed.
+- **`mxfp4` on `xla`, the same recipe on XLA's own GEMMs,** runs at 0.75x of BF16 with data
+  parallelism, and its validation loss after 300 steps is below that of every run of `aiter` with
+  data parallelism and inside the range of `aiter`'s runs with FSDP. Its first step took 40
+  minutes, with the flags that
+  [the section on `xla`](#quantized-gemms-compiled-by-xla-2026-11-11-8x-mi350x) names.
+- **FSDP holds a fifth of the memory:** 29.3 GiB per GPU against 141.4 GiB with data parallelism.
+- **With FSDP, each device's share of a weight must be a multiple of 256** in the weight's first
+  dimension, along which FSDP splits it: JAX-AITER casts each share for the GEMM of the input's
+  gradient and pads its scales to 256 rows. The shares of Llama 3.1 8B are multiples on 4 GPUs
+  and on 8 (512 and 1,792 there). A Llama of width 512 on 4 GPUs, with shares of 128, fails while
+  its step compiles (`Mismatch in result shapes`), and so does one of width 1,536; one of width
+  1,024 runs. JAX-AITER has another way to compute that gradient, `JA_FP4_DGRAD_PARTITION=gather`
+  in the environment, which gathers the BF16 weight where the default gathers the packed one, and
+  has no such requirement: with it the Llama of width 512 runs with FSDP and takes the first step
+  of data parallelism (loss 7.0119 against 7.0101, gradient norm 3.028 against 3.026), and
+  Llama 3.1 8B with FSDP on 8 GPUs runs at 6,354 tokens/s per GPU, in 29.3 GiB, to a validation
+  loss of 5.6235. JAX-Titan leaves JAX-AITER's default.
+- **Not checked:** tensor and pipeline parallelism, and models other than Llama.

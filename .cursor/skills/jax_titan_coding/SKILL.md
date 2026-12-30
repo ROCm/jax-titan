@@ -64,8 +64,13 @@ for a later comparison: do not import from it or edit it.
   op declines, through `supports()`, any call it cannot run correctly:
   wrong dtype or shape, under `jax.vmap` without a working batching rule,
   or JAX-AITER attention next to TE. It never fails or returns wrong values
-  silently. A new provider op passes `python -m jax_titan.ops.conformance`
-  in every mode before a policy uses it.
+  silently. An op whose kernels take an activation only in the batch's
+  tensor placement keeps it there with `registry.in_batch_placement`, which
+  has the placement from the layout while a stage is traced: JAX-AITER's
+  MXFP4 GEMMs do, or FSDP splits an input along its features. A new provider
+  op passes `python -m jax_titan.ops.conformance` in every mode before a
+  policy uses it; the FSDP modes run as a training step does, each gradient
+  in the tensor placement of its weight.
 - **MaxText models:** `models/adapters/maxtext.py` runs MaxText's models
   from its own layers at the pinned release (`maxtext==0.2.6`, the `maxtext`
   extra). `AdapterModel` calls MaxText's `Transformer` whole, as one stage
