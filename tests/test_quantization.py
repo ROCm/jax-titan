@@ -145,8 +145,8 @@ def test_fp8_on_te_is_refused_with_fsdp():
 
 
 def test_mxfp4_on_aiter_is_taken_with_fsdp():
-  """JAX-AITER partitions its MXFP4 GEMMs exactly under FSDP with the patch of
-  ROCm/jax-aiter#48 in third_party/patches."""
+  """JAX-AITER partitions its MXFP4 GEMMs exactly under FSDP since
+  ROCm/jax-aiter#48, which the third_party/jax-aiter submodule has."""
   _layout("--quantization=mxfp4", "--ops=linear=aiter,swiglu=aiter")
   _layout("--quantization=mxfp4", "--ops=stage1.linear=aiter:xla", "--num_stages=2")
   _layout("--quantization=mxfp4", "--ops=linear=aiter,swiglu=aiter", "--data_parallel=8")
