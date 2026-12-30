@@ -13,11 +13,11 @@ py_library(
     ),
     imports = [".."],
     visibility = ["//visibility:public"],
-    # The dependencies of pyproject.toml, and the JAX wheels its comment names.
+    # The dependencies of pyproject.toml, and the JAX its comment names.
     deps = [
+        "@jax",
         "@pypi//absl_py",
         "@pypi//immutabledict",
-        "@pypi//jax",
         "@pypi//jaxlib",
         "@pypi//jaxtyping",
         "@pypi//numpy",

@@ -6,13 +6,49 @@ build --incompatible_strict_action_env
 build --experimental_strict_repo_env
 build --test_output=errors
 
-# The gpu tests run only with --config=gpu or --config=multi_gpu.
-build --build_tag_filters=-gpu,-multi_gpu
-build --test_tag_filters=-gpu,-multi_gpu
-build:gpu --build_tag_filters=gpu
-build:gpu --test_tag_filters=gpu
-build:multi_gpu --build_tag_filters=multi_gpu
-build:multi_gpu --test_tag_filters=multi_gpu
+# The GPU tests build the ROCm PJRT and plugin wheels from JAX's source, with
+# XLA. These are the flags of the .bazelrc and build/rocm/rocm.bazelrc of JAX
+# that the build needs.
+# Hides the compiler warnings of XLA and its dependencies, as JAX does.
+common --output_filter=DONT_MATCH_ANYTHING
+common --experimental_repo_remote_exec
+common --experimental_cc_shared_library
+common --incompatible_enable_cc_toolchain_resolution
+common --incompatible_autoload_externally=+@rules_cc,+@rules_java,+@rules_python,+@rules_shell
+common --incompatible_disallow_empty_glob=false
+common --legacy_external_runfiles=true
+common --repo_env=USE_HERMETIC_CC_TOOLCHAIN=1
+common --repo_env=USE_PYWRAP_RULES=True
+# The Python of MODULE.bazel: JAX names its wheels after this, XLA's default.
+common --repo_env=HERMETIC_PYTHON_VERSION=3.12
+common --repo_env=LLVM_VERSION=22
+common --repo_env=SYSROOT_DIST=linux_glibc_2_27
+common --repo_env=TF_NEED_ROCM=1
+common --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950
+common --repo_env=PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=upb
+
+build --action_env=PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=upb
+build --action_env=GRPC_BAZEL_RUNTIME=1
+build --action_env=TF_HIPCC_CLANG=1
+build --action_env=TF_ROCM_CLANG=1
+build --action_env=HIPCC_COMPILE_FLAGS_APPEND=--offload-compress
+build --define=using_rocm=true --define=using_rocm_hipcc=true
+build --define=grpc_no_ares=true --define=tsl_link_protobuf=true
+build -c opt
+build --copt=-DMLIR_PYTHON_PACKAGE_PREFIX=jaxlib.mlir. --copt=-DNB_DOMAIN=jax
+build --copt=-DGRPC_BAZEL_BUILD --host_copt=-DGRPC_BAZEL_BUILD
+build --copt=-fvisibility=hidden --copt=-Wno-sign-compare
+build --copt=-Wno-unknown-warning-option --copt=-Wno-gnu-offsetof-extensions --copt=-Qunused-arguments
+build --cxxopt=-std=c++20 --host_cxxopt=-std=c++20
+build --@rules_python//python/config_settings:precompile=force_disabled
+build --@local_config_rocm//rocm:rocm_path_type=link_only
+build --@rules_ml_toolchain//common:stdlib=libc++
+build --@rules_ml_toolchain//common:static_libcxx=true
+build --@rules_ml_toolchain//common:enable_rocm=True
+build --@rules_ml_toolchain//common:enable_cuda=False
+build --@rules_ml_toolchain//common:enable_sycl=False
+build --@rules_ml_toolchain//common:enable_hermetic_cc=True
+build --strategy=CppLink=local
 
 # The RBE settings of XLA's build_tools/rocm/rocm_xla.bazelrc. Buildbarn is
 # reachable only from the AMD internal network.

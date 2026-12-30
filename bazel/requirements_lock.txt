@@ -1066,12 +1066,6 @@ iniconfig==2.3.1 \
 jaraco-functools==4.6.0 \
     --hash=sha256:880c577ec9720b3a052d5bc611fb9f2269b3d87902ef42440df443b88e443280 \
     --hash=sha256:99e3dc0060c5cbe8fcd1cdb36258e2a65ca40f1566b2033b12abb1bb44dd3c30
-jax @ https://github.com/ROCm/jax-titan/releases/download/jax-wheels-2026-12-29-bf8427a/jax-0.12.2%2Bjaxtitan-py3-none-any.whl#sha256=447994d59110ceee0d79b79c58796241675ece3fb039c4b23436dcd421c9b7ac \
-    --hash=sha256:447994d59110ceee0d79b79c58796241675ece3fb039c4b23436dcd421c9b7ac
-jax-rocm10-pjrt @ https://github.com/ROCm/jax-titan/releases/download/jax-wheels-2026-12-29-bf8427a/jax_rocm10_pjrt-0.12.2%2Bjaxtitan-py3-none-manylinux_2_27_x86_64.whl#sha256=d90abce36e3ab4a66a03b4036f5dbba9eb09f9b4e7b36e4530451c023b43d9cb \
-    --hash=sha256:d90abce36e3ab4a66a03b4036f5dbba9eb09f9b4e7b36e4530451c023b43d9cb
-jax-rocm10-plugin @ https://github.com/ROCm/jax-titan/releases/download/jax-wheels-2026-12-29-bf8427a/jax_rocm10_plugin-0.12.2%2Bjaxtitan-cp312-cp312-manylinux_2_27_x86_64.whl#sha256=fc879ca7a44af61a7bf68ee4b55fe50190169a0867ff035ed11886688fd53e3e \
-    --hash=sha256:fc879ca7a44af61a7bf68ee4b55fe50190169a0867ff035ed11886688fd53e3e
 jaxlib @ https://github.com/ROCm/jax-titan/releases/download/jax-wheels-2026-12-29-bf8427a/jaxlib-0.12.2%2Bjaxtitan-cp312-cp312-manylinux_2_27_x86_64.whl#sha256=9c29c0bfc6f83c89001346ef44c3045b16833e90c911193f7d7225dcd2403bf7 \
     --hash=sha256:9c29c0bfc6f83c89001346ef44c3045b16833e90c911193f7d7225dcd2403bf7
 jaxtyping==0.3.11 \

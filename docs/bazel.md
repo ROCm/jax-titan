@@ -79,10 +79,12 @@ skipped, not failed, so check the skips in its log after changing `deps`.
 | Dependency | Where it is fixed |
 |---|---|
 | Python 3.12 | `MODULE.bazel` |
-| jax, jaxlib, the ROCm plugin wheels, Shardy's MPMD package | `bazel/requirements.in`: the release of wheels that CI installs |
+| JAX's Python code | `MODULE.bazel`: a commit of ROCm/jax, the one `jaxlib` is built from |
+| The ROCm PJRT and plugin wheels | Built by Bazel from that commit, as the JAX module of `MODULE.bazel`, with XLA |
+| jaxlib, Shardy's MPMD package | `bazel/requirements.in`: the release of wheels that CI installs |
 | Every other Python package | `bazel/requirements_lock.txt`, at the versions of `.github/ci-constraints.txt` |
 | MaxDiffusion | `MODULE.bazel`, with `third_party/patches/maxdiffusion-*.patch` |
-| ROCm for the GPU tests | `MODULE.bazel`: by default the 10.0 tarball the wheels were built against |
+| ROCm for the GPU tests | `MODULE.bazel`: by default the 10.2.0 tarball the ROCm wheels were built for |
 
 The GPU tests take another ROCm from `--repo_env`:
 
@@ -93,7 +95,8 @@ The GPU tests take another ROCm from `--repo_env`:
 
 `ROCM_PATH` wins over the URL. The rule is a copy of `rules_ml_toolchain`'s.
 
-Bazel builds neither jaxlib nor XLA: the tests run on the released wheels.
+`jaxlib` comes from the released wheels and JAX's Python code from source. Only
+the GPU tests compile XLA, for the ROCm PJRT and plugin wheels.
 The wheels' GPU kernels are built for gfx950.
 
 After a change to `bazel/requirements.in` or `.github/ci-constraints.txt`, run

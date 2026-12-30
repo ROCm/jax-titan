@@ -69,10 +69,10 @@ def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = [], dep
             exec_properties = {"test.Pool": _GPU_POOLS[count]},
             # The first tag is what --config=gpu and --config=multi_gpu select.
             tags = ["gpu" if count == 1 else "multi_gpu", "gpu:%d" % count],
-            # The ROCm plugin wheels, which only these targets need.
+            # The ROCm plugin wheels, built from source, which only these targets need.
             deps = deps + [
-                "@pypi//jax_rocm10_pjrt",
-                "@pypi//jax_rocm10_plugin",
+                "@jax_module//jaxlib/tools:jax_rocm_pjrt_py_import",
+                "@jax_module//jaxlib/tools:jax_rocm_plugin_py_import",
             ],
             **common
         )
