@@ -84,7 +84,7 @@ logger = logging.getLogger(__name__)
 # The ROCm/ATOM commit whose AtomRL CI tests this actor against: its trainer
 # contract (atomrl/architecture/abc/worker_roles.py) and its controller's checks
 # of a configuration.
-ATOMRL_COMMIT = "848229b38cb4e1f671e329b3d4e4cb798774b41e"
+ATOMRL_COMMIT = "2146752d7cafc737fd13ce272205696b1b967437"
 OPTIONS = ("maxtext_model", "load_parameters_path", "random_init", "maxtext_overrides", "model",
            "compute_dtype", "ops", "quantization", "quantization_include", "quantization_exclude",
            "fsdp", "schedule", "reference_dtype", "hf_config_path", "export_dtype", "policy_loss",
