@@ -559,7 +559,7 @@ third GEMM. It compiles now, and FSDP computes the step that data parallelism co
   Shardy put it; a training step takes it in the tensor placement of its weight. The modes run so
   now, with the batch's tensor placement set: `swiglu` with its weights split in K fails there
   without the fix, with the trainer's error, and passes with it. On 4 MI350X every mode but `vmap`
-  passes, with the errors of the table above (rows in [results/2026-12-30](results/2026-12-30)).
+  passes, with the errors of the table above.
 
 Llama 3.1 8B on WikiText-103, 32 sequences of 2,048 tokens a step on 8 GPUs, 300 steps of AdamW
 at the trainer's defaults, validation every 50 steps on 4 batches. BF16 and `mxfp4` on `xla` ran
