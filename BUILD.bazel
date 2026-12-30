@@ -50,7 +50,7 @@ filegroup(
 
 # JAX-Titan's wheel, and the wheels for use outside Bazel that JAX declares no
 # deploy target for:
-# bazel run <target> -- DIR (scripts/build_jax_rocm.sh).
+# bazel run <target> -- DIR (scripts/build_jax_titan.sh).
 # The version in outs is jax_titan.__version__; the build fails when they differ.
 genrule(
     name = "jax_titan_wheel",

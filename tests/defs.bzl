@@ -10,7 +10,7 @@ _GPU_POOLS = {
     8: "linux_x64_multigpu_8",
 }
 
-def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = [], deps = []):
+def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = [], deps = [], expected_skips = []):
     """Declares the targets that run tests/<name>.py with pytest.
 
     Args:
@@ -23,6 +23,8 @@ def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = [], dep
       data: the files the test reads besides jax_titan.
       helpers: the modules of tests/ that it imports.
       deps: the packages the test uses beyond those of jax_titan.
+      expected_skips: regular expressions of the reasons for which tests of the
+        file may be skipped. Any other skip fails (tests/conftest.py).
     """
     src = name + ".py"
     gpu_counts = []
@@ -35,6 +37,14 @@ def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = [], dep
             gpu_counts.append(count)
         else:
             cpu_tags.append(tag)
+
+    skip_args = ["--fail-on-skip"]
+    for reason in expected_skips:
+        if "'" in reason:
+            fail("%s: an expected skip cannot hold a quote: %s" % (name, reason))
+
+        # Bazel splits args as a shell does.
+        skip_args.append("'--expected-skip=%s'" % reason)
 
     common = {
         "srcs": ["//bazel:pytest_main.py", "conftest.py", src] + helpers,
@@ -51,7 +61,7 @@ def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = [], dep
         args = [
             "tests/" + src,
             "--gpu-targets=" + ",".join([str(count) for count in gpu_counts]),
-        ],
+        ] + skip_args,
         # pytest-split reads the durations to make the shards.
         data = data + (["cpu_test_durations.json"] if cpu_shards > 1 else []),
         shard_count = cpu_shards if cpu_shards > 1 else None,
@@ -69,7 +79,7 @@ def jax_titan_test(name, cpu_shards = 1, tags = [], data = [], helpers = [], dep
                 "tests/" + src,
                 "--gpus=%d" % count,
                 "--rocm=$(rootpath %s)" % rocm,
-            ],
+            ] + skip_args,
             data = data + [rocm, "@rocm_dist"],
             exec_properties = {"test.Pool": _GPU_POOLS[count]},
             # The first tag selects single or multi GPU targets with a tag filter.

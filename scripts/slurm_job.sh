@@ -19,8 +19,6 @@
 #   JT_SITE_ENV     a file of these settings for your cluster, sourced first
 #   JAX_TITAN_ROOT  build trees, wheels, venv and logs (default: .jax_titan next to the repo)
 #   JT_IMAGE        container image (default: ghcr.io/rocm/jax-base-ubu24.therock-10.1:latest)
-#   JT_SCRATCH      node-local directory for the Bazel output root
-#                   (default: $SLURM_TMPDIR, else $TMPDIR, else /tmp; plus /$USER/jax_titan)
 #   TRAIN_TIMEOUT   time limit of the trainer, for timeout(1) (default: 45m)
 #   BAZEL_CPUS      Bazel CPU cap (default: nproc - 16)
 set -euo pipefail
@@ -44,18 +42,16 @@ fi
 
 U=$(id -un) UID_=$(id -u) GID_=$(id -g) GNAME=$(id -gn)
 CNAME=${U}_therock-10.1_jax_titan_${JOB}
-JT_SCRATCH=${JT_SCRATCH:-${SLURM_TMPDIR:-${TMPDIR:-/tmp}}/$U/jax_titan}
 # docker needs a writable configuration directory; HOME may not be writable.
 export DOCKER_CONFIG=${DOCKER_CONFIG:-/tmp/.docker-$UID_}
-mkdir -p "$DOCKER_CONFIG" "$JT_SCRATCH" "$JAX_TITAN_ROOT/logs/slurm"
+mkdir -p "$DOCKER_CONFIG" "$JAX_TITAN_ROOT/logs/slurm"
 
 stage() { echo; echo "=== $(date -Is) $*"; }
 die() { local rc=$1; shift; echo "error: $*" >&2; echo "error: $*"; exit "$rc"; }
 
 stage "node"
-echo "host=$(hostname) user=$U uid=$UID_ job=$JOB nproc=$(nproc) repo=$REPO root=$JAX_TITAN_ROOT scratch=$JT_SCRATCH"
+echo "host=$(hostname) user=$U uid=$UID_ job=$JOB nproc=$(nproc) repo=$REPO root=$JAX_TITAN_ROOT"
 echo "branch=$(git -C "$REPO" rev-parse --abbrev-ref HEAD 2>/dev/null) commit=$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null)"
-df -h "$JT_SCRATCH" | tail -1
 [[ -e /dev/kfd ]] || die 7 "no /dev/kfd on $(hostname): not an AMD GPU node"
 command -v docker >/dev/null || die 7 "docker is not installed on $(hostname)"
 docker info >/dev/null 2>&1 || die 7 "docker is not usable by $U on $(hostname) (daemon down or no permission); this script needs docker"
@@ -101,7 +97,7 @@ docker run -d --name "$CNAME" \
   --group-add "$VIDEO_GID" --group-add "$RENDER_GID" \
   --ipc=host --shm-size=64G --security-opt seccomp=unconfined \
   --cap-add=SYS_PTRACE --network=host \
-  -v "$WORKSPACE:$WORKSPACE" -v "$JT_SCRATCH:$JT_SCRATCH" -w "$REPO" \
+  -v "$WORKSPACE:$WORKSPACE" -w "$REPO" \
   "$IMAGE" sleep infinity >/dev/null
 # The container user gets the job user's uid and gid, so files keep their owner.
 docker exec "$CNAME" bash -c "
@@ -109,7 +105,7 @@ docker exec "$CNAME" bash -c "
   getent group $RENDER_GID >/dev/null || groupadd -g $RENDER_GID render
   getent group $GID_ >/dev/null || groupadd -g $GID_ $GNAME
   getent passwd $UID_ >/dev/null || useradd -u $UID_ -g $GID_ -G $VIDEO_GID,$RENDER_GID -d /home/$U -M -s /bin/bash $U
-  mkdir -p /home/$U && chown $UID_:$GID_ /home/$U $JT_SCRATCH"
+  mkdir -p /home/$U && chown $UID_:$GID_ /home/$U"
 
 # Runs a bash command string in the container as the job user.
 in_ct() {
@@ -125,7 +121,7 @@ if ls "$DIST"/jaxlib-*.whl "$DIST"/jax_rocm10_plugin-*.whl "$DIST"/jax_rocm10_pj
 else
   BUILD_LOG=$JAX_TITAN_ROOT/logs/build_jax_titan.log
   stage "build wheels (log: $BUILD_LOG)"
-  run in_ct "BAZEL_ROOT=$JT_SCRATCH/bazel BAZEL_CPUS=${BAZEL_CPUS:-\$((\$(nproc) - 16))} scripts/build_jax_titan.sh" \
+  run in_ct "BAZEL_CPUS=${BAZEL_CPUS:-\$((\$(nproc) - 16))} scripts/build_jax_titan.sh" \
     > "$BUILD_LOG" 2>&1 || { tail -40 "$BUILD_LOG"; die 4 "wheel build failed"; }
   tail -6 "$BUILD_LOG"
 fi

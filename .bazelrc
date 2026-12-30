@@ -29,7 +29,7 @@ common --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950
 # the GPU tests. Without these, XLA takes its own default, a newer ROCm.
 common --repo_env=ROCM_DISTRO_URL=https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.1.0.tar.gz
 common --repo_env=ROCM_DISTRO_HASH=a95c72f0052168f2262365dff71c2259331721ad0a65da7957dc7d96ccb77021
-# The version of the wheels built from source, as scripts/build_jax_rocm.sh sets it.
+# The version of the wheels built from source, as scripts/build_jax_titan.sh ships them.
 common --repo_env=ML_WHEEL_TYPE=release
 common --repo_env=ML_WHEEL_VERSION_SUFFIX=+jaxtitan
 common --repo_env=PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=upb
@@ -53,7 +53,6 @@ build --@rules_ml_toolchain//common:static_libcxx=true
 build --@rules_ml_toolchain//common:enable_cuda=False
 build --@rules_ml_toolchain//common:enable_sycl=False
 build --@rules_ml_toolchain//common:enable_hermetic_cc=True
-build --strategy=CppLink=local
 
 # The GPU targets need ROCm, a download of 10 GB. CPU targets do without it.
 build:rocm --@local_config_rocm//rocm:rocm_path_type=link_only

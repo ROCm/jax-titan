@@ -45,6 +45,8 @@ jax_titan_test(
     name = "test_command_a_generate",
     helpers = ["command_a_checkpoint.py"],
     deps = ["//bazel:command_a", "//bazel:transformers"],
+    # Compares with a published checkpoint, which CI does not have.
+    expected_skips = ["needs COMMAND_A_CHECKPOINT"],
 )
 
 jax_titan_test(
@@ -100,6 +102,8 @@ jax_titan_test(
 jax_titan_test(
     name = "test_ideogram_adapter",
     deps = ["//bazel:maxdiffusion"],
+    # Every test: MAXDIFFUSION_COMMIT is not on MaxDiffusion's Ideogram branch.
+    expected_skips = ["Ideogram branch"],
 )
 
 jax_titan_test(
@@ -168,9 +172,16 @@ jax_titan_test(
         "high_memory",
         "gpu:1",
     ],
+    # The providers of the third_party/ submodules and Transformer Engine, which
+    # Bazel does not build.
+    expected_skips = ["import .transformer_engine.", "import .jax_aiter."],
 )
 
-jax_titan_test(name = "test_origami_bound")
+jax_titan_test(
+    name = "test_origami_bound",
+    # Not on PyPI.
+    expected_skips = ["import .origami."],
+)
 
 jax_titan_test(name = "test_parallelism")
 
@@ -238,6 +249,8 @@ jax_titan_test(
     name = "test_rl_sync",
     tags = ["gpu:2"],
     deps = ["//bazel:atomrl"],
+    # The CPU workers have no RCCL; test_rl_sync_gpu_2 uses it.
+    expected_skips = ["no RCCL or NCCL library"],
 )
 
 jax_titan_test(

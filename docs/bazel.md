@@ -40,7 +40,7 @@ Buildbarn cluster, which is reachable only from the AMD internal network:
 
 Add `--config=rocm_rbe_dynamic` after either of them to race each build action on
 this host against the cluster, with a head start for the cluster. It uses all of
-the host's CPUs; tests and links run as without it.
+the host's CPUs; tests run as without it.
 
 ## Tests that need much memory
 
@@ -85,8 +85,15 @@ A test has the packages of `jax_titan/BUILD.bazel` and pytest. Name in `deps`
 what else it uses: a target of `bazel/BUILD.bazel`, one for each extra of
 `pyproject.toml`, or a package as `@pypi//name`. A new version of a package
 reruns only the tests that have it. The GPU targets also get the ROCm plugin
-wheels. A test that imports a missing package with `pytest.importorskip` is
-skipped, not failed, so check the skips in its log after changing `deps`.
+wheels.
+
+A skipped test fails its target, so that a package missing from `deps` cannot
+pass as a green target that tests nothing. When a skip is right, because the
+test needs what CI does not have, name its reason in `expected_skips`, a list of
+regular expressions, with a comment that says why. A GPU test that needs more
+GPUs than its target has is always allowed, since another target runs it. The
+guard is `--fail-on-skip` of `tests/conftest.py`; pytest outside Bazel, and so
+the nightly, runs without it.
 
 ## Dependencies
 

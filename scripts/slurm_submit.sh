@@ -20,7 +20,7 @@
 #   JT_PARTITION, JT_QOS, JT_ACCOUNT, JT_TIME   defaults for the options above
 #   JT_GPU_REQUEST  how to ask for 8 GPUs (default: --gpus-per-node=8;
 #                   some clusters need --gres=gpu:8 or --gres=gpu:<type>:8)
-#   JT_SCRATCH, JT_IMAGE, TRAIN_TIMEOUT, BAZEL_CPUS, JAX_TITAN_ROOT   see slurm_job.sh
+#   JT_IMAGE, TRAIN_TIMEOUT, BAZEL_CPUS, JAX_TITAN_ROOT   see slurm_job.sh
 #   JT_SIGNAL       sends the batch shell SIGTERM before the time limit, so it
 #                   cleans up (default: --signal=B:TERM@120; set it empty when
 #                   sbatch does not support --signal)
@@ -77,7 +77,7 @@ mkdir -p "$LOGS"
 # Pass the job's settings in the command itself rather than relying on the
 # scheduler to export the submitting shell's environment.
 ENVS=(JAX_TITAN_ROOT="$JAX_TITAN_ROOT")
-for v in JT_SITE_ENV JT_IMAGE JT_SCRATCH TRAIN_TIMEOUT BAZEL_CPUS; do
+for v in JT_SITE_ENV JT_IMAGE TRAIN_TIMEOUT BAZEL_CPUS; do
   [[ -n ${!v:-} ]] && ENVS+=("$v=${!v}")
 done
 CMD=(sbatch "${ARGS[@]}" -o "$LOGS/%j.out" -e "$LOGS/%j.err"

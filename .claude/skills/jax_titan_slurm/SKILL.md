@@ -49,7 +49,6 @@ differ per cluster. Keep them in a file outside the repository, named by
 JT_PARTITION=<partition>
 JT_QOS=<qos>                      # optional
 JT_ACCOUNT=<account>              # optional
-JT_SCRATCH=/local/$(id -un)/jax_titan   # node-local; default $SLURM_TMPDIR or /tmp
 JT_GPU_REQUEST=--gres=gpu:8       # default --gpus-per-node=8
 JT_SIGNAL=                        # empty if sbatch has no --signal
 ```
@@ -126,7 +125,7 @@ Trainer flags after `--` pass through unchanged; see `jax_titan_training` for
 models, layouts and operators. `--data=synthetic` needs no dataset or
 tokenizer; WikiText needs `python -m jax_titan.data.text` once in the
 container and a MaxText checkout next to the repo. `slurm_submit.sh` writes
-`JAX_TITAN_ROOT`, `JT_SITE_ENV`, `JT_IMAGE`, `JT_SCRATCH`, `TRAIN_TIMEOUT` and
+`JAX_TITAN_ROOT`, `JT_SITE_ENV`, `JT_IMAGE`, `TRAIN_TIMEOUT` and
 `BAZEL_CPUS` into the job's command, so the scheduler need not export them.
 
 ## Monitor

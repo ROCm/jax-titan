@@ -32,7 +32,7 @@ py_library(
     srcs = glob(["shardy/**/*.py"]),
 )
 
-# What scripts/build_jax_rocm.sh installs outside Bazel.
+# What scripts/build_jax_titan.sh installs outside Bazel.
 py_wheel(
     name = "wheel",
     distribution = "shardy_mpmd",

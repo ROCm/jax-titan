@@ -6,8 +6,8 @@
 # inside the TheRock container. Arguments are more Bazel options, such as
 # --config=rocm_rbe_dev.
 #
-# Environment: JAX_TITAN_ROOT, DIST (default ${JAX_TITAN_ROOT}/dist), BAZEL_ROOT,
-# BAZEL_CPUS.
+# Environment: JAX_TITAN_ROOT, DIST (default ${JAX_TITAN_ROOT}/dist), BAZEL_CPUS
+# (the CPUs that local actions may use; default all).
 set -euo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")/.."
@@ -29,8 +29,11 @@ TARGETS=(
     //:deploy_tunix_tar
 )
 
+options=(--config=rocm)
+if [[ -n ${BAZEL_CPUS:-} ]]; then options+=("--local_resources=cpu=$BAZEL_CPUS"); fi
+
 for target in "${TARGETS[@]}"; do
-  bazel run --config=rocm \
+  bazel run "${options[@]}" \
     "$@" \
     "$target" \
     -- \
