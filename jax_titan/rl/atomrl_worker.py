@@ -84,7 +84,7 @@ logger = logging.getLogger(__name__)
 # The ROCm/ATOM commit whose AtomRL CI tests this actor against: its trainer
 # contract (atomrl/architecture/abc/worker_roles.py) and its controller's checks
 # of a configuration.
-ATOMRL_COMMIT = "2146752d7cafc737fd13ce272205696b1b967437"
+ATOMRL_COMMIT = "61817ebdb6f6e9c9ed30dc5aa219d49c76f8325f"
 OPTIONS = ("maxtext_model", "load_parameters_path", "random_init", "maxtext_overrides", "model",
            "compute_dtype", "ops", "quantization", "quantization_include", "quantization_exclude",
            "fsdp", "schedule", "reference_dtype", "hf_config_path", "export_dtype", "policy_loss",
@@ -812,18 +812,27 @@ class JaxActorWorker:
     return int(json.loads(meta.read_text())["global_step"])
 
   def prune_checkpoints(self, checkpoint_root: str, max_to_keep: int,
-                        discard_step: int | None = None) -> list[str]:
-    """Removes all but the newest `max_to_keep` `global_step_N` directories, not
-    counting that of `discard_step`, left by a save that crashed, which goes
-    first."""
+                        discard_step: int | None = None, committed_step: int | None = None,
+                        drop_newer: bool = True) -> list[str]:
+    """Removes all but the newest `max_to_keep` `global_step_N` directories, as
+    AtomRL's actor does. That of `discard_step`, left by a save that crashed,
+    goes first and does not count. That of `committed_step`, the last committed
+    step, counts but is never removed, and with `drop_newer` every newer one, a
+    crashed save's leftover, goes first too."""
     root = pathlib.Path(checkpoint_root)
     if self.rank != 0 or not root.is_dir():
       return []
     steps = sorted((int(m.group(1)), child) for child in root.iterdir()
                    if child.is_dir() and (m := re.fullmatch(r"global_step_(\d+)", child.name)))
-    kept = [child for step, child in steps if step != discard_step]
-    removed = [child for step, child in steps if step == discard_step]
-    removed += kept[:max(0, len(kept) - max(0, int(max_to_keep)))]
+
+    def leftover(step: int) -> bool:
+      return step == discard_step or (drop_newer and committed_step is not None
+                                      and step > committed_step)
+
+    kept = [(step, child) for step, child in steps if not leftover(step)]
+    removed = [child for step, child in steps if leftover(step)]
+    excess = max(0, len(kept) - max(0, int(max_to_keep)))
+    removed += [child for step, child in kept if step != committed_step][:excess]
     for child in removed:
       shutil.rmtree(child)
     return [str(child) for child in removed]

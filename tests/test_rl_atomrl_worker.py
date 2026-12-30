@@ -392,6 +392,18 @@ def test_checkpoints_restore_the_policy_and_return_the_step(fresh, tmp_path):
   with pytest.raises(FileNotFoundError, match="no JAX actor checkpoint"):
     fresh.load_checkpoint(str(root / "global_step_3" / "actor"))
 
+  # Before a save: step 6, newer than the committed step 5, is a crashed save's
+  # leftover and goes; 5 stays though it is the oldest, and 3 makes room.
+  for step in (5, 6):
+    (root / f"global_step_{step}" / "actor").mkdir(parents=True)
+  assert fresh.prune_checkpoints(str(root), 1, discard_step=None, committed_step=5) == [
+      str(root / "global_step_6"), str(root / "global_step_3")]
+  # After a save, a newer directory may be a rewound run's commit: drop_newer=False keeps 8.
+  for step in (7, 8):
+    (root / f"global_step_{step}" / "actor").mkdir(parents=True)
+  assert fresh.prune_checkpoints(str(root), 2, committed_step=7, drop_newer=False) == [
+      str(root / "global_step_5")]
+
 
 def test_atomrls_controller_saves_and_resumes_the_actor(fresh, tmp_path):
   """AtomRL's checkpoint callback saves a step through the actor, and its
