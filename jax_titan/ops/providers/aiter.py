@@ -6,6 +6,7 @@ the recipe `mxfp4`.
 AITER GEMMs compute A @ B^T, so weights [in, out] are transposed per call.
 """
 
+import importlib
 import os
 import sys
 
@@ -138,11 +139,9 @@ def _mxfp4_supports(x, *ws):
   return reason
 
 
-# What JAX-AITER's MXFP4 module reads when it is imported. By default it shuffles
-# a weight for the kernel twice in a GEMM that is not partitioned, and it takes a
-# Hadamard transform of the gradient alone, without that of the operand it
-# multiplies, which would undo it. The recipe has no such transform.
-_MXFP4_SETTINGS = {"JA_FP4_PACK_GATEUP_AG": "0", "JA_FP4_HADAMARD_PASSES": "none"}
+# What JAX-AITER's MXFP4 module reads when it is imported. By default it takes a
+# Hadamard transform in both backward GEMMs, which the recipe has on no backend.
+_MXFP4_SETTINGS = {"JA_FP4_HADAMARD_PASSES": "none"}
 
 
 def mxfp4():
@@ -152,8 +151,14 @@ def mxfp4():
     raise RuntimeError(
         f"{module} was imported before the aiter backend could set "
         f"{', '.join(f'{k}={v}' for k, v in _MXFP4_SETTINGS.items())}, without which its "
-        "MXFP4 GEMMs are wrong: set them in the environment of the process")
+        "MXFP4 GEMMs are not the recipe's: set them in the environment of the process")
   os.environ.update(_MXFP4_SETTINGS)
+  # A build without third_party/patches' fix of ROCm/jax-aiter#48, which adds
+  # _wgrad_local, gives wrong MXFP4 GEMMs on one device, and under FSDP.
+  if not hasattr(importlib.import_module(module), "_wgrad_local"):
+    raise RuntimeError(
+        "JAX-AITER was built without the patch of ROCm/jax-aiter#48 in third_party/patches, "
+        "without which its MXFP4 GEMMs are wrong: build it again with scripts/build_jax_aiter.sh")
   from jax_aiter.gemm_fp4 import gemm_fp4_bf16  # pylint: disable=g-import-not-at-top
 
   linear = _gemm(gemm_fp4_bf16)

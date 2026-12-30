@@ -8,6 +8,11 @@ land upstream.
 | `jaxlib-ifrt-ir-on-pjrt.patch` | jax-ml/jax | Compile IFRT IR MPMD programs on PJRT-backed IFRT clients | [jax-ml/jax#42394](https://github.com/jax-ml/jax/pull/42394), open |
 | `maxdiffusion-optional-torch.patch` | AI-Hypercomputer/maxdiffusion | Import the PyTorch weight converter only when loading PyTorch weights, so Flax models import without PyTorch | |
 | `maxdiffusion-flux1-guidance-embedding.patch` | AI-Hypercomputer/maxdiffusion | FLUX.1 with guidance (FLUX.1-dev): project timestep and guidance to sinusoids once, as before the FLUX.2 Klein change `64450df4`, instead of twice | |
+| `jax-aiter-mxfp4-gemm-correctness.patch` | ROCm/jax-aiter | MXFP4 GEMMs: the weight shuffled once on one device, the Hadamard transform on both operands of a GEMM, a contraction that is not a multiple of 256 refused, and the activation and gradient cast to layouts that FSDP's reshards keep | [ROCm/jax-aiter#48](https://github.com/ROCm/jax-aiter/pull/48), open |
+
+The JAX-AITER patch applies to the commit of the `third_party/jax-aiter`
+submodule, and `scripts/build_jax_aiter.sh` applies it before it builds: after
+the patch changes, build JAX-AITER again. CI does not build JAX-AITER.
 
 The jaxlib patch applies to the revision of `scripts/setup_sources.sh`, the
 branch `rocm-jaxlib-v0.12.2` of ROCm/jax.

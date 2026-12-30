@@ -543,3 +543,23 @@ Training Llama 3.1 8B on synthetic data, 16 sequences of 2,048 tokens per step o
   stops while its step is traced.
 - **Not checked:** tensor and pipeline parallelism, models other than Llama, and training on real
   data.
+
+### With the patch of ROCm/jax-aiter#48 (2026-12-30, 4x MI355X)
+
+`third_party/patches/jax-aiter-mxfp4-gemm-correctness.patch` carries
+[ROCm/jax-aiter#48](https://github.com/ROCm/jax-aiter/pull/48) until it merges. It fixes the weight
+shuffled twice and the Hadamard transform of the gradient alone, above, so the backend no longer
+sets `JA_FP4_PACK_GATEUP_AG=0`; it keeps `JA_FP4_HADAMARD_PASSES=none`, as the recipe has no such
+transform. It also refuses a contraction that is not a multiple of 256, and casts the activation
+and the gradient to layouts that FSDP's reshards keep, which corrects the weight gradient of
+`w_down`. The conformance's 15 checks pass in every mode but `vmap`, with the errors above. The
+training run above, for 6 steps:
+
+| Layout | `--quantization` | Step | Throughput | Gradient norm at step 0 |
+|---|---|---|---|---|
+| `--data_parallel=4` | `mxfp4` on `aiter` | 1,369 ms | 23.9k tokens/s | 23.97 |
+| FSDP | `mxfp4` on `aiter` | 1,406 ms | 23.3k tokens/s | 23.97 |
+
+FSDP's gradient norm now equals data parallelism's. Data parallelism's step takes 8% longer than
+without the patch (1,272 ms): the patch moves the shuffles into the kernel's layouts out of the
+casts and into each GEMM, where they run as kernels of their own.

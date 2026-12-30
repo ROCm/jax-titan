@@ -96,14 +96,15 @@ Each recipe on each backend, in the parallel strategies that Llama has trained w
 | Strategy | `fp8` on `xla` | `fp8_delayed` on `xla` | `mxfp8` on `xla` | `mxfp4` on `xla` | `fp8` on `te` | `fp8_delayed` on `te` | `mxfp8` on `te` | `mxfp4` on `aiter` |
 |---|---|---|---|---|---|---|---|---|
 | DP (`--data_parallel`) | yes | yes | yes | yes | yes | yes | yes | yes |
-| FSDP (no flag) | yes | yes | yes | yes | no | yes | yes | no |
+| FSDP (no flag) | yes | yes | yes | yes | no | yes | yes | yes |
 | TP + DP (`--tensor_parallel` with `--data_parallel`) | yes | yes | yes | yes | yes | yes | yes | not run |
 | PP + DP (`--pipeline_parallel` with `--data_parallel`) | yes | no | yes | yes | yes, with `--per_device=shard_map` | no | yes, with `--per_device=shard_map` | not run |
 
 `te` has no `mxfp4`: with it, the run stops while the step is traced. `aiter` (JAX-AITER) has
-`mxfp4` alone, and is refused with FSDP, where JAX-AITER partitions the GEMMs of Llama's MLP
-wrongly. Its GEMMs need dimensions that are multiples of 256, and sequences of a multiple of 256
-tokens. On Llama 3.1 8B its training steps are slower than BF16's
+`mxfp4` alone, with the patch of [ROCm/jax-aiter#48](https://github.com/ROCm/jax-aiter/pull/48)
+in `third_party/patches`, which `scripts/build_jax_aiter.sh` applies: without it, JAX-AITER's
+MXFP4 GEMMs are wrong on one GPU and under FSDP, and the backend refuses that build. Its GEMMs
+need dimensions that are multiples of 256, and sequences of a multiple of 256 tokens. On Llama 3.1 8B its training steps are slower than BF16's
 ([pipelines.md](pipelines.md#mxfp4-gemms-of-jax-aiter-2026-12-29-4x-mi355x)).
 
 ## Requirements and pitfalls
