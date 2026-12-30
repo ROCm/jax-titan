@@ -209,6 +209,34 @@ def test_token_log_probs_and_entropy_match_atomrl():
   np.testing.assert_allclose(np.asarray(got_ent)[keep], want_ent, rtol=1e-6, atol=1e-5)
 
 
+def test_token_log_probs_over_atoms_vocabulary_match_atomrl(monkeypatch):
+  """With AtomRL's sampled_logprob_vocab_size, as for an ATOM rollout, both score
+  over the tokenizer's columns alone."""
+  torch = pytest.importorskip("torch")
+  packing = pytest.importorskip("atomrl.engine.training.packing")
+  rng = np.random.default_rng(1)
+  lengths = [5, 9, 3]
+  logits = rng.standard_normal((sum(lengths), 32)).astype(np.float32) * 3
+  ids = rng.integers(0, 24, sum(lengths))
+  cu = np.concatenate([[0], np.cumsum(lengths)])
+  monkeypatch.setenv("ATOMRL_TRAIN_VOCAB_MASK", "24")
+  packing.reset_env_cache()
+  try:
+    want = packing.packed_token_log_probs(torch.tensor(logits), torch.tensor(ids),
+                                          torch.tensor(cu), temperature=0.7).numpy()
+  finally:
+    monkeypatch.delenv("ATOMRL_TRAIN_VOCAB_MASK")
+    packing.reset_env_cache()
+  keep = np.setdiff1d(np.arange(sum(lengths)), cu[1:] - 1)
+  targets = jnp.asarray(np.roll(ids, -1))
+  got = losses.token_log_probs(jnp.asarray(logits), targets, 0.7, vocab_size=24)
+  np.testing.assert_allclose(np.asarray(got)[keep], want, rtol=1e-6, atol=1e-6)
+  every_column = losses.token_log_probs(jnp.asarray(logits), targets, 0.7)
+  assert not np.allclose(np.asarray(every_column)[keep], want)
+  with pytest.raises(ValueError, match="exceeds the logits' width 32"):
+    losses.token_log_probs(jnp.asarray(logits), targets, vocab_size=33)
+
+
 def test_refusals():
   with pytest.raises(NotImplementedError, match="score_centering"):
     losses.PolicyLoss.from_algo_config("grpo", {"score_centering": {"enabled": True}})

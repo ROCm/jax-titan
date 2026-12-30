@@ -50,14 +50,16 @@ class Policy:
   step, by default AtomRL's FSDP2 schedule of those settings. Every parameter
   decays unless `decay_mask` says otherwise. The reference copy is kept in
   `reference_dtype`, the parameters' own by default; `reference=False` keeps
-  none.
+  none. A `vocab_size` scores the log-probs over that many of the logits'
+  columns alone (`losses.token_log_probs`), as for an ATOM rollout.
   """
 
   def __init__(self, logits_fn: Callable, params, mesh: jax.sharding.Mesh, *,
                optimizer_config: Mapping, buckets: Sequence[packing.Bucket], budget: int,
                schedule: optim.Schedule | None = None, decay_mask=None, reference: bool = True,
-               reference_dtype=None, data_axis: str = "data"):
+               reference_dtype=None, data_axis: str = "data", vocab_size: int = 0):
     self.logits_fn = logits_fn
+    self.vocab_size = int(vocab_size)
     self.mesh = mesh
     self.buckets = tuple(buckets)
     self.budget = int(budget)
@@ -103,8 +105,18 @@ class Policy:
 
   def _token_log_probs(self, params, rows, temperature):
     logits, _ = self.logits_fn(params, rows["tokens"], rows["positions"], rows["segments"])
-    lp = losses.token_log_probs(logits, rows["targets"], temperature)
+    lp = losses.token_log_probs(logits, rows["targets"], temperature, self.vocab_size)
     return logits, jnp.where(rows["valid"], lp, 0.0)
+
+  def _scored_logits_fn(self, params, tokens, positions, segments):
+    """`logits_fn` with the columns past `vocab_size` at the dtype's lowest
+    value, for a loss that takes the model whole, as Tunix's does; not -inf, so
+    that a sum of p log p over the row stays finite."""
+    logits, aux = self.logits_fn(params, tokens, positions, segments)
+    if self.vocab_size:
+      kept = jnp.arange(logits.shape[-1]) < self.vocab_size
+      logits = jnp.where(kept, logits, jnp.finfo(logits.dtype).min)
+    return logits, aux
 
   def _forward_impl(self, params, rows, temperature, *, entropy: bool):
     logits, lp = self._token_log_probs(params, rows, temperature)
@@ -124,7 +136,7 @@ class Policy:
 
   def _grad_owned_impl(self, params, rows, loss_arrays, *, loss_fn):
     (_, metrics), grads = jax.value_and_grad(
-        lambda p: loss_fn(self.logits_fn, p, rows, loss_arrays), has_aux=True)(params)
+        lambda p: loss_fn(self._scored_logits_fn, p, rows, loss_arrays), has_aux=True)(params)
     return grads, metrics
 
   # -- host side ---------------------------------------------------------------

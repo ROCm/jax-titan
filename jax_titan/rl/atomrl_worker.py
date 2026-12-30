@@ -19,7 +19,9 @@ MaxText for a MaxText model.
 
 The worker reads AtomRL's `policy` section as AtomRL's actor does (the model,
 the learning rate, AdamW's settings, `max_grad_norm`, the warmup,
-`max_token_len_per_gpu`, `max_total_sequence_length`), and its own options from
+`max_token_len_per_gpu`, `max_total_sequence_length`, and, which the driver
+sets for an ATOM rollout, `training.sampled_logprob_vocab_size`, the vocabulary
+of the tokenizer that ATOM samples from), and its own options from
 `assembly.role_options.actor`, which name one model:
 
 * `maxtext_model`: MaxText's name of the model, such as `qwen3-8b`, with
@@ -104,6 +106,7 @@ CAPABILITIES = frozenset({
     "weight_sync:rdma",
     "weight_sync:generic",   # the weight_sync_* calls, any jax_titan.rl.sync sender
     "checkpoint",
+    "sampled_logprob_vocab_size",  # log-probs over the tokenizer's vocabulary, for ATOM
 })
 
 
@@ -341,7 +344,9 @@ class JaxActorWorker:
         logits, params, mesh, optimizer_config=policy_config, buckets=buckets, budget=budget,
         schedule=optim.Schedule.from_policy(policy_config, options.get("schedule", "fsdp2")),
         reference=self._keeps_reference(),
-        reference_dtype=options.get("reference_dtype") or dtype)
+        reference_dtype=options.get("reference_dtype") or dtype,
+        vocab_size=int(_nested(policy_config, "training", "sampled_logprob_vocab_size",
+                               default=0) or 0))
     logger.info("JAX actor: %s on %d %s devices, budget %d tokens, %d buckets, reference=%s",
                 name, len(devices), devices[0].platform, budget, len(self.policy.buckets),
                 self.policy.reference is not None)
