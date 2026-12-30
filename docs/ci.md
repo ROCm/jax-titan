@@ -1,10 +1,14 @@
 # Continuous integration
 
 What CI runs, which tests need a GPU, how to run them locally, and how to update
-what CI installs. The workflow is
-[.github/workflows/jax_titan_ci.yml](../.github/workflows/jax_titan_ci.yml).
+what CI installs. There are two workflows:
+[.github/workflows/jax_titan_ci.yml](../.github/workflows/jax_titan_ci.yml),
+which tests every pull request with Bazel, and
+[.github/workflows/jax_titan_nightly.yml](../.github/workflows/jax_titan_nightly.yml),
+which builds the wheels and tests them with pip and pytest, once a night and on
+a pull request that changes what it builds or installs.
 
-## The workflow
+## The pull request workflow
 
 The workflow `JAX-Titan CI` runs on every pull request and on every push to
 `main`, and `gh workflow run jax_titan_ci.yml --ref BRANCH` starts it by hand. A
@@ -21,6 +25,62 @@ this repository once its code has been reviewed.
 
 A pull request also runs the workflow `Security scan (PR)`, which this page does
 not cover.
+
+## The nightly workflow
+
+The pull request workflow runs the tests against JAX's and Shardy's Python
+sources inside Bazel and installs nothing, so nothing there runs the wheels
+themselves. The workflow `JAX-Titan nightly`
+([jax_titan_nightly.yml](../.github/workflows/jax_titan_nightly.yml)) does: it
+is the install of [getting_started.md](getting_started.md) in three jobs, which
+is what CI ran on every pull request before Bazel. It starts at 02:41 UTC, and
+`gh workflow run jax_titan_nightly.yml` starts it by hand.
+
+The job `Wheels` runs `scripts/build_jax_titan.sh` on the cluster and uploads
+its `${DIST}` as two artifacts, so that everything installed below is built
+here, not downloaded from a release or from a checkout of its own.
+[bazel.md](bazel.md#dependencies) has the diagram of where the versions come
+from and why they are written down once:
+
+| Artifact | What it holds | Who takes it |
+|---|---|---|
+| `wheels` | `jax`, `jaxlib`, `shardy_mpmd` and `maxdiffusion.tar.gz` | Both test jobs |
+| `rocm-wheels` | `jax_rocm10_plugin` and `jax_rocm10_pjrt` | The GPU job |
+
+MaxDiffusion has no wheel, so `//:maxdiffusion_tar` packs the tree Bazel fetched
+at `MAXDIFFUSION_COMMIT` with the `maxdiffusion-*` patches applied, and the test
+jobs unpack and `pip install` it. The `jax_titan` wheel of the build is not
+used: the jobs install this checkout with `pip install -e`, as CI did before.
+
+| | CPU tests | GPU tests (MI350) |
+|---|---|---|
+| Runner | Six of GitHub's `ubuntu-24.04`, each with a sixth of the tests | Self-hosted, with one gfx950 GPU, in the TheRock 10.1 container |
+| JAX | `jax`, `jaxlib` and `shardy_mpmd` of the `Wheels` job | The same, with that build's two ROCm wheels |
+| JAX-Titan | `pip install -e`, with MaxText and MaxDiffusion | The same, and transformers and diffusers through torchax, with PyTorch's CPU build |
+| Command | `python -m pytest tests/`, in six groups of about equal time that pytest-split makes from [tests/cpu_test_durations.json](../tests/cpu_test_durations.json) | `python -m pytest tests/ --gpus=1` |
+
+Both jobs take every other package at the version
+[.github/ci-constraints.txt](../.github/ci-constraints.txt) names, and install
+into a Python 3.12, which is what the wheels are built for: the CPU job takes
+one from `actions/setup-python`, and the GPU job the container's, in a virtual
+environment made with `--system-site-packages`, since the container's ROCm is a
+set of Python packages.
+
+It also runs on a pull request that changes what it builds or installs, so that
+such a change is tested before it merges rather than a night later. Its `paths`
+are the files this run reads and the Bazel workflow does not: the workflow
+itself, `.github/ci-constraints.txt`, `pyproject.toml` and its extras,
+`BUILD.bazel`, `MODULE.bazel`, `.bazelrc`, `scripts/build_jax_titan.sh`,
+`bazel/third_party/` and `third_party/patches/`. A change to `tests/` or to
+`jax_titan` does not start it, because the Bazel workflow runs the same tests on
+every pull request.
+
+**Forks.** The `Wheels` job needs the cluster, so it does not run for a pull
+request from a fork, and the two test jobs are skipped with it.
+
+GitHub runs a scheduled workflow from the default branch only, and offers
+`workflow_dispatch` only for a file that is already on it. The workflow is in
+its own `paths`, so a change to it is run by the pull request that makes it.
 
 ## CPU tests and GPU tests
 
@@ -87,23 +147,30 @@ python -m pytest tests/ --store-durations --clean-durations \
 | AtomRL and Tunix | `ATOMRL_COMMIT` and `TUNIX_COMMIT` in `MODULE.bazel` and in `jax_titan/rl/`; AtomRL's requirements are in the lock | Change both copies of a commit together |
 | Every other Python package | `bazel/requirements_lock.txt`, at the versions of [.github/ci-constraints.txt](../.github/ci-constraints.txt) | Edit the versions, then run `bazel/update_lock.sh` |
 | The ROCm of the wheel build and the GPU tests | `.bazelrc` and `MODULE.bazel`: 10.1.0 | Change the tarball and its checksum in both |
-| The container of the job and of the cluster's workers | The workflow and `.bazelrc` | Change the digest in both |
-| GitHub Actions | Commit hashes in the workflow | Dependabot opens the pull requests |
+| The container of the job and of the cluster's workers | `jax_titan_ci.yml` and `.bazelrc` | Change the digest in both |
+| GitHub Actions | Commit hashes in the workflows | Dependabot opens the pull requests |
+| The containers of the nightly's jobs | The digests in `jax_titan_nightly.yml`: the build image of `jax_titan_ci.yml` for `Wheels`, and TheRock for the GPU job | Change the digest |
 
 ### New wheels
 
-Bazel builds JAX and Shardy's MPMD package from source, so a new commit or
-patch needs no new wheels for CI. To publish wheels for use without a build:
+Both workflows build JAX and Shardy's MPMD package from source, so a new commit
+or patch needs no new wheels for either. `docker/atomrl.Dockerfile` installs a
+release, and keeps installing the old one until it is replaced:
 
-1. Build the wheels with `scripts/build_jax_rocm.sh`
+1. Build the wheels with `scripts/build_jax_titan.sh`
    ([getting_started.md](getting_started.md#3-build)).
 2. Run `scripts/publish_ci_wheels.sh` on the host. It uploads the wheels as a
    draft release and writes their checksums to `.github/ci-wheels.sha256`.
 3. Review the draft, and publish it with the `gh release edit` command the
    script prints.
+4. Put the release's name into `WHEELS` in `docker/atomrl.Dockerfile`, and
+   commit it with the checksum file.
+
 ## Pitfalls
 
-- **Released wheels.** CI does not test them.
+- **Released wheels.** CI does not install them. The nightly builds its own
+  from the sources of the branch, so a release on the releases page can lag the
+  patches and pinned commits that CI tests.
 - **Versions written twice.** `tests/test_bazel.py` fails when `MODULE.bazel` and
   the adapter name different MaxDiffusion, AtomRL or Tunix commits.
 - **GPUs.** CI has targets for the counts that `tests/BUILD.bazel` tags, so far

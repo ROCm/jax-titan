@@ -1,5 +1,6 @@
 """Every test file has a Bazel target, and versions written twice agree."""
 
+import os
 import pathlib
 import re
 
@@ -32,3 +33,13 @@ def test_maxdiffusion_is_at_the_adapters_commit():
 def test_rl_sources_are_at_the_commits_of_the_package(name, source):
   pinned = re.search(rf'^{name} = "(\w+)"$', _read(source), re.M).group(1)
   assert f'{name} = "{pinned}"' in _read("MODULE.bazel")
+
+
+def test_xla_is_at_jaxs_commit():
+  # Bazel copies JAX's MODULE.bazel here (//:jax_module_bazel).
+  jax_module = REPO / "jax_MODULE.bazel"
+  if "TEST_SRCDIR" not in os.environ and not jax_module.exists():
+    pytest.skip("needs Bazel, which fetches JAX")
+  pin = r"ROCm/xla/archive/(\w{40})\.tar\.gz"
+  ours = re.search(pin, _read("MODULE.bazel")).group(1)
+  assert ours == re.search(pin, jax_module.read_text()).group(1)

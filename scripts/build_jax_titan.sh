@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Builds the JAX-Titan, JAX, ROCm plugin and Shardy MPMD wheels into ${DIST} with their
-# deploy_wheel targets. Run inside the TheRock container. Arguments are more
-# Bazel options, such as --config=rocm_rbe_dev.
+# deploy_wheel targets, and MaxDiffusion's patched tree as maxdiffusion.tar.gz
+# beside them, so that ${DIST} holds everything a pip install needs. Run inside
+# the TheRock container. Arguments are more Bazel options, such as
+# --config=rocm_rbe_dev.
 #
 # Environment: JAX_TITAN_ROOT, DIST (default ${JAX_TITAN_ROOT}/dist), BAZEL_ROOT,
 # BAZEL_CPUS.
@@ -12,19 +14,20 @@ root=${JAX_TITAN_ROOT:-$(dirname "$PWD")/.jax_titan}
 mkdir -p "${DIST:-$root/dist}"
 # Absolute: bazel run starts in the target's runfiles.
 dist=$(realpath "${DIST:-$root/dist}")
-# Earlier wheels are read-only, and pip installs ${DIST}/<package>-*.whl.
-rm -f "$dist"/*.whl
+# Earlier outputs are read-only, and pip installs ${DIST}/<package>-*.whl.
+rm -f "$dist"/*.whl "$dist"/maxdiffusion.tar.gz
 
-WHEELS=(
-    //:deploy_jax_wheel 
+TARGETS=(
+    //:deploy_jax_wheel
     //:deploy_jaxlib_wheel
     @jax_module//jaxlib/tools:deploy_rocm_plugin_wheel
     @jax_module//jaxlib/tools:deploy_rocm_pjrt_wheel
     //:deploy_shardy_mpmd_wheel
     //:deploy_jax_titan_wheel
+    //:deploy_maxdiffusion_tar
 )
 
-for target in "${WHEELS[@]}"; do
+for target in "${TARGETS[@]}"; do
   bazel run --config=rocm \
     "$@" \
     "$target" \

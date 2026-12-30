@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publishes the wheels of scripts/build_jax_rocm.sh, in ${DIST}, as a draft
+# Publishes the wheels of scripts/build_jax_titan.sh, in ${DIST}, as a draft
 # GitHub release: jax, jaxlib, the two ROCm plugin wheels and Shardy's MPMD
 # package. Run it after a new build. It writes the checksums to
 # .github/ci-wheels.sha256; then publish the draft (docs/ci.md). Needs gh, logged in with write access.
@@ -37,7 +37,7 @@ cp "${jax_license%%:*}" "$work/LICENSE"
 cat > "$work/notes.md" <<EOF
 JAX wheels that JAX-Titan builds. This is not a release of JAX-Titan.
 
-Built on $built with \`scripts/build_jax_rocm.sh\` from \`MODULE.bazel\`:
+Built on $built with \`scripts/build_jax_titan.sh\` from \`MODULE.bazel\`:
 
 | Wheel | Built from |
 |---|---|

@@ -185,13 +185,13 @@ chmod +x "$JT_SPUR/container.sh" "$JT_SPUR/jt.sh"
 cat > "$JT_SPUR/build.sh" <<'EOF'
 #!/usr/bin/env bash
 # Builds the JAX wheels into $JT_ROOT/dist, with the Bazel output root
-# on node-local scratch. Arguments are extra settings such as WHEELS=jaxlib.
-# Logs to $JT_ROOT/logs/build_jax_rocm.log.
+# on node-local scratch. Arguments are extra settings such as BAZEL_CPUS=220.
+# Logs to $JT_ROOT/logs/build_jax_titan.log.
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/spur.env"
-exec > "$JT_ROOT/logs/build_jax_rocm.log" 2>&1
+exec > "$JT_ROOT/logs/build_jax_titan.log" 2>&1
 trap 'echo "$(date -Is) exit=$?"' EXIT
-env BAZEL_ROOT="$JT_SCRATCH/bazel" "$@" scripts/build_jax_rocm.sh
+env BAZEL_ROOT="$JT_SCRATCH/bazel" "$@" scripts/build_jax_titan.sh
 EOF
 
 cat > "$JT_SPUR/venv.sh" <<'EOF'
@@ -353,7 +353,7 @@ Otherwise build them, detached, and follow the log from the login node:
 
 ```bash
 in_jt -d bash $JT_SPUR/build.sh
-tail -f "$JT_ROOT/logs/build_jax_rocm.log"     # done at the exit= line; then ls dist
+tail -f "$JT_ROOT/logs/build_jax_titan.log"     # done at the exit= line; then ls dist
 ```
 
 getting_started.md gives about 25 minutes on 256 cores; the build has not been
@@ -362,8 +362,7 @@ node needs internet access; nodes on the old pool pulled images and downloaded
 models in the RL runbooks. Only build on one node at a time, since every node
 writes the same `dist` directory.
 
-- jaxlib only: `in_jt -d bash $JT_SPUR/build.sh WHEELS=jaxlib`.
-- `build_jax_rocm.sh` caps Bazel at 160 CPUs (`BAZEL_CPUS`) to leave headroom
+- `build_jax_titan.sh` caps Bazel at 160 CPUs (`BAZEL_CPUS`) to leave headroom
   on shared machines. On an exclusive node with 236 CPUs you can pass, for
   example, `BAZEL_CPUS=220`.
 - A rebuilt wheel keeps its version string, so reinstall it with
@@ -644,7 +643,7 @@ Everything is on the shared home and readable from the login node.
 |---|---|---|
 | `$JT_ROOT/logs/<name>.out` | train.sh | Trainer, XLA and Shardy output; a dated first line and an `exit=` line per run |
 | `$JT_ROOT/logs/<name>.jsonl` | `--log_file` | One JSON object per step: `step`, `loss`, `step_time_s`, `tokens_per_s`, `mfu` |
-| `$JT_ROOT/logs/build_jax_rocm.log` | build.sh | The Bazel build and an `exit=` line |
+| `$JT_ROOT/logs/build_jax_titan.log` | build.sh | The Bazel build and an `exit=` line |
 | `$JT_ROOT/logs/<JobID>.out`, `.err` | `sbatch` | Task-mode job scripts (section 15) |
 
 Both train.sh files are appended to, so use a new name for each new run, and

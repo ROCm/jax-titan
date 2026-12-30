@@ -48,7 +48,7 @@ JAX-Titan bug; fix the caller.
 |---------|-------|-----|
 | `PjRtCompiler requires an HloProgram` | jaxlib without the IFRT-IR-on-PJRT patch | Rebuild with `jaxlib-ifrt-ir-on-pjrt.patch` |
 | The ROCm platform is rejected in the IFRT IR atom-program passes | XLA older than openxla/xla#52290 | Build at the commits of `MODULE.bazel` |
-| `ModuleNotFoundError: mlir` from Shardy's `jit.py` | Shardy older than openxla/shardy#1822 | Install the MPMD wheel of `scripts/build_jax_rocm.sh` |
+| `ModuleNotFoundError: mlir` from Shardy's `jit.py` | Shardy older than openxla/shardy#1822 | Install the MPMD wheel of `scripts/build_jax_titan.sh` |
 | A partitioning option has no effect | jaxlib built with a Shardy older than openxla/shardy#1821, whose `ParsePartitioningOptions` dropped it | Build at the commits of `MODULE.bazel`; check Shardy's log of the per-mesh fragment order |
 | Microbatch 0's backward runs last in 1F1B | Optimizer update merged before scheduling | `mpmd_merge_inferred_after_scheduling` (default in `make_config`) |
 | `No module named 'torch'` importing MaxDiffusion's FLUX.1 | MaxDiffusion imports its PyTorch weight converter at module level | `maxdiffusion-optional-torch.patch` |
@@ -76,7 +76,7 @@ JAX-Titan bug; fix the caller.
    user's own checkouts, and apply the patches `MODULE.bazel` names to it.
 4. Regenerate the patch: `git diff -- <paths> > third_party/patches/<name>.patch`
    in that worktree, and describe it in `third_party/patches/README.md`.
-5. Rebuild with the worktree: `scripts/build_jax_rocm.sh` with
+5. Rebuild with the worktree: `scripts/build_jax_titan.sh` with
    `--override_module=jax=<worktree>` (or `xla=`). For Shardy,
    `--override_repository=xla++third_party_ext+shardy=<worktree>`.
 6. Reinstall:

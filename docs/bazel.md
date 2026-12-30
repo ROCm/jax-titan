@@ -38,6 +38,10 @@ Buildbarn cluster, which is reachable only from the AMD internal network:
 - **`rocm_rbe_internal`** authenticates with bearer tokens that
   `bazel/rbe/bb_rbe_credential_helper.py` fetches; it needs no files.
 
+Add `--config=rocm_rbe_dynamic` after either of them to race each build action on
+this host against the cluster, with a head start for the cluster. It uses all of
+the host's CPUs; tests and links run as without it.
+
 ## Tests that need much memory
 
 The cluster's CPU workers give a test 8 GiB of memory. The CPU target of a file
@@ -85,6 +89,69 @@ wheels. A test that imports a missing package with `pytest.importorskip` is
 skipped, not failed, so check the skips in its log after changing `deps`.
 
 ## Dependencies
+
+Every version JAX-Titan builds and tests against is declared to Bazel:
+`MODULE.bazel` pins the sources — JAX, and through it XLA and Shardy,
+MaxDiffusion, AtomRL, Tunix and the ROCm tarball, each with the patches of
+`third_party/patches` — and `bazel/requirements_lock.txt` pins every PyPI
+package, at the versions `.github/ci-constraints.txt` names. No workflow,
+script or image resolves a version of its own.
+
+Bazel builds from those pins, and the wheels the nightly installs are the
+output of that same build, so the stack a user installs is the stack the tests
+ran on: we test what we deliver.
+
+```
+  MODULE.bazel                          bazel/requirements_lock.txt
+  JAX_COMMIT, MAXDIFFUSION_COMMIT,      every PyPI package, at the
+  ATOMRL_COMMIT, TUNIX_COMMIT, the      versions of
+  ROCm tarball, third_party/patches     .github/ci-constraints.txt
+            |                                       |
+            +-------------------+-------------------+
+                                |
+                    the only place a version
+                       is written down
+                                |
+                              bazel
+                  builds jaxlib with XLA and Shardy,
+                   the patches applied, on the cluster
+                                |
+             +------------------+------------------+
+             |                                     |
+             v                                     v
+   bazel test //tests/...                scripts/build_jax_titan.sh
+   jax_titan_ci.yml, on every            the nightly's `Wheels` job
+   pull request: the tests                         |
+   import the Bazel targets                        v
+             |                           ${DIST}: jax, jaxlib,
+             |                           jax_rocm10_plugin, jax_rocm10_pjrt,
+             |                           shardy_mpmd, jax_titan,
+             |                           maxdiffusion.tar.gz
+             |                                     |
+             |                                     v
+             |                           pip install, then pytest tests/
+             |                           six CPU shards and one MI350 job
+             v                                     v
+    the sources are correct              what we deliver is correct
+```
+
+The two arms are why one source of pins is worth keeping. The pull request
+workflow is fast because the tests import Bazel's own targets, but it never
+runs an installed package: a wheel that fails to build, a module left out of
+one, or a dependency pip resolves differently would all pass it. The nightly
+closes that gap by installing the wheels of the same build and running the same
+tests on them ([ci.md](ci.md#the-nightly-workflow)). Because both start from
+the same pins, a failure there is a packaging fault and never a version drift.
+
+MaxDiffusion has no wheel, so `//:maxdiffusion_tar` packs the tree Bazel
+fetched at `MAXDIFFUSION_COMMIT` with its patches applied, and
+`//:deploy_maxdiffusion_tar` puts it in `${DIST}` beside the wheels. Bazel and
+a pip install therefore take MaxDiffusion from one pin, with no second
+checkout.
+
+`docker/atomrl.Dockerfile` is the one exception: it installs a published
+release (`WHEELS` and `.github/ci-wheels.sha256`), because it is built for
+AtomRL's cluster rather than by CI.
 
 | Dependency | Where it is fixed |
 |---|---|

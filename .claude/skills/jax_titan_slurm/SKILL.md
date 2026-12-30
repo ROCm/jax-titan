@@ -72,7 +72,7 @@ stage whose output exists on the shared filesystem:
 2. `container`: pulls the image (about 1.5 min), starts
    `<user>_therock-10.1_jax_titan_<JobID>` with the job user's uid.
 3. `build wheels`: only when `${JAX_TITAN_ROOT}/dist` lacks them;
-   about 10 min on 236 CPUs, log in `logs/build_jax_rocm.log`.
+   about 10 min on 236 CPUs, log in `logs/build_jax_titan.log`.
 4. `venv`: only when `${JAX_TITAN_ROOT}/venv/.jax_titan_ok` is missing;
    about 2 min.
 5. `gpu check`: the jax version and 8 `RocmDevice`s.
@@ -162,7 +162,7 @@ grep -E 'GPU state after|job exit=' $LOGS/<JobID>.out       # free, exit=0
 | Exit 3, `GPUs are busy` | Another process holds a GPU on that node; resubmit with `SBATCH_EXTRA="-x <node>"` |
 | Exit 7, `docker is not usable` | The cluster does not give jobs docker: stop and tell the user |
 | sbatch rejects `--signal` or `--gpus-per-node` | Set `JT_SIGNAL=` or `JT_GPU_REQUEST=--gres=gpu:8` in the cluster settings |
-| Exit 4, build failed | Read the end of `logs/build_jax_rocm.log`; a patch that no longer applies does not match the commit in `MODULE.bazel` |
+| Exit 4, build failed | Read the end of `logs/build_jax_titan.log`; a patch that no longer applies does not match the commit in `MODULE.bazel` |
 | Download 404 from `mirror.bazel.build` | Normal: Bazel falls back to the next URL |
 | `CANCELLED` under a preemptible QOS | Preempted; resubmit, the finished setup stages are skipped |
 | Exit 137 | `TRAIN_TIMEOUT` killed the trainer; raise it or lower `--steps` |

@@ -123,9 +123,9 @@ DIST=$JAX_TITAN_ROOT/dist
 if ls "$DIST"/jaxlib-*.whl "$DIST"/jax_rocm10_plugin-*.whl "$DIST"/jax_rocm10_pjrt-*.whl "$DIST"/shardy_mpmd-*.whl >/dev/null 2>&1; then
   stage "build: wheels exist in $DIST, skipping"
 else
-  BUILD_LOG=$JAX_TITAN_ROOT/logs/build_jax_rocm.log
+  BUILD_LOG=$JAX_TITAN_ROOT/logs/build_jax_titan.log
   stage "build wheels (log: $BUILD_LOG)"
-  run in_ct "BAZEL_ROOT=$JT_SCRATCH/bazel BAZEL_CPUS=${BAZEL_CPUS:-\$((\$(nproc) - 16))} scripts/build_jax_rocm.sh" \
+  run in_ct "BAZEL_ROOT=$JT_SCRATCH/bazel BAZEL_CPUS=${BAZEL_CPUS:-\$((\$(nproc) - 16))} scripts/build_jax_titan.sh" \
     > "$BUILD_LOG" 2>&1 || { tail -40 "$BUILD_LOG"; die 4 "wheel build failed"; }
   tail -6 "$BUILD_LOG"
 fi

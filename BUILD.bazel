@@ -21,11 +21,20 @@ filegroup(
     visibility = ["//tests:__pkg__"],
 )
 
+# JAX's MODULE.bazel, whose XLA commit ours repeats.
+genrule(
+    name = "jax_module_bazel",
+    srcs = ["@jax//:MODULE.bazel"],
+    outs = ["jax_MODULE.bazel"],
+    cmd = "cp $< $@",
+)
+
 # The files that write a version that another one writes too (tests/test_bazel.py).
 filegroup(
     name = "pinned_versions",
     srcs = [
         "MODULE.bazel",
+        ":jax_module_bazel",
         "//jax_titan:models/adapters/maxdiffusion.py",
         "//jax_titan:rl/atomrl_worker.py",
         "//jax_titan:rl/tunix_loss.py",
@@ -74,4 +83,28 @@ deploy_wheel(
 deploy_wheel(
     name = "deploy_shardy_mpmd_wheel",
     wheel = "@shardy_mpmd//:wheel",
+)
+
+# MaxDiffusion has no wheel: it is installed from a checkout. This packs the
+# tree Bazel fetched at MODULE.bazel's MAXDIFFUSION_COMMIT, with the
+# maxdiffusion-* patches applied, so that a pip install outside Bazel gets the
+# same sources the maxdiffusion tests import. The flags make the archive the
+# same for the same tree; BUILD.bazel is Bazel's own file, not MaxDiffusion's.
+genrule(
+    name = "maxdiffusion_tar",
+    srcs = [
+        "@maxdiffusion//:pyproject.toml",
+        "@maxdiffusion//:sources",
+    ],
+    outs = ["maxdiffusion.tar.gz"],
+    # --dereference: Bazel stages the inputs as symlinks into the fetched
+    # archive, and the tarball has to carry their contents.
+    cmd = "tar --dereference --sort=name --mtime=@0 --owner=0 --group=0 " +
+          "--numeric-owner --exclude=./BUILD.bazel -czf $@ " +
+          "-C $$(dirname $(execpath @maxdiffusion//:pyproject.toml)) .",
+)
+
+deploy_wheel(
+    name = "deploy_maxdiffusion_tar",
+    wheel = ":maxdiffusion_tar",
 )

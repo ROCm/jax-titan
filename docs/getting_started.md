@@ -46,8 +46,8 @@ Inside the container, build the `jax`, `jaxlib`, `jax-rocm-plugin`,
 `${JAX_TITAN_ROOT}/dist`:
 
 ```bash
-scripts/build_jax_rocm.sh
-scripts/build_jax_rocm.sh --config=rocm_rbe_dev   # on the cluster
+scripts/build_jax_titan.sh
+scripts/build_jax_titan.sh --config=rocm_rbe_dev   # on the cluster
 ```
 
 The script runs this repository's Bazel build ([bazel.md](bazel.md)), so the

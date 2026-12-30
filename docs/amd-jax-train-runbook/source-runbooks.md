@@ -60,7 +60,7 @@ over to JAX-Titan.
   metrics, Ray cluster setup and its shims): JAX-Titan has no RL training
   yet, and none of it maps onto a JAX training step.
 - Framework environment builds (Megatron, TransformerEngine, Apex, vLLM,
-  aiter): JAX-Titan builds its own stack with `scripts/build_jax_rocm.sh`.
+  aiter): JAX-Titan builds its own stack with `scripts/build_jax_titan.sh`.
 - Model-specific bugs and handoffs (DeepSeek-V4, Qwen3 MoE, Kimi K3): they
   concern PyTorch code paths that JAX-Titan does not use.
 - Personal user names, e-mail addresses, job IDs, IP addresses and host names
