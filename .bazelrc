@@ -81,6 +81,18 @@ build:rocm_rbe_bb --extra_execution_platforms=//bazel/platforms:linux_x64_bb
 build:rocm_rbe_bb --platforms=//bazel/platforms:linux_x64_bb
 build:rocm_rbe_bb --action_env=RBE_DOCKER_IMAGE="ghcr.io/rocm/jax-build-ubu24.rocmless@sha256:68854ed30b800d3e8c390f6e651721e2bead58830da1c59e1b828354eb8f077f"
 
+# Dynamic execution, as XLA's rocm_rbe_dynamic: an action races on this host and
+# on the cluster, with a head start for the cluster. It has no endpoints or
+# credentials, so give it after one of the two configurations below.
+build:rocm_rbe_dynamic --jobs=50
+build:rocm_rbe_dynamic --internal_spawn_scheduler
+build:rocm_rbe_dynamic --spawn_strategy=dynamic
+build:rocm_rbe_dynamic --dynamic_local_strategy=worker,standalone,local
+build:rocm_rbe_dynamic --dynamic_remote_strategy=remote
+build:rocm_rbe_dynamic --experimental_local_execution_delay=1000
+build:rocm_rbe_dynamic --remote_download_minimal
+build:rocm_rbe_dynamic --local_resources=cpu=HOST_CPUS
+
 # mTLS client certificates.
 build:rocm_rbe_dev --config=rocm_rbe_bb
 build:rocm_rbe_dev --tls_client_certificate=/data/bb-rbe-client.crt

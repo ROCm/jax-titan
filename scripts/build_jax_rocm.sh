@@ -15,11 +15,19 @@ dist=$(realpath "${DIST:-$root/dist}")
 # Earlier wheels are read-only, and pip installs ${DIST}/<package>-*.whl.
 rm -f "$dist"/*.whl
 
-for target in //:deploy_jax_wheel //:deploy_jaxlib_wheel \
-  @jax_module//jaxlib/tools:deploy_rocm_plugin_wheel \
-  @jax_module//jaxlib/tools:deploy_rocm_pjrt_wheel \
-  //:deploy_shardy_mpmd_wheel //:deploy_jax_titan_wheel; do
-  # The CPU limit leaves headroom on shared machines.
-  bazel --output_user_root="${BAZEL_ROOT:-$root/bazel}" run --config=rocm \
-    --local_resources=cpu="${BAZEL_CPUS:-160}" "$@" "$target" -- "$dist"
+WHEELS=(
+    //:deploy_jax_wheel 
+    //:deploy_jaxlib_wheel
+    @jax_module//jaxlib/tools:deploy_rocm_plugin_wheel
+    @jax_module//jaxlib/tools:deploy_rocm_pjrt_wheel
+    //:deploy_shardy_mpmd_wheel
+    //:deploy_jax_titan_wheel
+)
+
+for target in "${WHEELS[@]}"; do
+  bazel run --config=rocm \
+    "$@" \
+    "$target" \
+    -- \
+    "$dist"
 done
