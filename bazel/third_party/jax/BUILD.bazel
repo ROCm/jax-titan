@@ -1,1 +1,12 @@
+# Why these patches are here: JAX needs fixes in some of the Bazel modules it
+# depends on, and applies them with overrides in its own MODULE.bazel. Bazel
+# applies overrides and their patches from the root module only, so JAX's are
+# ignored here: MODULE.bazel repeats them, and Bazel takes their patches only
+# from this repository.
+#
+# Update them together with the references to JAX and XLA in MODULE.bazel: the
+# copies must match the files of third_party/ in that commit of JAX, and the
+# module versions and patch lists those of its MODULE.bazel. pypi.patch is
+# JAX-Titan's own, a change to JAX itself: regenerate it against the new
+# MODULE.bazel of JAX.
 exports_files(glob(["*.patch"]))
