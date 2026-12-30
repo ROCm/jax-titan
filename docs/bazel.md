@@ -67,6 +67,13 @@ and Bazel reuses its cached result while they and `jax_titan` are unchanged.
 Name what a test reads in `data`, with a filegroup of the root `BUILD.bazel`,
 and the modules of `tests/` it imports in `helpers`.
 
+A test has the packages of `jax_titan/BUILD.bazel` and pytest. Name in `deps`
+what else it uses: a target of `bazel/BUILD.bazel`, one for each extra of
+`pyproject.toml`, or a package as `@pypi//name`. A new version of a package
+reruns only the tests that have it. The GPU targets also get the ROCm plugin
+wheels. A test that imports a missing package with `pytest.importorskip` is
+skipped, not failed, so check the skips in its log after changing `deps`.
+
 ## Dependencies
 
 | Dependency | Where it is fixed |
