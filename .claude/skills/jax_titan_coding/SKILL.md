@@ -184,30 +184,26 @@ for a later comparison: do not import from it or edit it.
 ## Testing Rules
 
 - `python -m pytest tests/` (CPU, 8 devices) must pass before every commit.
-- CI runs the tests in `tests/` on the JAX built from source, with MaxText
-  (the `maxtext` extra) and MaxDiffusion (at the `PINNED_COMMIT` of its
-  adapter, with the patches) installed, so the adapter tests run there; the
-  GPU job also installs the `transformers` and `diffusers` extras with
-  PyTorch's CPU build. The CPU job has neither `torch` nor MaxDiffusion's
-  Ideogram branch, so Ideogram 4's and Command A+'s comparisons with other
-  implementations, which are CPU tests, run only locally: run them after
-  changing one of these models.
+- CI runs every test of `tests/` with Bazel on the Buildbarn cluster
+  (`docs/bazel.md`), with PyTorch, transformers, diffusers, MaxText and
+  MaxDiffusion installed. A test file has a target in `tests/BUILD.bazel`, which
+  names the packages and files it uses.
 - Mark a test that needs a GPU `gpu`, or `gpu(n)` for n GPUs.
   `python -m pytest tests/` never runs it; `python -m pytest tests/ --gpus=N`
   runs only the `gpu` tests, with JAX on ROCm, and skips those that need more
   than N. Unless `XLA_FLAGS` is set, it turns XLA's GEMM autotuning off
   (hipBLASLt's first choice for every GEMM): with autotuning the tests take
-  several times as long. CI's GPU job runs `--gpus=1` on one gfx950, so a test
+  several times as long. CI runs the targets for one and two GPUs, so a test
   that needs more GPUs runs only by hand on a dev node.
-- CI's JAX built from source is a release of wheels named in
-  `.github/workflows/ci.yml`, with their checksums in
-  `.github/ci-wheels.sha256`. After a change to a revision in
-  `scripts/setup_sources.sh` or to a patch, build again and publish new
-  wheels with `scripts/publish_ci_wheels.sh`, or CI tests the old stack.
+- CI takes JAX's Python code and the ROCm wheels from the source of the commit
+  `MODULE.bazel` names, and jaxlib from a release of wheels that
+  `bazel/requirements.in` names. After a change to a revision in
+  `scripts/setup_sources.sh` or to a patch, build again, publish new wheels with
+  `scripts/publish_ci_wheels.sh` and follow `docs/ci.md`, or CI tests the old
+  stack.
 - CI installs every other package at the version `.github/ci-constraints.txt`
-  names, so a new release of a dependency cannot turn CI red. Update the file
-  by hand, as its first lines say; a package it does not name is installed at
-  its newest version.
+  names, so a new release of a dependency cannot turn CI red. After editing it,
+  run `bazel/update_lock.sh`.
 - A new schedule, layout or model gets a case in `tests/test_mpmd_parity.py`:
   the pipeline step must match single-mesh `jax.jit` in fp32 with SGD
   (`rtol=1e-5` over 4 steps).

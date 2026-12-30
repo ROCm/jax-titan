@@ -55,7 +55,8 @@ requests from forks are not run.
 
 ## Targets
 
-Each file `tests/test_x.py` has a target `//tests:test_x` for its CPU tests.
+Each file `tests/test_x.py` has a target `//tests:test_x` for its CPU tests,
+unless its entry says `cpu = False` because all its tests are marked `gpu`.
 The tags of its entry in `tests/BUILD.bazel` declare more:
 
 | Tag | Target | Pool |
@@ -111,6 +112,6 @@ After a change to `bazel/requirements.in` or `.github/ci-constraints.txt`, run
 the lock. A new release of wheels ([ci.md](ci.md#new-wheels)) goes into
 `requirements.in` as well.
 
-Unlike CI's CPU job, the CPU tests here have PyTorch, transformers and
-diffusers, so the comparisons of Ideogram 4 and Command A+ with those run too.
+The CPU tests have PyTorch, transformers and diffusers, so the comparisons of
+Ideogram 4 and Command A+ with those run too.
 The `triton` extra and the submodules of `third_party/` are not included.

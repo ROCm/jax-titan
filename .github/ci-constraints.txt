@@ -1,18 +1,13 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 #
-# The versions of the packages that the jobs of .github/workflows/ci.yml
-# install, taken from the job "CPU tests" on 2026-11-16. jax, jaxlib and
-# shardy-mpmd are pinned in the workflow and MaxDiffusion by its adapter's
-# PINNED_COMMIT. torch (its CPU build), torchax, diffusers, networkx,
-# importlib_metadata and lazy-importer, which only the job "GPU tests"
-# installs, were added by hand at the versions the adapters were compared with
-# PyTorch under.
+# The versions of the Python packages that the Bazel tests install.
+# bazel/update_lock.sh compiles bazel/requirements.in at these versions into
+# bazel/requirements_lock.txt. jax, jaxlib and shardy-mpmd are not named here
+# (docs/ci.md). torch is its CPU build; torch, torchax, transformers and
+# diffusers are at the versions the adapters were compared with PyTorch under.
 #
-# To update: install as each job does, without -c, in a new Python 3.12
-# environment per job, and replace the lines below with the union of the
-# outputs of
-#   python -m pip freeze --local --exclude-editable | grep -v ' @ '
+# To update: change the versions here, then run bazel/update_lock.sh.
 absl-py==2.5.1
 aiofiles==25.1.0
 aiohappyeyeballs==2.7.1

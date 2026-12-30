@@ -10,6 +10,8 @@ name: JAX-Titan CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -17,7 +19,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A merge does not cancel the run of the merge before it.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   rbe-tests:
@@ -42,17 +45,18 @@ jobs:
         # With preallocation off, the processes that GPU tests start find enough memory.
         run: |
           bazel test \
-            //tests/... \
             --config=rocm_rbe_dev \
             --test_env=XLA_PYTHON_CLIENT_PREALLOCATE=false \
             --keep_going \
             --remote_download_outputs=minimal \
-            --jobs=30 \
+            --jobs=50 \
             --curses=no \
             --color=yes \
             --bes_keywords=jax_titan \
             --bes_keywords="${GITHUB_EVENT_NAME}" \
-            --build_event_json_file=jax_titan_build_events.json
+            --build_event_json_file=jax_titan_build_events.json \
+            -- \
+            //tests/...
       - name: Upload the BEP file
         if: always()
         continue-on-error: true

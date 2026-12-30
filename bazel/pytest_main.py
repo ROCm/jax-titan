@@ -7,6 +7,7 @@ follow Bazel's test protocol.
 
 import os
 import pathlib
+import random
 import sys
 import threading
 import time
@@ -53,7 +54,10 @@ def main() -> int:
       _use_rocm(arg.removeprefix("--rocm="))
   args = [a for a in args if not a.startswith("--rocm=")]
 
-  os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:_CPUS])
+  # A block at random, so that tests running side by side spread over the host.
+  cpus = sorted(os.sched_getaffinity(0))
+  start = random.randrange(max(len(cpus) - _CPUS, 0) + 1)
+  os.sched_setaffinity(0, cpus[start:start + _CPUS])
   sys.path.insert(0, os.getcwd())
   # For the processes that tests start: they get neither sys.path nor a home.
   base = os.path.realpath(sys.base_prefix)
@@ -67,11 +71,18 @@ def main() -> int:
   args += ["-p", "no:cacheprovider", f"--basetemp={tmp}/pytest"]
   if "XML_OUTPUT_FILE" in os.environ:
     args.append(f"--junitxml={os.environ['XML_OUTPUT_FILE']}")
-  if os.environ.get("TESTBRIDGE_TEST_ONLY"):
-    args += ["-k", os.environ["TESTBRIDGE_TEST_ONLY"]]
+  only = os.environ.get("TESTBRIDGE_TEST_ONLY")
+  if only:
+    args += ["-k", only]
   shards = int(os.environ.get("TEST_TOTAL_SHARDS", "1"))
   if shards > 1:
     pathlib.Path(os.environ["TEST_SHARD_STATUS_FILE"]).touch()
+  if shards > 1 and only:
+    # The first shard runs all that the filter keeps: split, a shard could get
+    # none of it and fail.
+    if int(os.environ["TEST_SHARD_INDEX"]):
+      return 0
+  elif shards > 1:
     args += [
         f"--splits={shards}",
         f"--group={int(os.environ['TEST_SHARD_INDEX']) + 1}",
@@ -86,8 +97,11 @@ def main() -> int:
   code = pytest.main(args)
   # tests/BUILD.bazel tags the tests that need most `high_memory`.
   print(f"Peak memory of the test: {peak[0] / 2**30:.1f} GiB")
-  # A file or a shard may hold only tests of the other kind, CPU or gpu.
-  return 0 if code == pytest.ExitCode.NO_TESTS_COLLECTED else int(code)
+  # A shard may hold only tests of the other kind, CPU or gpu. A filter that
+  # keeps no test fails, as it would pass for a test that ran.
+  if code == pytest.ExitCode.NO_TESTS_COLLECTED and not only:
+    return 0
+  return int(code)
 
 
 if __name__ == "__main__":

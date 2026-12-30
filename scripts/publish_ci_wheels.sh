@@ -5,7 +5,8 @@
 # shardy tree. Run it after a new build, when a revision of
 # scripts/setup_sources.sh or a patch of third_party/patches changed. It writes
 # the checksums to .github/ci-wheels.sha256; then publish the draft and put its
-# name into .github/workflows/ci.yml. Needs gh, logged in with write access.
+# wheels into bazel/requirements.in (docs/ci.md). Needs gh, logged in with write
+# access.
 #
 # Environment: JAX_TITAN_ROOT, REPOSITORY (default ROCm/jax-titan), TAG (default
 # jax-wheels-<build date>-<jax commit>; set it to publish one build twice).
@@ -47,7 +48,7 @@ Built on $built with \`scripts/build_jax_rocm.sh\` from the trees of \`scripts/s
 | \`jax\`, \`jaxlib\`, \`jax_rocm10_plugin\`, \`jax_rocm10_pjrt\` | ROCm/jax \`$(rev jax)\` with \`third_party/patches/jaxlib-*.patch\`, against ROCm/xla \`$(rev xla)\`, which pins the Shardy below |
 | \`shardy_mpmd\` | \`$MPMD\` of openxla/shardy \`$(rev shardy)\` |
 
-\`jaxlib\` runs on CPU. The two \`jax_rocm10\` wheels add AMD GPUs: they contain no ROCm libraries and need ROCm 10 from TheRock, as the container of CI's GPU job has it.
+\`jaxlib\` runs on CPU. The two \`jax_rocm10\` wheels add AMD GPUs: they contain no ROCm libraries and need ROCm 10 from TheRock.
 
 The wheels contain code of JAX, which that patch modifies, XLA and Shardy, under the Apache License 2.0: the file \`LICENSE\` of this release.
 

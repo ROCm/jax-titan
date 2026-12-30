@@ -63,6 +63,7 @@ jax_titan_test(name = "test_counters")
 
 jax_titan_test(
     name = "test_diffusers_adapter",
+    cpu = False,
     tags = ["gpu:1", "gpu:2"],
     deps = ["//bazel:diffusers"],
 )
@@ -202,6 +203,7 @@ jax_titan_test(
 
 jax_titan_test(
     name = "test_transformers_adapter",
+    cpu = False,
     tags = ["gpu:1", "gpu:2"],
     deps = ["//bazel:transformers"],
 )
