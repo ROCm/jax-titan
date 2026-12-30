@@ -138,5 +138,7 @@ of 256 tokens; with FSDP, each device's share of a weight must be a multiple of 
   returns slightly different values in two identical calls, and rounding to 4 bits makes that
   another draw of the rounding noise within a few GEMMs. Two runs of one step agree in loss and in
   gradient norm, and not gradient by gradient; neither do FSDP and data parallelism. Compare such
-  runs by their loss curves, over several runs of each
+  runs by their loss curves, over several runs of each. The GEMM is that of Llama's key and value
+  projections: with `--quantization_exclude=attn.k,attn.v`, two runs of Llama 3.1 8B have the
+  same validation loss after 300 steps, within 0.002
   ([pipelines.md](pipelines.md#mxfp4-gemms-of-jax-aiter-with-fsdp-2026-12-30-8x-mi350x)).
