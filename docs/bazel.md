@@ -93,6 +93,7 @@ skipped, not failed, so check the skips in its log after changing `deps`.
 | Shardy's MPMD package | The Shardy that XLA pins (`bazel/third_party/shardy_mpmd.bzl`) |
 | Every other Python package | `bazel/requirements_lock.txt`, at the versions of `.github/ci-constraints.txt` |
 | MaxDiffusion | `MODULE.bazel`, with `third_party/patches/maxdiffusion-*.patch` |
+| AtomRL and Tunix | `MODULE.bazel`: ROCm/ATOM and google/tunix at the commits `jax_titan/rl` names |
 | ROCm for the GPU tests | `MODULE.bazel`: by default the 10.2.0 tarball the ROCm wheels were built for |
 
 The GPU tests take another ROCm from `--repo_env`:

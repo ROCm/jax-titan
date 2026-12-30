@@ -84,6 +84,7 @@ python -m pytest tests/ --store-durations --clean-durations \
 | JAX: its Python code, `jaxlib` and the ROCm PJRT and plugin wheels | `JAX_COMMIT` and `JAX_SHA256` in `MODULE.bazel`, from whose source Bazel builds them | Change both, and copy JAX's overrides and their patches from that commit |
 | Shardy's MPMD package | The Shardy that XLA pins, through `bazel/third_party/shardy_mpmd.bzl` | Changes with the XLA commit |
 | MaxDiffusion | `MAXDIFFUSION_COMMIT` in `MODULE.bazel` and `PINNED_COMMIT` in `jax_titan/models/adapters/maxdiffusion.py`, with `third_party/patches/maxdiffusion-*.patch` | Change both commits together |
+| AtomRL and Tunix | `ATOMRL_COMMIT` and `TUNIX_COMMIT` in `MODULE.bazel` and in `jax_titan/rl/`; AtomRL's requirements are in the lock | Change both copies of a commit together |
 | Every other Python package | `bazel/requirements_lock.txt`, at the versions of [.github/ci-constraints.txt](../.github/ci-constraints.txt) | Edit the versions, then run `bazel/update_lock.sh` |
 | The ROCm of the GPU tests | `MODULE.bazel`: 10.2.0 | Change the tarball and its checksum |
 | The container of the job and of the cluster's workers | The workflow and `.bazelrc` | Change the digest in both |
@@ -106,7 +107,7 @@ patch needs no new wheels for CI. To publish wheels for use without a build:
 - **ROCm versions differ.** CI runs the GPU tests on ROCm 10.2.0, and the
   containers of [getting_started.md](getting_started.md) run 10.1.
 - **Versions written twice.** `tests/test_bazel.py` fails when `MODULE.bazel` and
-  the adapter name different MaxDiffusion commits.
+  the adapter name different MaxDiffusion, AtomRL or Tunix commits.
 - **GPUs.** CI has targets for the counts that `tests/BUILD.bazel` tags, so far
   one and two GPUs. A test marked `gpu(4)` needs the tag `gpu:4`.
 - **No autotuning.** Unless `XLA_FLAGS` is set, `--gpus` makes XLA run

@@ -25,6 +25,8 @@ filegroup(
     srcs = [
         "MODULE.bazel",
         "//jax_titan:models/adapters/maxdiffusion.py",
+        "//jax_titan:rl/atomrl_worker.py",
+        "//jax_titan:rl/tunix_loss.py",
     ],
     visibility = ["//tests:__pkg__"],
 )

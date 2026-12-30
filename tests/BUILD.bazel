@@ -192,6 +192,60 @@ jax_titan_test(
     deps = ["//bazel:ideogram", "//bazel:transformers"],
 )
 
+jax_titan_test(
+    name = "test_rl_atomrl_worker",
+    deps = ["//bazel:atomrl", "//bazel:maxtext", "//bazel:tunix"],
+)
+
+jax_titan_test(
+    name = "test_rl_fp8_rollout",
+    deps = ["//bazel:atomrl"],
+)
+
+jax_titan_test(
+    name = "test_rl_hf",
+    deps = ["//bazel:maxtext", "//bazel:transformers"],
+)
+
+jax_titan_test(
+    name = "test_rl_losses",
+    deps = ["//bazel:atomrl"],
+)
+
+jax_titan_test(
+    name = "test_rl_maxtext",
+    deps = ["//bazel:maxtext"],
+)
+
+jax_titan_test(
+    name = "test_rl_optim",
+    deps = ["//bazel:atomrl"],
+)
+
+jax_titan_test(
+    name = "test_rl_packing",
+    deps = ["//bazel:atomrl"],
+)
+
+jax_titan_test(name = "test_rl_policy")
+
+jax_titan_test(
+    name = "test_rl_qwen3",
+    deps = ["//bazel:maxtext", "//bazel:transformers"],
+)
+
+jax_titan_test(
+    name = "test_rl_sync",
+    tags = ["gpu:2"],
+    deps = ["//bazel:atomrl"],
+)
+
+jax_titan_test(
+    name = "test_rl_tunix_loss",
+    helpers = ["test_rl_policy.py"],
+    deps = ["//bazel:atomrl", "//bazel:tunix"],
+)
+
 jax_titan_test(name = "test_scaling")
 
 jax_titan_test(name = "test_sharding")

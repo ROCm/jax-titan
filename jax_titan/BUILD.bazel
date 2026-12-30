@@ -1,7 +1,11 @@
 load("@rules_python//python:defs.bzl", "py_library")
 
-# tests/test_bazel.py compares its commit with MODULE.bazel's.
-exports_files(["models/adapters/maxdiffusion.py"])
+# tests/test_bazel.py compares their commits with MODULE.bazel's.
+exports_files([
+    "models/adapters/maxdiffusion.py",
+    "rl/atomrl_worker.py",
+    "rl/tunix_loss.py",
+])
 
 py_library(
     name = "jax_titan",

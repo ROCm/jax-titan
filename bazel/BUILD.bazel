@@ -25,6 +25,15 @@ py_library(
         visibility = ["//visibility:public"],
     )
     for name, deps in {
+        # With the maxtext extra, what jax_titan.rl runs under.
+        "atomrl": [
+            "@atomrl",
+            "@pypi//accelerate",
+            "@pypi//huggingface_hub",
+            "@pypi//omegaconf",
+            "@pypi//ray",
+            "@pypi//torch",
+        ],
         "command_a": [
             "@pypi//jinja2",
             "@pypi//pillow",
@@ -73,6 +82,7 @@ py_library(
         ],
         "mlperf": ["@pypi//mlperf_logging"],
         "plots": ["@pypi//matplotlib"],
+        "tunix": ["@tunix"],
         "transformers": [
             "@pypi//torch",
             "@pypi//torchax",

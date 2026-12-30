@@ -3,6 +3,8 @@
 import pathlib
 import re
 
+import pytest
+
 TESTS = pathlib.Path(__file__).parent
 REPO = TESTS.parent
 
@@ -21,3 +23,12 @@ def test_maxdiffusion_is_at_the_adapters_commit():
   adapter = _read("jax_titan/models/adapters/maxdiffusion.py")
   pinned = re.search(r'^PINNED_COMMIT = "(\w+)"$', adapter, re.M).group(1)
   assert f'MAXDIFFUSION_COMMIT = "{pinned}"' in _read("MODULE.bazel")
+
+
+@pytest.mark.parametrize("name, source", [
+    ("ATOMRL_COMMIT", "jax_titan/rl/atomrl_worker.py"),
+    ("TUNIX_COMMIT", "jax_titan/rl/tunix_loss.py"),
+])
+def test_rl_sources_are_at_the_commits_of_the_package(name, source):
+  pinned = re.search(rf'^{name} = "(\w+)"$', _read(source), re.M).group(1)
+  assert f'{name} = "{pinned}"' in _read("MODULE.bazel")

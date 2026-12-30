@@ -188,6 +188,30 @@ http_archive(
     urls = ["https://github.com/AI-Hypercomputer/maxdiffusion/archive/%s.tar.gz" % MAXDIFFUSION_COMMIT],
 )
 
+# AtomRL, from ROCm/ATOM at the ATOMRL_COMMIT of jax_titan/rl/atomrl_worker.py,
+# and Tunix at the TUNIX_COMMIT of jax_titan/rl/tunix_loss.py, both to be changed
+# together with them. Their own requirements are not installed: AtomRL's are in
+# the lock, and Tunix's pin a JAX below the one built here.
+ATOMRL_COMMIT = "f79ab0e0d9fce9b35ab8d3ce386647687df1dda5"
+
+http_archive(
+    name = "atomrl",
+    build_file = "//bazel/third_party:atomrl.BUILD",
+    sha256 = "5e32dc5100780ee6d0680d2de9c579b7394e69030c3b8c9765ca0d1503f88937",
+    strip_prefix = "ATOM-" + ATOMRL_COMMIT,
+    urls = ["https://github.com/ROCm/ATOM/archive/%s.tar.gz" % ATOMRL_COMMIT],
+)
+
+TUNIX_COMMIT = "edfb3fec0678ded22012e1b3aec58f1911ef0f54"
+
+http_archive(
+    name = "tunix",
+    build_file = "//bazel/third_party:tunix.BUILD",
+    sha256 = "14909ffd3af1aadd52b69ec8409bee009afdc5ec46da67ec9f3abfc4f9b15752",
+    strip_prefix = "tunix-" + TUNIX_COMMIT,
+    urls = ["https://github.com/google/tunix/archive/%s.tar.gz" % TUNIX_COMMIT],
+)
+
 # The ROCm of the gpu tests. --repo_env=ROCM_PATH=<dir> takes a local one, and
 # --repo_env=ROCM_DISTRO_URL= with ROCM_DISTRO_HASH= another tarball. The default
 # is what the plugin wheels are built with here. They hold no ROCm
