@@ -81,7 +81,7 @@ python -m pytest tests/ --store-durations --clean-durations \
 
 | Package | Fixed by | To update |
 |---|---|---|
-| JAX's Python code and the ROCm PJRT and plugin wheels | `MODULE.bazel`: a commit of ROCm/jax, from whose source Bazel takes them | Change the commit, and the overrides copied from it and from XLA |
+| JAX's Python code and the ROCm PJRT and plugin wheels | `MODULE.bazel`: a commit of ROCm/jax, from whose source Bazel takes them | Change the commit, and copy JAX's overrides and their patches from it |
 | jaxlib and Shardy's MPMD package | `bazel/requirements.in`: a release of wheels of this repository, with the checksums in `.github/ci-wheels.sha256` | Publish new wheels (below) |
 | MaxDiffusion | `MAXDIFFUSION_COMMIT` in `MODULE.bazel` and `PINNED_COMMIT` in `jax_titan/models/adapters/maxdiffusion.py`, with `third_party/patches/maxdiffusion-*.patch` | Change both commits together |
 | Every other Python package | `bazel/requirements_lock.txt`, at the versions of [.github/ci-constraints.txt](../.github/ci-constraints.txt) | Edit the versions, then run `bazel/update_lock.sh` |

@@ -3,7 +3,7 @@
 module(name = "jax_titan")
 
 bazel_dep(name = "platforms", version = "1.1.0")
-bazel_dep(name = "rules_python", version = "2.4.5")
+bazel_dep(name = "rules_python", version = "2.2.0")
 
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.toolchain(
@@ -74,60 +74,45 @@ single_version_override(
 # Fix transitive dependency graph error breaking `bazel mod show_repo --all_repos`
 bazel_dep(name = "envoy_api", version = "0.0.0-20260130-84e8436")
 
-# The overrides of XLA's MODULE.bazel, at the commit JAX pins.
+# Bazel applies overrides only from the root module: these are those of JAX's
+# MODULE.bazel, with copies of its patches.
 single_version_override(
     module_name = "grpc",
     patch_strip = 1,
     patches = [
-        "//bazel/third_party/xla:grpc.patch",
+        "//bazel/third_party/jax:grpc.patch",
     ],
-    version = "1.83.2",
-)
-
-single_version_override(
-    module_name = "abseil-cpp",
-    patch_strip = 1,
-    patches = [
-        "//bazel/third_party/xla:btree.patch",
-        "//bazel/third_party/xla:endian.patch",
-        "//bazel/third_party/xla:raw_hash_set.patch",
-    ],
-    version = "20260526.0",
-)
-
-single_version_override(
-    module_name = "protobuf",
-    patch_strip = 1,
-    patches = [
-        "//bazel/third_party/xla:bazel9.patch",
-        "//bazel/third_party/xla:protobuf_arena.patch",
-        "//bazel/third_party/xla:fix_message_lite_incomplete_type.patch",
-        # The following patch is needed to fix package loading for `bazel query "deps(//xla/...)"`.
-        "//bazel/third_party/xla:fix_python_dist_package.patch",
-    ],
-    version = "33.6",
-)
-
-archive_override(
-    module_name = "googletest",
-    integrity = "sha256-bjGRwUVUaLP8NaQX+1ZcHFBxruG35/heMM9IqY032LU=",
-    patch_strip = 1,
-    patches = [
-        "//bazel/third_party/xla:0001-Add-ASSERT_OK-EXPECT_OK-ASSERT_OK_AND_ASSIGN-macros.patch",
-        "//bazel/third_party/xla:googletest.patch",
-    ],
-    strip_prefix = "googletest-1.18.0",
-    urls = ["https://github.com/google/googletest/archive/refs/tags/v1.18.0.tar.gz"],
+    version = "1.83.0",
 )
 
 single_version_override(
     module_name = "rules_python",
     patch_strip = 1,
     patches = [
-        "//bazel/third_party/xla:rules_python_freethreaded.patch",
-        "//bazel/third_party/xla:rules_python_scope.patch",
+        "//bazel/third_party/jax:rules_python_whl_abi_tags.patch",
+        "//bazel/third_party/jax:rules_python_local_wheel.patch",
+        "//bazel/third_party/jax:rules_python_windows_long_paths.patch",
     ],
-    version = "2.4.5",
+    version = "2.2.0",
+)
+
+single_version_override(
+    module_name = "protobuf",
+    patch_strip = 1,
+    patches = [
+        "//bazel/third_party/jax:protobuf_arena.patch",
+    ],
+    version = "35.1",
+)
+
+single_version_override(
+    module_name = "abseil-cpp",
+    patch_strip = 1,
+    patches = [
+        "//bazel/third_party/jax:btree.patch",
+        "//bazel/third_party/jax:raw_hash_set.patch",
+    ],
+    version = "20260526.0",
 )
 
 # What JAX's MODULE.bazel declares only when JAX is the root module.
