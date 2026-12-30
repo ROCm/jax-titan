@@ -37,3 +37,16 @@ py_library(
         "@pypi//typing_extensions",
     ],
 )
+
+# The files of the package in its wheel (//:jax_titan_wheel).
+filegroup(
+    name = "wheel_files",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "**/__pycache__/**",
+            "BUILD.bazel",
+        ],
+    ),
+    visibility = ["//:__pkg__"],
+)

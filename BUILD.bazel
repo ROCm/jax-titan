@@ -39,8 +39,28 @@ filegroup(
     visibility = ["//tests:__pkg__"],
 )
 
-# The wheels for use outside Bazel that JAX declares no deploy target for:
+# JAX-Titan's wheel, and the wheels for use outside Bazel that JAX declares no
+# deploy target for:
 # bazel run <target> -- DIR (scripts/build_jax_rocm.sh).
+# The version in outs is jax_titan.__version__; the build fails when they differ.
+genrule(
+    name = "jax_titan_wheel",
+    srcs = [
+        "LICENSE",
+        "README.md",
+        "pyproject.toml",
+        "//jax_titan:wheel_files",
+    ],
+    outs = ["jax_titan-0.0.1-py3-none-any.whl"],
+    cmd = "$(execpath //bazel:build_jax_titan_wheel) $@",
+    tools = ["//bazel:build_jax_titan_wheel"],
+)
+
+deploy_wheel(
+    name = "deploy_jax_titan_wheel",
+    wheel = ":jax_titan_wheel",
+)
+
 deploy_wheel(
     name = "deploy_jax_wheel",
     wheel = "@jax_module//:jax_wheel",

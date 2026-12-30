@@ -27,6 +27,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/wheels"
 cp "$DIST"/*.whl "$work/wheels/"
+# This release is of JAX, not of JAX-Titan.
+rm -f "$work"/wheels/jax_titan-*.whl
 # The ROCm plugin wheels carry no copy of their license; the release does.
 jax_license=$(cd "$REPO" && bazel query --output=location @jax_module//:LICENSE)
 cp "${jax_license%%:*}" "$work/LICENSE"

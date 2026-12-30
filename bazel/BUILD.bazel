@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_library")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library")
 
 exports_files([
     "pytest_main.py",
@@ -93,3 +93,10 @@ py_library(
         ],
     }.items()
 ]
+
+py_binary(
+    name = "build_jax_titan_wheel",
+    srcs = ["build_jax_titan_wheel.py"],
+    deps = ["@pypi//setuptools"],
+    visibility = ["//:__pkg__"],
+)
