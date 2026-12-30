@@ -1,3 +1,5 @@
+load("@jax_module//jaxlib:jax.bzl", "deploy_wheel")
+
 # What tests read besides jax_titan. A test declares only what it reads, in
 # tests/BUILD.bazel: a change to one of its files reruns it.
 
@@ -35,4 +37,21 @@ filegroup(
     name = "examples",
     srcs = glob(["examples/**"]),
     visibility = ["//tests:__pkg__"],
+)
+
+# The wheels for use outside Bazel that JAX declares no deploy target for:
+# bazel run <target> -- DIR (scripts/build_jax_rocm.sh).
+deploy_wheel(
+    name = "deploy_jax_wheel",
+    wheel = "@jax_module//:jax_wheel",
+)
+
+deploy_wheel(
+    name = "deploy_jaxlib_wheel",
+    wheel = "@jax_module//jaxlib/tools:jaxlib_wheel",
+)
+
+deploy_wheel(
+    name = "deploy_shardy_mpmd_wheel",
+    wheel = "@shardy_mpmd//:wheel",
 )

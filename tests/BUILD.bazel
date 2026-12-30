@@ -243,7 +243,7 @@ jax_titan_test(
 jax_titan_test(
     name = "test_rl_tunix_loss",
     helpers = ["test_rl_policy.py"],
-    deps = ["//bazel:atomrl", "//bazel:tunix"],
+    deps = ["//bazel:atomrl", "//bazel:maxtext", "//bazel:tunix"],
 )
 
 jax_titan_test(name = "test_scaling")

@@ -10,5 +10,5 @@
 # copies must match the files of third_party/ in that commit of JAX, and the
 # module versions and patch lists those of its MODULE.bazel. Those two are
 # JAX-Titan's own, changes to JAX itself: regenerate them against the new
-# MODULE.bazel and build_wheel.py of JAX.
+# MODULE.bazel, build_wheel.py and BUILD.bazel of JAX.
 exports_files(glob(["*.patch"]))

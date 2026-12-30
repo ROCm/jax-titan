@@ -82,7 +82,10 @@ py_library(
         ],
         "mlperf": ["@pypi//mlperf_logging"],
         "plots": ["@pypi//matplotlib"],
-        "tunix": ["@tunix"],
+        "tunix": [
+            "@tunix",
+            "@pypi//flax",
+        ],
         "transformers": [
             "@pypi//torch",
             "@pypi//torchax",

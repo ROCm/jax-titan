@@ -47,13 +47,13 @@ Inside the container, build the `jax`, `jaxlib`, `jax-rocm-plugin`,
 
 ```bash
 scripts/build_jax_rocm.sh
-WHEELS=jaxlib scripts/build_jax_rocm.sh   # jaxlib only
+scripts/build_jax_rocm.sh --config=rocm_rbe_dev   # on the cluster
 ```
 
 The script runs this repository's Bazel build ([bazel.md](bazel.md)), so the
 wheels are built as CI builds what it tests. To build from your own checkout of
-JAX or XLA, apply the patches `MODULE.bazel` names to it, and pass it in
-`BAZEL_EXTRA`, such as `BAZEL_EXTRA=--override_module=xla=/path/to/xla`. Runs
+JAX or XLA, apply the patches `MODULE.bazel` names to it, and pass it to the
+script, such as `--override_module=xla=/path/to/xla`. Runs
 use the container's ROCm 10.1.
 
 ## 4. Python environment

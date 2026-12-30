@@ -13,8 +13,11 @@ REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 JAX_TITAN_ROOT=${JAX_TITAN_ROOT:-$(dirname "$REPO")/.jax_titan}
 REPOSITORY=${REPOSITORY:-ROCm/jax-titan}
 DIST=${DIST:-$JAX_TITAN_ROOT/dist}
-# shellcheck source=/dev/null
-source "$DIST/revisions.env"
+# What the wheels were built from: run this from the checkout that built them.
+JAX_REV=$(sed -n 's/^JAX_COMMIT = "\([0-9a-f]*\)"$/\1/p' "$REPO/MODULE.bazel")
+XLA_REV=$(sed -n 's/.*strip_prefix = "xla-\([0-9a-f]*\)",$/\1/p' "$REPO/MODULE.bazel")
+shardy_bzl=$(cd "$REPO" && bazel query --output=location @xla//third_party/shardy:workspace.bzl)
+SHARDY_REV=$(sed -n 's/.*SHARDY_COMMIT = "\([0-9a-f]*\)".*/\1/p' "${shardy_bzl%%:*}")
 
 jaxlib=$(ls "$DIST"/jaxlib-*.whl)
 built=$(date -r "$jaxlib" +%F)
@@ -25,7 +28,8 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/wheels"
 cp "$DIST"/*.whl "$work/wheels/"
 # The ROCm plugin wheels carry no copy of their license; the release does.
-cp "$DIST/LICENSE.jax" "$work/LICENSE"
+jax_license=$(cd "$REPO" && bazel query --output=location @jax_module//:LICENSE)
+cp "${jax_license%%:*}" "$work/LICENSE"
 (cd "$work" && sha256sum wheels/*.whl) > "$REPO/.github/ci-wheels.sha256"
 
 cat > "$work/notes.md" <<EOF

@@ -36,7 +36,8 @@ archive_override(
     patches = [
         # Declares JAX's pypi packages also when JAX is not the root module.
         "//bazel/third_party/jax:pypi.patch",
-        # Builds the jax wheel also when JAX is not the root module.
+        # Builds the jax wheel also when JAX is not the root module, and makes
+        # jax_wheel visible to //:deploy_jax_wheel.
         "//bazel/third_party/jax:wheel_sources.patch",
         "//third_party/patches:jaxlib-ifrt-ir-on-pjrt.patch",
     ],

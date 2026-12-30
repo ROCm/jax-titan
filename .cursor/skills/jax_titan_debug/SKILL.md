@@ -76,10 +76,9 @@ JAX-Titan bug; fix the caller.
    user's own checkouts, and apply the patches `MODULE.bazel` names to it.
 4. Regenerate the patch: `git diff -- <paths> > third_party/patches/<name>.patch`
    in that worktree, and describe it in `third_party/patches/README.md`.
-5. Rebuild with the worktree: `WHEELS=jaxlib scripts/build_jax_rocm.sh` for
-   jaxlib, or the full build for XLA changes in the ROCm plugin, with
-   `BAZEL_EXTRA=--override_module=jax=<worktree>` (or `xla=`). For Shardy,
-   `BAZEL_EXTRA=--override_repository=xla++third_party_ext+shardy=<worktree>`.
+5. Rebuild with the worktree: `scripts/build_jax_rocm.sh` with
+   `--override_module=jax=<worktree>` (or `xla=`). For Shardy,
+   `--override_repository=xla++third_party_ext+shardy=<worktree>`.
 6. Reinstall:
    `pip install --force-reinstall --no-deps ${JAX_TITAN_ROOT}/dist/<wheel>`.
 7. Verify: the failing case, then `python -m pytest tests/`, then one GPU run

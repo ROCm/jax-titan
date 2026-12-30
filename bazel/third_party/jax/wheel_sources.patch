@@ -40,3 +40,15 @@
  
  
  tmpdir = None
+--- a/BUILD.bazel	2026-12-30 14:56:38.703886310 +0000
++++ b/BUILD.bazel	2026-12-30 14:56:38.764885965 +0000
+@@ -27,6 +27,9 @@
+     "wheel_sources",
+ )
+ 
++# As jaxlib/tools: jax_wheel is deployed from outside this package.
++package(default_visibility = ["//visibility:public"])
++
+ wheel_sources(
+     name = "jax_sources",
+     data_srcs = ["//jax"],
