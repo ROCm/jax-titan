@@ -145,23 +145,49 @@ def test_fp8_on_te_is_refused_with_fsdp():
 
 
 def test_stages_are_traced_with_the_batch_placement():
-  constrained = []
+  # pylint: disable=protected-access
+  seen = []
 
   def linear(x, w):
-    constrained.append(ops.registry.in_batch_placement(x) is not x)
+    seen.append((ops.registry._batch_placement.get(), ops.registry.in_batch_placement(x) is x))
     return x @ w
 
   ops.register(ops.Provider("fake_placed", lambda: {"linear": ops.Impl(linear, "fake")}, "fp8"))
   flags = ("--quantization=fp8", "--ops=linear=fake_placed", "--quantization_exclude=mlp")
   try:
-    _trace(*flags)
-    assert constrained and all(constrained)
+    layout, _ = _trace(*flags)
+    assert seen and all(c == layout.parallelism.constrain and not kept for c, kept in seen)
     # A stage that runs on one device's share of a microbatch has no placement to keep.
-    del constrained[:]
-    _trace(*flags, "--pipeline_parallel=2", "--data_parallel=4")
-    assert constrained and not any(constrained)
+    del seen[:]
+    layout, _ = _trace(*flags, "--pipeline_parallel=2", "--data_parallel=4")
+    assert seen and all(c == layout.parallelism.constrain and kept for c, kept in seen)
   finally:
-    del ops.registry._PROVIDERS[("fake_placed", "fp8")]  # pylint: disable=protected-access
+    del ops.registry._PROVIDERS[("fake_placed", "fp8")]
+
+
+@pytest.mark.gpu(4)
+def test_mxfp4_on_aiter_with_fsdp_takes_the_first_step_of_data_parallelism():
+  pytest.importorskip("jax_aiter")
+  # The kernels need sequences, dimensions and, with FSDP, each device's share of a weight's
+  # first dimension in multiples of 256.
+  model = {"vocab_size": 1024, "emb_dim": 1024, "mlp_dim": 1024, "num_query_heads": 8,
+           "num_kv_heads": 8, "head_dim": 128}
+  flags = ["--model=llama3-test", "--model_overrides=" + json.dumps(model),
+           "--data=synthetic", "--seq_len=256", "--microbatches=1", "--microbatch_size=8",
+           "--quantization=mxfp4", "--ops=linear=aiter,swiglu=aiter"]
+
+  def first_step(*layout_flags):
+    args = train.parse_args([*flags, *layout_flags])
+    layout, work = builders.build(args, jax.devices()[:4], lambda decays=None: optax.sgd(0.0))
+    batch = np.random.default_rng(0).integers(0, work.vocab_size, (8, 257), dtype=np.int32)
+    _, _, loss, norm = layout.step(*layout.init(), *layout.put_batch(batch))
+    return float(loss), float(norm)
+
+  (loss, norm), (dp_loss, dp_norm) = first_step(), first_step("--data_parallel=4")
+  # The kernels are not repeatable: over 8 runs of the two layouts the loss spread by 5e-4
+  # and the norm by 8e-3.
+  assert loss == pytest.approx(dp_loss, rel=2e-3)
+  assert norm == pytest.approx(dp_norm, rel=3e-2)
 
 
 def test_models_of_other_repositories_are_refused():

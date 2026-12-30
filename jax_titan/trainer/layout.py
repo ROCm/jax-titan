@@ -383,8 +383,6 @@ def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
 
   P = jax.sharding.PartitionSpec  # pylint: disable=invalid-name
 
-  # `Parallelism.constrain` names the run's own device mesh, not a model's.
-  constrain = parallelism.constrain if mesh is None else None
   mesh = parallelism.meshes[0] if mesh is None else mesh
   num_stages = parallelism.num_stages
 
@@ -410,7 +408,8 @@ def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
       args, model, optimizer, [mesh] * num_stages, fsdp=parallelism.fsdp_parallel > 1)
   extra = (frozen_sh,) if frozen else ()
 
-  stage_fns = [ops.for_stage(fn, i, constrain) for i, fn in enumerate(model.stage_fns())]
+  stage_fns = [ops.for_stage(fn, i, parallelism.constrain)
+               for i, fn in enumerate(model.stage_fns())]
   last = len(stage_fns) - 1
 
   def loss_fn(stage_params, *batch):

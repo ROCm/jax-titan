@@ -294,8 +294,9 @@ def batch_placement(constrain: Callable | None):
 
 
 def in_batch_placement(x):
-  """`x`, an activation, kept in the batch's tensor placement where the trace
-  has one (`batch_placement`, `for_stage`), and unchanged where it has none."""
+  """`x`, an activation that leads with the batch, kept in the batch's tensor
+  placement where the trace has one (`batch_placement`, `for_stage`), and
+  unchanged where it has none."""
   constrain = _batch_placement.get()
   return x if constrain is None else constrain(x)
 

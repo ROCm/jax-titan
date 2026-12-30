@@ -266,10 +266,10 @@ def _compare(runner, case, provider, mode, rng, devices, recipe=None):
         if mode in ("fsdp_k", "fsdp_n"):
           from jax_titan.ops import registry  # pylint: disable=g-import-not-at-top
 
-          batch = jax.sharding.NamedSharding(mesh, P("data"))
-          placements = tuple(jax.sharding.NamedSharding(mesh, s) for s in specs)
-          with registry.batch_placement(lambda x: jax.lax.with_sharding_constraint(x, batch)):
-            return jax.jit(fb, out_shardings=(None, placements) + (None,) * len(extra))(
+          of_batch = jax.sharding.NamedSharding(mesh, P("data"))
+          of_arrays = tuple(jax.sharding.NamedSharding(mesh, s) for s in specs)
+          with registry.batch_placement(lambda x: jax.lax.with_sharding_constraint(x, of_batch)):
+            return jax.jit(fb, out_shardings=(None, of_arrays) + (None,) * len(extra))(
                 placed, ct_placed, *extra_placed)
         if mode != "manual":
           return jax.jit(fb)(placed, ct_placed, *extra_placed)

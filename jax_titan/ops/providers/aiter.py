@@ -130,7 +130,9 @@ def _mxfp4_supports(x, *ws):
   not a multiple of 256: the inputs in the output, the outputs in the gradient
   of `x` and the tokens in that of the weight. Each device holds whole
   sequences, so sequences of a multiple of 256 tokens keep its tokens a
-  multiple of 256 however the batch is split."""
+  multiple of 256 however the batch is split. With FSDP each device's share of
+  a weight's first dimension must be a multiple of 256 as well, which no call
+  shows: JAX-AITER then fails while the step compiles."""
   reason = _gemm_supports(256, 256)(x, *ws)
   tokens = x.shape[-2] if x.ndim > 1 else 1
   if reason is None and tokens % 256:
@@ -161,7 +163,7 @@ def mxfp4():
   def linear(x, w):
     # JAX-AITER partitions the gradient of `w` for an `x` that is split along its tokens
     # alone. Left to Shardy, the input of swiglu's third GEMM is split under FSDP along the
-    # dimension its weight is split on, and that partitioning names the axis twice.
+    # dimension its weight is split on, and `_fp4_wgrad_partition` names the axis twice.
     return fp4(registry.in_batch_placement(x), w)
 
   return {
