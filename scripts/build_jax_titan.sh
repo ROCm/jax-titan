@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Builds the JAX-Titan, JAX, ROCm plugin and Shardy MPMD wheels into ${DIST} with their
-# deploy_wheel targets, and MaxDiffusion's patched tree as maxdiffusion.tar.gz
-# beside them, so that ${DIST} holds everything a pip install needs. Run inside
-# the TheRock container. Arguments are more Bazel options, such as
+# deploy_wheel targets, and the two packages that have no wheel beside them:
+# MaxDiffusion's patched tree as maxdiffusion.tar.gz and Tunix's sources as
+# tunix.tar.gz, so that ${DIST} holds everything a pip environment needs. Run
+# inside the TheRock container. Arguments are more Bazel options, such as
 # --config=rocm_rbe_dev.
 #
 # Environment: JAX_TITAN_ROOT, DIST (default ${JAX_TITAN_ROOT}/dist), BAZEL_ROOT,
@@ -15,7 +16,7 @@ mkdir -p "${DIST:-$root/dist}"
 # Absolute: bazel run starts in the target's runfiles.
 dist=$(realpath "${DIST:-$root/dist}")
 # Earlier outputs are read-only, and pip installs ${DIST}/<package>-*.whl.
-rm -f "$dist"/*.whl "$dist"/maxdiffusion.tar.gz
+rm -f "$dist"/*.whl "$dist"/maxdiffusion.tar.gz "$dist"/tunix.tar.gz
 
 TARGETS=(
     //:deploy_jax_wheel
@@ -25,6 +26,7 @@ TARGETS=(
     //:deploy_shardy_mpmd_wheel
     //:deploy_jax_titan_wheel
     //:deploy_maxdiffusion_tar
+    //:deploy_tunix_tar
 )
 
 for target in "${TARGETS[@]}"; do

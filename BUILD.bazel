@@ -108,3 +108,25 @@ deploy_wheel(
     name = "deploy_maxdiffusion_tar",
     wheel = ":maxdiffusion_tar",
 )
+
+# Tunix's sources at MODULE.bazel's TUNIX_COMMIT, the package alone. The entries
+# are `tunix/...`, so unpacking it in a site-packages directory puts Tunix on
+# the path, which is what docker/atomrl.Dockerfile does and all that
+# jax_titan.rl.tunix_loss needs: a pip install would bring Tunix's own
+# dependencies, which pin JAX below the one built here.
+genrule(
+    name = "tunix_tar",
+    srcs = [
+        "@tunix//:pyproject.toml",
+        "@tunix//:sources",
+    ],
+    outs = ["tunix.tar.gz"],
+    cmd = "tar --dereference --sort=name --mtime=@0 --owner=0 --group=0 " +
+          "--numeric-owner -czf $@ " +
+          "-C $$(dirname $(execpath @tunix//:pyproject.toml)) tunix",
+)
+
+deploy_wheel(
+    name = "deploy_tunix_tar",
+    wheel = ":tunix_tar",
+)

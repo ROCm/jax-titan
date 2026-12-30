@@ -44,19 +44,30 @@ from and why they are written down once:
 
 | Artifact | What it holds | Who takes it |
 |---|---|---|
-| `wheels` | `jax`, `jaxlib`, `shardy_mpmd` and `maxdiffusion.tar.gz` | Both test jobs |
+| `wheels` | `jax`, `jaxlib`, `shardy_mpmd`, `maxdiffusion.tar.gz` and `tunix.tar.gz` | Both test jobs |
 | `rocm-wheels` | `jax_rocm10_plugin` and `jax_rocm10_pjrt` | The GPU job |
 
-MaxDiffusion has no wheel, so `//:maxdiffusion_tar` packs the tree Bazel fetched
-at `MAXDIFFUSION_COMMIT` with the `maxdiffusion-*` patches applied, and the test
-jobs unpack and `pip install` it. The `jax_titan` wheel of the build is not
-used: the jobs install this checkout with `pip install -e`, as CI did before.
+Two of the dependencies publish no wheel, so Bazel packs the tree it fetched and
+the jobs unpack that:
+
+- `//:maxdiffusion_tar` holds MaxDiffusion at `MAXDIFFUSION_COMMIT` with the
+  `maxdiffusion-*` patches applied. The jobs `pip install --no-deps -e` it,
+  since its own requirements name PyTorch and TensorFlow.
+- `//:tunix_tar` holds Tunix's `tunix/` package at `TUNIX_COMMIT`. The jobs
+  untar it straight into `site-packages` rather than installing it, because
+  Tunix's requirements pin JAX below the one built here, and
+  `jax_titan.rl.tunix_loss` needs its sources alone.
+  [docker/atomrl.Dockerfile](../docker/atomrl.Dockerfile) puts it on the path
+  the same way.
+
+The `jax_titan` wheel of the build is not used: the jobs install this checkout
+with `pip install -e`, as CI did before.
 
 | | CPU tests | GPU tests (MI350) |
 |---|---|---|
 | Runner | Six of GitHub's `ubuntu-24.04`, each with a sixth of the tests | Self-hosted, with one gfx950 GPU, in the TheRock 10.1 container |
 | JAX | `jax`, `jaxlib` and `shardy_mpmd` of the `Wheels` job | The same, with that build's two ROCm wheels |
-| JAX-Titan | `pip install -e`, with MaxText and MaxDiffusion | The same, and transformers and diffusers through torchax, with PyTorch's CPU build |
+| JAX-Titan | `pip install -e` with the extras `test,plots,maxtext,maxdiffusion,command_a,ideogram,mlperf` | `pip install -e` with `test,maxtext,maxdiffusion,transformers,diffusers,command_a`, so transformers and diffusers run through torchax on PyTorch's CPU build |
 | Command | `python -m pytest tests/`, in six groups of about equal time that pytest-split makes from [tests/cpu_test_durations.json](../tests/cpu_test_durations.json) | `python -m pytest tests/ --gpus=1` |
 
 Both jobs take every other package at the version
@@ -81,6 +92,29 @@ request from a fork, and the two test jobs are skipped with it.
 GitHub runs a scheduled workflow from the default branch only, and offers
 `workflow_dispatch` only for a file that is already on it. The workflow is in
 its own `paths`, so a change to it is run by the pull request that makes it.
+
+### What the nightly does not install
+
+A test target in [tests/BUILD.bazel](../tests/BUILD.bazel) names the package
+groups it needs, and the nightly installs the matching extras of
+`pyproject.toml`. The two lists do not agree everywhere, and where they do not
+the tests **skip rather than fail**, so the nightly stays green while covering
+less. Before changing an extra above, check this table:
+
+| Not installed | Where | Tests that skip | Why not |
+|---|---|---|---|
+| `atomrl` | Both jobs | 7 of `tests/test_rl_*.py` | AtomRL has no wheel, and a `//:atomrl_tar` next to `//:tunix_tar` would not be enough on its own: unlike Tunix it does not import without PyTorch and `ray[default]`, which the `atomrl` extra installs and which nothing wants on six CPU runners. [docker/atomrl.Dockerfile](../docker/atomrl.Dockerfile) is the one place that has both. |
+| `transformers` | CPU job | `test_transformers_adapter`, `test_qwen3`, `test_rl_hf`, `test_rl_policy`, `test_mlperf_training`, `test_command_a*` | Deliberate, and inherited from the pre-Bazel CI: PyTorch on six CPU runners, and these compare against a reference implementation the GPU job already runs. |
+| `diffusers` | CPU job | `test_flux`, `test_flux2_vae`, `test_counters`, `test_grad_norm` | The same. |
+
+`tunix` is the one that was fixed rather than written down: `jax_titan/rl/`
+imports it, and nothing outside the ATOM image used to install it, so all ten
+tests of `test_rl_tunix_loss.py` skipped everywhere. `//:tunix_tar` is why they
+no longer do.
+
+A skip is silent in a green run, so `addopts` in `pyproject.toml` carries
+`-rfEs`: every job's log ends with a line per skipped test and its reason. Read
+it before concluding that a green nightly ran what you changed.
 
 ## CPU tests and GPU tests
 

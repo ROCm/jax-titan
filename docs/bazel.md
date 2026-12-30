@@ -94,8 +94,8 @@ Every version JAX-Titan builds and tests against is declared to Bazel:
 `MODULE.bazel` pins the sources — JAX, and through it XLA and Shardy,
 MaxDiffusion, AtomRL, Tunix and the ROCm tarball, each with the patches of
 `third_party/patches` — and `bazel/requirements_lock.txt` pins every PyPI
-package, at the versions `.github/ci-constraints.txt` names. No workflow,
-script or image resolves a version of its own.
+package, at the versions `.github/ci-constraints.txt` names. Nothing CI builds,
+installs or tests resolves a version of its own.
 
 Bazel builds from those pins, and the wheels the nightly installs are the
 output of that same build, so the stack a user installs is the stack the tests
@@ -126,7 +126,7 @@ ran on: we test what we deliver.
              |                           ${DIST}: jax, jaxlib,
              |                           jax_rocm10_plugin, jax_rocm10_pjrt,
              |                           shardy_mpmd, jax_titan,
-             |                           maxdiffusion.tar.gz
+             |                           maxdiffusion.tar.gz, tunix.tar.gz
              |                                     |
              |                                     v
              |                           pip install, then pytest tests/
@@ -143,15 +143,31 @@ closes that gap by installing the wheels of the same build and running the same
 tests on them ([ci.md](ci.md#the-nightly-workflow)). Because both start from
 the same pins, a failure there is a packaging fault and never a version drift.
 
-MaxDiffusion has no wheel, so `//:maxdiffusion_tar` packs the tree Bazel
-fetched at `MAXDIFFUSION_COMMIT` with its patches applied, and
-`//:deploy_maxdiffusion_tar` puts it in `${DIST}` beside the wheels. Bazel and
-a pip install therefore take MaxDiffusion from one pin, with no second
+Two dependencies have no wheel, so Bazel packs their sources instead and
+`${DIST}` carries them beside the wheels:
+
+- **`//:maxdiffusion_tar`** is the tree fetched at `MAXDIFFUSION_COMMIT` with
+  its patches applied, which a pip environment installs with `--no-deps -e`.
+- **`//:tunix_tar`** is Tunix's `tunix/` package at `TUNIX_COMMIT`, unpacked
+  into a `site-packages` directory rather than installed: its own dependencies
+  pin JAX below the one built here, and `jax_titan.rl.tunix_loss` needs its
+  sources alone, with the `flax` that the `maxtext` extra already brings.
+
+Bazel and a pip environment therefore take both from one pin, with no second
 checkout.
 
-`docker/atomrl.Dockerfile` is the one exception: it installs a published
-release (`WHEELS` and `.github/ci-wheels.sha256`), because it is built for
-AtomRL's cluster rather than by CI.
+**AtomRL is the gap.** The nightly does not install it, so the tests that
+`pytest.importorskip` it are skipped there — 7 of them, in
+`test_rl_atomrl_worker`, `test_rl_fp8_rollout`, `test_rl_losses`,
+`test_rl_optim` and `test_rl_packing`. Bazel runs them on every pull request
+through `//bazel:atomrl`. A `//:atomrl_tar` beside the two above would not close
+it on its own: unlike Tunix, AtomRL does not import without `torch` and
+`ray[default]`, and nothing wants those on six CPU runners.
+
+`docker/atomrl.Dockerfile` keeps pins of its own: `WHEELS` with
+`.github/ci-wheels.sha256`, and its own `TUNIX_COMMIT`, because it is built
+outside CI and takes Tunix from GitHub rather than from `${DIST}`. Nothing
+checks its `TUNIX_COMMIT` against `MODULE.bazel`, so change them together.
 
 | Dependency | Where it is fixed |
 |---|---|
