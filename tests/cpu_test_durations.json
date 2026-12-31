@@ -313,6 +313,7 @@
     "tests/test_mpmd_parity.py::test_llama_pipeline_matches_its_stages_without_a_pipeline[--pipeline_parallel=2 --tensor_parallel=2-2]": 21.5,
     "tests/test_mpmd_parity.py::test_llama_pipeline_matches_its_stages_without_a_pipeline[--pipeline_parallel=2-2]": 22.0,
     "tests/test_mpmd_parity.py::test_two_mesh_spike": 2.2,
+    "tests/test_multi_process.py::test_cpu_pipeline_over_processes_refuses_limited_locked_memory": 2.4,
     "tests/test_multi_process.py::test_fsdp_over_two_processes_trains_as_one_and_resumes_in_one": 52.8,
     "tests/test_multi_process.py::test_multi_process_pipeline_refuses[flags0-False-give every process --transfer_address]": 3.2,
     "tests/test_multi_process.py::test_multi_process_pipeline_refuses[flags1-True---checkpoint_dir in a multi-process pipeline]": 3.2,

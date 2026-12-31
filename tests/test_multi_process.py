@@ -6,6 +6,7 @@ processes resumes in one."""
 import os
 import pathlib
 import random
+import resource
 import shutil
 import socket
 import subprocess
@@ -24,6 +25,8 @@ FLAGS = [
     '--model_overrides={"vocab_size": 1024}', "--dtype=float32",
     "--eval_every=2", "--eval_batches=1",
 ]
+# The most memory a process here may lock: a pipeline over CPU processes needs no limit.
+LOCKED_MEMORY = resource.getrlimit(resource.RLIMIT_MEMLOCK)[1]
 
 
 def _free_ports(count: int) -> list[int]:
@@ -52,8 +55,14 @@ def _command(log, *flags):
   return [sys.executable, "-m", "jax_titan.trainer.train", *FLAGS, f"--log_file={log}", *flags]
 
 
-def _launch(tmp_path, name, *flags, processes=2, transfer=False):
-  """Runs the trainer as `processes` processes on this host; their results."""
+def _launch(tmp_path, name, *flags, processes=2, transfer=False, locked_memory=None):
+  """Runs the trainer as `processes` processes on this host; their results.
+
+  `locked_memory`, in bytes, limits the memory each process may lock.
+  """
+  limit = None
+  if locked_memory is not None:
+    limit = lambda: resource.setrlimit(resource.RLIMIT_MEMLOCK, (locked_memory, locked_memory))
   ports = _free_ports(1 + processes)
   running = []
   for i in range(processes):
@@ -65,7 +74,7 @@ def _launch(tmp_path, name, *flags, processes=2, transfer=False):
         _command(tmp_path / f"{name}.p{i}.jsonl", *flags, *extra),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=REPO,
         # os.environ, not the process environment: see conftest's ROCPROFILER note.
-        env=dict(os.environ)))
+        env=dict(os.environ), preexec_fn=limit))
   out = []
   for p in running:
     try:
@@ -125,6 +134,8 @@ def test_fsdp_over_two_processes_trains_as_one_and_resumes_in_one(tmp_path):
   np.testing.assert_allclose([steps[2], steps[3]], [ref_steps[2], ref_steps[3]], rtol=1e-6)
 
 
+@pytest.mark.skipif(LOCKED_MEMORY != resource.RLIM_INFINITY,
+                    reason="locked memory is limited (ulimit -l), which the trainer refuses")
 def test_pipeline_with_a_stage_in_each_process_trains_as_one(tmp_path):
   reference = _single(tmp_path, "one", "--pipeline_parallel=2")
   _assert_ok(_launch(tmp_path, "two", "--pipeline_parallel=2", transfer=True))
@@ -141,6 +152,14 @@ def test_multi_process_pipeline_refuses(tmp_path, flags, transfer, message):
   for code, text in _launch(tmp_path, "two", "--pipeline_parallel=2", *flags, transfer=transfer):
     assert code != 0
     assert message in text
+
+
+def test_cpu_pipeline_over_processes_refuses_limited_locked_memory(tmp_path):
+  limit = 65536 if LOCKED_MEMORY == resource.RLIM_INFINITY else min(65536, LOCKED_MEMORY)
+  for code, text in _launch(tmp_path, "two", "--pipeline_parallel=2", transfer=True,
+                            locked_memory=limit):
+    assert code != 0
+    assert "needs unlimited locked memory" in text
 
 
 @pytest.mark.parametrize("flags, message", [
