@@ -179,7 +179,18 @@ for a later comparison: do not import from it or edit it.
   number of parameters of each stage and is tied to that cut and to nothing
   else of a run's parallelism: a run resumes with other degrees, and with or
   without a pipeline over the same stages. `trainer/convert_checkpoint.py`
-  converts, once, a checkpoint that records no stages.
+  converts, once, a checkpoint that records no stages. A stage that lies in
+  some processes of a run only is a checkpoint of its own, `stages/<stage>`,
+  which its processes write alone.
+- **Processes:** `jax_titan.runtime` runs the trainer as one JAX process per
+  host or group of devices (`--num_processes`, docs/multi_process.md).
+  `distributed.initialize` runs before anything creates a backend; the
+  processes agree on their flags and placement through the coordination
+  service, not a device. `--stage_devices` names each device mesh's devices by
+  process and local index, never by global id. Every process makes the whole
+  host batch and places only its own shards (`placement.put`): never
+  `jax.device_put` a host array across processes. A step's scalars are read
+  with `status.read`, and every process makes the same calls in the same order.
 
 ## Testing Rules
 
@@ -205,6 +216,11 @@ for a later comparison: do not import from it or edit it.
   (`rtol=1e-5` over 4 steps).
 - Resume behavior is tested in `tests/test_checkpoint.py`: a resumed run must
   equal the uninterrupted one exactly on CPU.
+- `tests/test_multiprocess.py` runs the trainer as two processes on CPU,
+  without a pipeline and as pipelines whose stages lie in one or both
+  processes, against a run of one process, and resumes their checkpoints in
+  other layouts; its `gpu(2)` tests give each process one GPU. Run it after
+  changing the trainer's loop, the layouts, checkpoints or `jax_titan.runtime`.
 - `tests/test_maxtext_adapter.py` checks the whole model against MaxText's
   own loss function, FSDP against data parallelism, and `models/llama.py`
   against the whole model from the same weights, on GPUs (`--gpus=2`; skipped

@@ -1,33 +1,30 @@
 # Multi-node notes
 
-> **Preparation only; not validated with JAX-Titan.** JAX-Titan runs on one
-> node and does not support more. Nothing in this file has been run with
-> JAX-Titan. Section 2 collects what the RL runbooks learned on SPUR with
+> **Preparation only; not validated across nodes with JAX-Titan.** The
+> trainer runs as several JAX processes ([multi_process.md](../multi_process.md)),
+> which has run with two processes on CPU; no JAX-Titan run has spanned two
+> nodes. Section 2 collects what the RL runbooks learned on SPUR with
 > PyTorch, RCCL and Ray, on the old pool with 4 nodes of 8 MI355X on
 > 2026-08-05; multi-node jobs on v2 are untested. Everything about JAX in
-> sections 3 and 4 is untested.
+> sections 3 and 4 is untested across nodes.
 
 This file keeps those lessons for the day JAX-Titan runs on several nodes.
 It assumes [spur-cluster-guide.md](spur-cluster-guide.md) (Cluster facts,
 reaching non-head nodes with `nx.sh`) and
 [jax-titan-on-spur.md](jax-titan-on-spur.md) (container and helper scripts).
 
-## 1. Why JAX-Titan is single-node
+## 1. One process per node
 
-One controller runs the whole train step as one IFRT IR program, with XLA's
-IFRT IR interpreter on the ROCm PJRT plugin. A JAX process drives only the
-GPUs of its own node; GPUs on other nodes need a process of their own on each
-node. An MPMD program that spans nodes therefore needs a multi-controller
-IFRT IR executor, in which every process runs its part of the program and the
-transfers between stage meshes cross nodes. That is milestone M5 (distributed
-hardening) of the JAX-Titan build plan, listed as "Multi-node execution" in
-the README's roadmap.
-
-The no-pipeline baseline (FSDP, with no flag, or `--data_parallel`) is one
-`jax.jit` program, and JAX runs such programs across processes in general.
-But the trainer never calls `jax.distributed.initialize` and feeds each batch
-from its own process with `jax.device_put`. Started on several nodes as it is,
-each process would train alone on its own 8 GPUs.
+A JAX process drives only the GPUs of its own node; GPUs on other nodes need
+a process of their own on each node. The trainer runs that way with
+`--num_processes` ([multi_process.md](../multi_process.md)): every process
+holds the same program and calls it in the same order. The no-pipeline
+baseline (FSDP, with no flag, or `--data_parallel`) is one `jax.jit` program
+over every device. A pipeline is one IFRT IR program that each process runs
+on its own devices with XLA's IFRT IR interpreter, and the copies between
+stage meshes go between processes, through the ROCm plugin on GPUs. Both have
+run with two processes on CPU, including a pipeline whose stages lie in
+different processes; across nodes, on GPUs, nothing has run yet.
 
 ## 2. What the RL runs learned on SPUR
 
@@ -277,14 +274,12 @@ up yet; start the head, check it, then join.
 - Run one JAX process per node, owning that node's 8 GPUs. Put process 0 on
   the head node, which `spur exec` reaches directly.
 - Every process calls `jax.distributed.initialize` before any other JAX call,
-  with the coordinator's address, the number of processes and its own index:
+  with the coordinator's address, the number of processes and its own index.
+  The trainer does that from its flags:
 
-  ```python
-  jax.distributed.initialize(
-      coordinator_address=f"{head_ip}:{port}",
-      num_processes=num_nodes,
-      process_id=node_index,
-  )
+  ```bash
+  python -m jax_titan.trainer.train ... --num_processes=$NUM_NODES \
+    --process_id=$NODE_INDEX --coordinator_address=$HEAD_IP:$PORT
   ```
 
 - The coordinator address is the head node's `$NET_IF` address (section 2.5)
@@ -321,19 +316,20 @@ up yet; start the head, check it, then join.
   check `[(d.id, d.process_index) for d in jax.devices()]` before relying on
   the order, as the RL runs checked their ranks.
 - JAX-Titan's trainer (`jax_titan.parallel.resolve`) gives each device mesh
-  of a pipeline a block of consecutive devices. With 8 GPUs per device mesh
-  and devices grouped by process, each device mesh would be one node: data
-  parallelism, FSDP and tensor parallelism inside a stage would stay on
-  intra-node links, and only the transfers between stages would cross the
-  network. This is the same reasoning as expert parallelism of 8 in
+  of a pipeline a block of consecutive devices, or those `--stage_devices`
+  names. With 8 GPUs per device mesh and devices grouped by process, each
+  device mesh is one node: data parallelism, FSDP and tensor parallelism
+  inside a stage stay on intra-node links, and only the transfers between
+  stages cross the network. This is the same reasoning as expert parallelism of 8 in
   section 2.7. Tensor-parallel groups, also consecutive devices, stay inside a
   node when their size divides 8.
 
 ### 3.4 Data, checkpoints and caches
 
 - The token file and checkpoints go on the shared home, where every node sees
-  them. With several processes, Orbax writes one checkpoint from all of them
-  into one directory, which every node must see.
+  them. With several processes, every process writes its part of a checkpoint
+  into one directory, which every node must see; a stage that lies in one
+  process is a checkpoint of its own (multi_process.md).
 - Restoring an 80 GB checkpoint on many nodes at once from the shared home may
   be slow (section 2.3).
 - The JAX compilation cache in `$JT_ROOT/cache/jax` is shared too. MPMD
@@ -431,10 +427,12 @@ should print `8 local`, `8N global devices` and a sum of `8N`. The
 
 ## 4. Open questions for the first multi-node JAX-Titan run
 
-- A multi-controller IFRT IR executor (milestone M5). Until it exists,
-  JAX-Titan's pipelines cannot span nodes.
+- A pipeline across nodes on GPUs: two processes on CPU run one IFRT IR
+  program, also with each stage on a process of its own, but the ROCm plugin's
+  copies between nodes are untested.
 - Reaching non-head nodes on v2: whether `spur exec` is head-only there and
   whether `nx.sh` works with `srun --controller`.
 - Multi-node allocation limits on v2 for account-less jobs.
 - RCCL RDMA from the JAX-Titan container (section 2.6).
-- Saving and restoring checkpoints from several processes on the shared home.
+- Saving and restoring checkpoints from several processes on the shared home
+  (it works on one host's disk with two processes on CPU).
