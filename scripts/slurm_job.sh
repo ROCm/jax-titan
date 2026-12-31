@@ -3,7 +3,8 @@
 # container, builds the JAX wheels and the venv when they are missing, then
 # runs the trainer in the container. Each setup stage is skipped when its
 # output exists, so a resubmitted job continues with the first stage that did not
-# finish; new wheels make a new venv. On
+# finish; new wheels make a new venv. Of the jobs that start together, one builds
+# and the others wait for it. On
 # exit, also after SIGTERM from scancel or the time limit, it runs
 # scripts/cleanup_after_train.sh in the container and removes the container,
 # so the next user finds the GPUs free.
@@ -116,6 +117,14 @@ in_ct() {
 in_ct 'id; python3 --version'
 in_ct "test -r $REPO/scripts/env.sh" || die 7 "the container cannot read $REPO: is it on a filesystem the node mounts?"
 
+# One job at a time builds the wheels and the venv. A second build's wheels would be
+# newer than the first one's venv, which would then be replaced while in use.
+exec 9>"$JAX_TITAN_ROOT/.setup.lock"
+if ! flock -n 9; then
+  stage "waiting for the job that sets up $JAX_TITAN_ROOT"
+  run flock 9 || echo "warning: cannot lock $JAX_TITAN_ROOT/.setup.lock; start no other job until this one trains"
+fi
+
 DIST=$JAX_TITAN_ROOT/dist
 if ls "$DIST"/jaxlib-*.whl "$DIST"/jax_rocm10_plugin-*.whl "$DIST"/jax_rocm10_pjrt-*.whl "$DIST"/shardy_mpmd-*.whl >/dev/null 2>&1; then
   stage "build: wheels exist in $DIST, skipping"
@@ -144,6 +153,9 @@ else
     pip install -q --no-deps $DIST/shardy_mpmd-*.whl
     touch $VENV/.jax_titan_ok" || die 5 "venv setup failed"
 fi
+# Explicitly: a child process that has the file open would keep the lock.
+flock -u 9 || true
+exec 9>&-
 
 stage "gpu check"
 in_ct "source scripts/env.sh && python -c 'import jax; print(jax.__version__, jax.devices())'" 2>&1 \

@@ -41,9 +41,8 @@ tag=${TAG:-jax-wheels-$built-${JAX_REV:0:7}}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/wheels"
-cp "$DIST"/*.whl "$work/wheels/"
-# This release is of JAX, not of JAX-Titan.
-rm -f "$work"/wheels/jax_titan-*.whl
+# By name: this release is of JAX, not of JAX-Titan, and DIST may hold other wheels.
+cp "$DIST"/{jax,jaxlib,jax_rocm10_plugin,jax_rocm10_pjrt,shardy_mpmd}-*.whl "$work/wheels/"
 # The ROCm plugin wheels carry no copy of their license; the release does.
 distinfo "$DIST"/jax-*.whl licenses/LICENSE > "$work/LICENSE"
 (cd "$work" && sha256sum wheels/*.whl) > "$REPO/.github/ci-wheels.sha256"
