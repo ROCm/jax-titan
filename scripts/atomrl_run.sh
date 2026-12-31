@@ -112,10 +112,10 @@ up() {
     --num-gpus="${TRAINER_GPUS}" --resources='{"jax_trainer": 1}' \
     --dashboard-agent-listen-port=$((53365 + PORT_OFFSET)) \
     --min-worker-port=25000 --max-worker-port=29999
-  local _
+  local _ status
   for _ in {1..30}; do
-    if docker exec "${ROLLOUT}" ray status --address="${NODE_IP}:${RAY_PORT}" 2>/dev/null |
-        grep -q jax_trainer; then
+    if status=$(docker exec "${ROLLOUT}" ray status --address="${NODE_IP}:${RAY_PORT}" 2>/dev/null) &&
+        [[ ${status} == *jax_trainer* ]]; then
       break
     fi
     sleep 2

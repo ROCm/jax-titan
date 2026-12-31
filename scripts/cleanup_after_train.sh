@@ -53,11 +53,13 @@ own_gpu_pids() {
 }
 
 echo "== 1. JAX-Titan processes of ${USER}"
+# shellcheck disable=SC2009  # pgrep prints no elapsed time.
 mapfile -t procs < <(ps -u "${USER}" -o pid=,etime=,args= \
   | grep -E "${PATTERN}" | grep -vE "grep|cleanup_after_train" || true)
 if (( ${#procs[@]} )); then
   printf '  %s\n' "${procs[@]}" | cut -c1-160
   pids=$(printf '%s\n' "${procs[@]}" | awk '{print $1}')
+  # shellcheck disable=SC2086  # One argument per process.
   run kill -TERM ${pids}
   if (( yes )); then
     for _ in $(seq "${GRACE}"); do
@@ -67,6 +69,7 @@ if (( ${#procs[@]} )); then
     done
     if [[ -n "${alive:-}" ]]; then
       echo "  still running after ${GRACE}s, sending SIGKILL: ${alive//$'\n'/ }"
+      # shellcheck disable=SC2086
       kill -KILL ${alive} 2>/dev/null || true
     fi
   fi
@@ -118,7 +121,9 @@ for ckpt in "${checkpoints[@]}"; do
   if [[ "$(stat -c %U "${real}")" != "${USER}" ]]; then
     echo "  skip ${real}: owned by $(stat -c %U "${real}")"; continue
   fi
-  if ! find "${real}" -maxdepth 3 -name _CHECKPOINT_METADATA -print -quit | grep -q .; then
+  # A find that fails counts as no checkpoint, whatever it printed.
+  if ! metadata=$(find "${real}" -maxdepth 3 -name _CHECKPOINT_METADATA -print -quit) ||
+      [[ -z "${metadata}" ]]; then
     echo "  skip ${real}: no Orbax checkpoint inside"; continue
   fi
   echo "  ${real}: $(du -sh "${real}" | cut -f1)"

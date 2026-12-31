@@ -18,7 +18,8 @@ sums=llama-3-1-8b-preprocessed-c4-dataset.md5
 mkdir -p "$dir"
 cd "$dir"
 curl -sSf --retry 5 -o "$sums" "$meta.md5"
-for file in $(sed 's/^[a-f0-9]\{32\}[[:space:]]*//; s,^\./,,' "$sums"); do
+mapfile -t files < <(sed 's/^[a-f0-9]\{32\}[[:space:]]*//; s,^\./,,' "$sums")
+for file in "${files[@]}"; do
   for attempt in 1 2 3 4 5; do
     if curl -sSf -C - --retry 5 --retry-connrefused -o "$file" "$base/$file"; then
       break
