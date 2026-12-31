@@ -54,8 +54,19 @@ def _free_ports(count: int) -> list[int]:
   raise RuntimeError(f"found {len(ports)} free ports below {low}, not {count}")
 
 
-def _command(log, *flags):
-  return [sys.executable, "-m", "jax_titan.trainer.train", *FLAGS, f"--log_file={log}", *flags]
+# Sets the locked-memory limit, then becomes the trainer. Not preexec_fn, which may
+# deadlock in a test process that has threads.
+_LIMIT_THEN_RUN = ("import os, resource, sys; n = int(sys.argv[1]); "
+                   "resource.setrlimit(resource.RLIMIT_MEMLOCK, (n, n)); "
+                   "os.execv(sys.executable, [sys.executable, *sys.argv[2:]])")
+
+
+def _command(log, *flags, locked_memory=None):
+  """The trainer's command line; with `locked_memory`, in bytes, it may lock no more."""
+  command = [sys.executable, "-m", "jax_titan.trainer.train", *FLAGS, f"--log_file={log}", *flags]
+  if locked_memory is not None:
+    command = [sys.executable, "-c", _LIMIT_THEN_RUN, str(locked_memory), *command[1:]]
+  return command
 
 
 def _launch(tmp_path, name, *flags, processes=2, transfer=False, locked_memory=None):
@@ -63,9 +74,6 @@ def _launch(tmp_path, name, *flags, processes=2, transfer=False, locked_memory=N
 
   `locked_memory`, in bytes, limits the memory each process may lock.
   """
-  limit = None
-  if locked_memory is not None:
-    limit = lambda: resource.setrlimit(resource.RLIMIT_MEMLOCK, (locked_memory, locked_memory))
   ports = _free_ports(1 + processes)
   running = []
   for i in range(processes):
@@ -74,10 +82,10 @@ def _launch(tmp_path, name, *flags, processes=2, transfer=False, locked_memory=N
     if transfer:
       extra.append(f"--transfer_address=127.0.0.1:{ports[1 + i]}")
     running.append(subprocess.Popen(
-        _command(tmp_path / f"{name}.p{i}.jsonl", *flags, *extra),
+        _command(tmp_path / f"{name}.p{i}.jsonl", *flags, *extra, locked_memory=locked_memory),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=REPO,
         # os.environ, not the process environment: see conftest's ROCPROFILER note.
-        env=dict(os.environ), preexec_fn=limit))
+        env=dict(os.environ)))
   out = []
   for p in running:
     try:
