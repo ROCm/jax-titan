@@ -24,18 +24,18 @@ the measured results; this runbook does not repeat them.
 
 The container mounts the directory that holds the JAX-Titan checkout, so keep
 the checkout, a MaxText checkout (for the Llama 3 tokenizer) and
-`JAX_TITAN_ROOT` side by side on the shared home. Only the Bazel output root
-and throwaway checkpoints go to node-local scratch.
+`JAX_TITAN_ROOT` side by side on the shared home. Only throwaway checkpoints go
+to node-local scratch.
 
 | What | Where | Why |
 |---|---|---|
 | JAX-Titan and MaxText checkouts | Shared home, side by side | Visible on the login node and on every node |
 | `JAX_TITAN_ROOT` (`.jax_titan` next to the checkout): source trees, wheels, venv, data, compilation cache, logs, profiles, checkpoints you keep | Shared home | Built once and reused on any node; logs readable from the login node |
-| Bazel output root | Node-local scratch | Large, and only needed while building |
+| Bazel's output | The container's home directory, on docker's node-local disk | Large, and only needed while building; gone with the container |
 | Throwaway checkpoints | Node-local scratch or `/dev/shm` | Fast, but gone with the node |
 
 On the development machine, the source trees, venv and data took about 3 GB,
-the wheels 189 MB and the Bazel output root about 60 GB. A Llama 3.1 8B
+the wheels 189 MB and Bazel's output about 60 GB. A Llama 3.1 8B
 checkpoint is 80 GB. The shared home is a group-wide volume with limited free
 space (Cluster facts), so check `df -h "$HOME"` before saving checkpoints
 there.
@@ -184,14 +184,14 @@ chmod +x "$JT_SPUR/container.sh" "$JT_SPUR/jt.sh"
 ```bash
 cat > "$JT_SPUR/build.sh" <<'EOF'
 #!/usr/bin/env bash
-# Builds the JAX wheels into $JT_ROOT/src/jax/dist, with the Bazel output root
-# on node-local scratch. Arguments are extra settings such as WHEELS=jaxlib.
-# Logs to $JT_ROOT/logs/build_jax_rocm.log.
+# Builds the JAX wheels into $JT_ROOT/dist. Arguments are extra settings such as
+# BAZEL_CPUS=220.
+# Logs to $JT_ROOT/logs/build_jax_titan.log.
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/spur.env"
-exec > "$JT_ROOT/logs/build_jax_rocm.log" 2>&1
+exec > "$JT_ROOT/logs/build_jax_titan.log" 2>&1
 trap 'echo "$(date -Is) exit=$?"' EXIT
-env BAZEL_ROOT="$JT_SCRATCH/bazel" "$@" scripts/build_jax_rocm.sh
+env "$@" scripts/build_jax_titan.sh
 EOF
 
 cat > "$JT_SPUR/venv.sh" <<'EOF'
@@ -203,11 +203,11 @@ source "$(dirname "$(readlink -f "$0")")/spur.env"
 JAX_TITAN_ROOT=$JT_ROOT
 python3 -m venv --system-site-packages ${JAX_TITAN_ROOT}/venv
 source ${JAX_TITAN_ROOT}/venv/bin/activate
-D=${JAX_TITAN_ROOT}/src/jax/dist
+D=${JAX_TITAN_ROOT}/dist
 pip install $D/jax-*.whl $D/jaxlib-*.whl
 pip install --no-deps $D/jax_rocm10_plugin-*.whl $D/jax_rocm10_pjrt-*.whl
 pip install optax scipy tiktoken pyarrow jaxtyping absl-py immutabledict typing_extensions chex
-pip install --no-deps -e ${JAX_TITAN_ROOT}/src/shardy/shardy/integrations/python/jax/mpmd
+pip install --no-deps $D/shardy_mpmd-*.whl
 pip install orbax-checkpoint pytest
 EOF
 
@@ -330,8 +330,8 @@ What differs from `scripts/container.sh` and getting_started.md section 1:
 - docker needs a writable configuration directory (`DOCKER_CONFIG`).
 - The mounted workspace, the checkout's parent, is on the NFS shared home. The
   container user has your uid, so files there keep your owner.
-- container.sh also mounts `$JT_SCRATCH` (node-local) for the Bazel output root
-  and throwaway checkpoints, and gives it to your uid.
+- container.sh also mounts `$JT_SCRATCH` (node-local) for throwaway checkpoints,
+  and gives it to your uid.
 - docker's root directory is on node-local disk, so every new node pulls the
   image again and needs a new container. Wheels, venv and data on the shared
   home carry over.
@@ -341,19 +341,19 @@ What differs from `scripts/container.sh` and getting_started.md section 1:
 
 ## 6. Build the wheels, or reuse them
 
-The wheels land in `$JT_ROOT/src/jax/dist` on the shared home, so you build
+The wheels land in `$JT_ROOT/dist` on the shared home, so you build
 them once and reuse them on any node. If the four wheels are there
 (`jax`, `jaxlib`, `jax_rocm10_plugin`, `jax_rocm10_pjrt`), skip this section:
 
 ```bash
-ls -l "$JT_ROOT/src/jax/dist"        # on the login node
+ls -l "$JT_ROOT/dist"        # on the login node
 ```
 
 Otherwise build them, detached, and follow the log from the login node:
 
 ```bash
 in_jt -d bash $JT_SPUR/build.sh
-tail -f "$JT_ROOT/logs/build_jax_rocm.log"     # done at the exit= line; then ls dist
+tail -f "$JT_ROOT/logs/build_jax_titan.log"     # done at the exit= line; then ls dist
 ```
 
 getting_started.md gives about 25 minutes on 256 cores; the build has not been
@@ -362,10 +362,9 @@ node needs internet access; nodes on the old pool pulled images and downloaded
 models in the RL runbooks. Only build on one node at a time, since every node
 writes the same `dist` directory.
 
-- jaxlib only: `in_jt -d bash $JT_SPUR/build.sh WHEELS=jaxlib`.
-- `build_jax_rocm.sh` caps Bazel at 160 CPUs (`BAZEL_CPUS`) to leave headroom
-  on shared machines. On an exclusive node with 236 CPUs you can pass, for
-  example, `BAZEL_CPUS=220`.
+- `build_jax_titan.sh` lets Bazel use every CPU unless `BAZEL_CPUS` caps it. On
+  a shared machine leave headroom: on a node with 236 CPUs pass, for example,
+  `BAZEL_CPUS=220`.
 - A rebuilt wheel keeps its version string, so reinstall it with
   `pip install --force-reinstall --no-deps` to be sure it replaces the
   installed one.
@@ -644,7 +643,7 @@ Everything is on the shared home and readable from the login node.
 |---|---|---|
 | `$JT_ROOT/logs/<name>.out` | train.sh | Trainer, XLA and Shardy output; a dated first line and an `exit=` line per run |
 | `$JT_ROOT/logs/<name>.jsonl` | `--log_file` | One JSON object per step: `step`, `loss`, `step_time_s`, `tokens_per_s`, `mfu` |
-| `$JT_ROOT/logs/build_jax_rocm.log` | build.sh | The Bazel build and an `exit=` line |
+| `$JT_ROOT/logs/build_jax_titan.log` | build.sh | The Bazel build and an `exit=` line |
 | `$JT_ROOT/logs/<JobID>.out`, `.err` | `sbatch` | Task-mode job scripts (section 15) |
 
 Both train.sh files are appended to, so use a new name for each new run, and
@@ -778,7 +777,7 @@ on_node 'docker exec "$JT_CONTAINER" find "$JT_SCRATCH" -mindepth 1 -delete'
 - [ ] The job is `RUNNING`; `JOBID` is set and spur.env is sourced.
 - [ ] `rocm-smi` shows 8 GPUs; `gpus_free.sh` prints `free`.
 - [ ] Container started; `in_jt id` shows your uid.
-- [ ] Wheels in `$JT_ROOT/src/jax/dist` and the venv in `$JT_ROOT/venv`.
+- [ ] Wheels in `$JT_ROOT/dist` and the venv in `$JT_ROOT/venv`.
 - [ ] Data in `$JT_ROOT/data`; CPU tests pass.
 - [ ] Before each GPU run, `gpus_free.sh` prints `free` and none of your runs
       is still going.

@@ -1,0 +1,153 @@
+load("@jax_module//jaxlib:jax.bzl", "deploy_wheel")
+
+# What tests read besides jax_titan. A test declares only what it reads, in
+# tests/BUILD.bazel: a change to one of its files reruns it.
+
+# pytest's configuration, which every test reads.
+exports_files(["pyproject.toml"])
+
+filegroup(
+    name = "agent_skills",
+    srcs = glob([
+        ".claude/skills/**",
+        ".cursor/skills/**",
+    ]),
+    visibility = ["//tests:__pkg__"],
+)
+
+filegroup(
+    name = "docs_results",
+    srcs = glob(["docs/results/**"]),
+    visibility = ["//tests:__pkg__"],
+)
+
+# JAX's MODULE.bazel, whose XLA commit ours repeats.
+genrule(
+    name = "jax_module_bazel",
+    srcs = ["@jax//:MODULE.bazel"],
+    outs = ["jax_MODULE.bazel"],
+    cmd = "cp $< $@",
+)
+
+# The files that write a version that another one writes too (tests/test_bazel.py).
+filegroup(
+    name = "pinned_versions",
+    srcs = [
+        "BUILD.bazel",
+        "MODULE.bazel",
+        ":jax_module_bazel",
+        "//jax_titan:models/adapters/maxdiffusion.py",
+        "//jax_titan:rl/atomrl_worker.py",
+        "//jax_titan:rl/tunix_loss.py",
+    ],
+    visibility = ["//tests:__pkg__"],
+)
+
+filegroup(
+    name = "examples",
+    srcs = glob(["examples/**"]),
+    visibility = ["//tests:__pkg__"],
+)
+
+# JAX-Titan's wheel, and the wheels for use outside Bazel that JAX declares no
+# deploy target for:
+# bazel run <target> -- DIR (scripts/build_jax_titan.sh).
+# The version in outs is jax_titan.__version__; the build fails when they differ.
+genrule(
+    name = "jax_titan_wheel",
+    srcs = [
+        "LICENSE",
+        "README.md",
+        "pyproject.toml",
+        "//jax_titan:wheel_files",
+    ],
+    outs = ["jax_titan-0.0.1-py3-none-any.whl"],
+    cmd = "$(execpath //bazel:build_jax_titan_wheel) $@",
+    tools = ["//bazel:build_jax_titan_wheel"],
+)
+
+deploy_wheel(
+    name = "deploy_jax_titan_wheel",
+    wheel = ":jax_titan_wheel",
+)
+
+deploy_wheel(
+    name = "deploy_jax_wheel",
+    wheel = "@jax_module//:jax_wheel",
+)
+
+deploy_wheel(
+    name = "deploy_jaxlib_wheel",
+    wheel = "@jax_module//jaxlib/tools:jaxlib_wheel",
+)
+
+deploy_wheel(
+    name = "deploy_shardy_mpmd_wheel",
+    wheel = "@shardy_mpmd//:wheel",
+)
+
+# MaxDiffusion has no wheel: it is installed from a checkout. This packs the
+# tree Bazel fetched at MODULE.bazel's MAXDIFFUSION_COMMIT, with the
+# maxdiffusion-* patches applied, so that a pip install outside Bazel gets the
+# same sources the maxdiffusion tests import. The flags make the archive the
+# same for the same tree; BUILD.bazel is Bazel's own file, not MaxDiffusion's.
+genrule(
+    name = "maxdiffusion_tar",
+    srcs = [
+        "@maxdiffusion//:pyproject.toml",
+        "@maxdiffusion//:sources",
+    ],
+    outs = ["maxdiffusion.tar.gz"],
+    # --dereference: Bazel stages the inputs as symlinks into the fetched
+    # archive, and the tarball has to carry their contents.
+    cmd = "tar --dereference --sort=name --mtime=@0 --owner=0 --group=0 " +
+          "--numeric-owner --exclude=./BUILD.bazel -czf $@ " +
+          "-C $$(dirname $(execpath @maxdiffusion//:pyproject.toml)) .",
+)
+
+deploy_wheel(
+    name = "deploy_maxdiffusion_tar",
+    wheel = ":maxdiffusion_tar",
+)
+
+# Tunix's sources at MODULE.bazel's TUNIX_COMMIT, the package alone. The entries
+# are `tunix/...`, so unpacking it in a site-packages directory puts Tunix on
+# the path, which is what docker/atomrl.Dockerfile does and all that
+# jax_titan.rl.tunix_loss needs: a pip install would bring Tunix's own
+# dependencies, which pin JAX below the one built here.
+genrule(
+    name = "tunix_tar",
+    srcs = [
+        "@tunix//:pyproject.toml",
+        "@tunix//:sources",
+    ],
+    outs = ["tunix.tar.gz"],
+    cmd = "tar --dereference --sort=name --mtime=@0 --owner=0 --group=0 " +
+          "--numeric-owner -czf $@ " +
+          "-C $$(dirname $(execpath @tunix//:pyproject.toml)) tunix",
+)
+
+deploy_wheel(
+    name = "deploy_tunix_tar",
+    wheel = ":tunix_tar",
+)
+
+# AtomRL and the atom package it imports, at MODULE.bazel's ATOMRL_COMMIT, with
+# AtomRL's example configs, which a test reads. Both are laid out as in ROCm/ATOM:
+# PYTHONPATH=DIR/atomrl:DIR, as in docker/atomrl.Dockerfile.
+genrule(
+    name = "atomrl_tar",
+    srcs = [
+        "@atomrl//:LICENSE",
+        "@atomrl//:sources",
+    ],
+    outs = ["atomrl.tar.gz"],
+    cmd = "tar --dereference --sort=name --mtime=@0 --owner=0 --group=0 " +
+          "--numeric-owner -czf $@ " +
+          "-C $$(dirname $(execpath @atomrl//:LICENSE)) atom atomrl/atomrl atomrl/examples",
+)
+
+deploy_wheel(
+    name = "deploy_atomrl_tar",
+    wheel = ":atomrl_tar",
+)

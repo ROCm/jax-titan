@@ -1,0 +1,104 @@
+# Bazel runs the tests in tests/; see docs/bazel.md.
+common --enable_bzlmod --noenable_workspace
+common --incompatible_default_to_explicit_init_py
+
+build --incompatible_strict_action_env
+build --experimental_strict_repo_env
+build --test_output=errors
+
+# The GPU tests build the ROCm PJRT and plugin wheels from JAX's source, with
+# XLA. These are the flags of the .bazelrc and build/rocm/rocm.bazelrc of JAX
+# that the build needs.
+# Hides the compiler warnings of XLA and its dependencies, as JAX does.
+common --output_filter=DONT_MATCH_ANYTHING
+common --experimental_repo_remote_exec
+common --experimental_cc_shared_library
+common --incompatible_enable_cc_toolchain_resolution
+common --incompatible_autoload_externally=+@rules_cc,+@rules_java,+@rules_python,+@rules_shell
+common --incompatible_disallow_empty_glob=false
+common --legacy_external_runfiles=true
+common --repo_env=USE_HERMETIC_CC_TOOLCHAIN=1
+common --repo_env=USE_PYWRAP_RULES=True
+# The Python of MODULE.bazel: JAX names its wheels after this, XLA's default.
+common --repo_env=HERMETIC_PYTHON_VERSION=3.12
+common --repo_env=LLVM_VERSION=22
+common --repo_env=SYSROOT_DIST=linux_glibc_2_27
+common --repo_env=TF_NEED_ROCM=1
+common --repo_env=TF_ROCM_AMDGPU_TARGETS=gfx950
+# The ROCm of the containers (docs/getting_started.md), for the wheel build and
+# the GPU tests. Without these, XLA takes its own default, a newer ROCm.
+common --repo_env=ROCM_DISTRO_URL=https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.1.0.tar.gz
+common --repo_env=ROCM_DISTRO_HASH=a95c72f0052168f2262365dff71c2259331721ad0a65da7957dc7d96ccb77021
+# The version of the wheels built from source, as scripts/build_jax_titan.sh ships them.
+common --repo_env=ML_WHEEL_TYPE=release
+common --repo_env=ML_WHEEL_VERSION_SUFFIX=+jaxtitan
+common --repo_env=PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=upb
+
+build --action_env=PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=upb
+build --action_env=GRPC_BAZEL_RUNTIME=1
+build --action_env=TF_HIPCC_CLANG=1
+build --action_env=TF_ROCM_CLANG=1
+build --action_env=HIPCC_COMPILE_FLAGS_APPEND=--offload-compress
+build --define=using_rocm=true --define=using_rocm_hipcc=true
+build --define=grpc_no_ares=true --define=tsl_link_protobuf=true
+build -c opt
+build --copt=-DMLIR_PYTHON_PACKAGE_PREFIX=jaxlib.mlir. --copt=-DNB_DOMAIN=jax
+build --copt=-DGRPC_BAZEL_BUILD --host_copt=-DGRPC_BAZEL_BUILD
+build --copt=-fvisibility=hidden --copt=-Wno-sign-compare
+build --copt=-Wno-unknown-warning-option --copt=-Wno-gnu-offsetof-extensions --copt=-Qunused-arguments
+build --cxxopt=-std=c++20 --host_cxxopt=-std=c++20
+build --@rules_python//python/config_settings:precompile=force_disabled
+build --@rules_ml_toolchain//common:stdlib=libc++
+build --@rules_ml_toolchain//common:static_libcxx=true
+build --@rules_ml_toolchain//common:enable_cuda=False
+build --@rules_ml_toolchain//common:enable_sycl=False
+build --@rules_ml_toolchain//common:enable_hermetic_cc=True
+
+# The GPU targets need ROCm, a download of 10 GB. CPU targets do without it.
+build:rocm --@local_config_rocm//rocm:rocm_path_type=link_only
+build:rocm --@rules_ml_toolchain//common:enable_rocm=True
+
+# The RBE settings of XLA's build_tools/rocm/rocm_xla.bazelrc. Buildbarn is
+# reachable only from the AMD internal network.
+build:rocm_rbe_bb --config=rocm
+build:rocm_rbe_bb --bes_timeout=600s
+build:rocm_rbe_bb --spawn_strategy=remote,local
+build:rocm_rbe_bb --strategy=TestRunner=remote,local
+build:rocm_rbe_bb --grpc_keepalive_time=30s
+build:rocm_rbe_bb --remote_cache_compression
+build:rocm_rbe_bb --execution_log_compact_file=execution_log.binpb.zst
+build:rocm_rbe_bb --cache_test_results=yes
+build:rocm_rbe_bb --jobs=50
+build:rocm_rbe_bb --remote_timeout=3600
+build:rocm_rbe_bb --test_sharding_strategy=explicit
+build:rocm_rbe_bb --remote_cache=grpcs://cas.bb-rbe.amd.com
+build:rocm_rbe_bb --remote_executor=grpcs://exec.bb-rbe.amd.com
+build:rocm_rbe_bb --bes_backend=grpcs://bes.bb-rbe.amd.com
+build:rocm_rbe_bb --bes_results_url=https://portal.bb-rbe.amd.com/bazel-invocations
+build:rocm_rbe_bb --host_platform=//bazel/platforms:linux_x64_bb
+build:rocm_rbe_bb --extra_execution_platforms=//bazel/platforms:linux_x64_bb
+build:rocm_rbe_bb --platforms=//bazel/platforms:linux_x64_bb
+build:rocm_rbe_bb --action_env=RBE_DOCKER_IMAGE="ghcr.io/rocm/jax-build-ubu24.rocmless@sha256:68854ed30b800d3e8c390f6e651721e2bead58830da1c59e1b828354eb8f077f"
+
+# Dynamic execution, as XLA's rocm_rbe_dynamic: an action races on this host and
+# on the cluster, with a head start for the cluster. It has no endpoints or
+# credentials, so give it after one of the two configurations below.
+build:rocm_rbe_dynamic --jobs=50
+build:rocm_rbe_dynamic --internal_spawn_scheduler
+build:rocm_rbe_dynamic --spawn_strategy=dynamic
+build:rocm_rbe_dynamic --dynamic_local_strategy=worker,standalone,local
+build:rocm_rbe_dynamic --dynamic_remote_strategy=remote
+build:rocm_rbe_dynamic --experimental_local_execution_delay=1000
+build:rocm_rbe_dynamic --remote_download_minimal
+build:rocm_rbe_dynamic --local_resources=cpu=HOST_CPUS
+
+# mTLS client certificates.
+build:rocm_rbe_dev --config=rocm_rbe_bb
+build:rocm_rbe_dev --tls_client_certificate=/data/bb-rbe-client.crt
+build:rocm_rbe_dev --tls_client_key=/data/bb-rbe-client.key
+
+# Short-lived bearer tokens from token.bb-rbe.amd.com; no certificate files.
+build:rocm_rbe_internal --config=rocm_rbe_bb
+build:rocm_rbe_internal --credential_helper=cas.bb-rbe.amd.com=%workspace%/bazel/rbe/bb_rbe_credential_helper.py
+build:rocm_rbe_internal --credential_helper=exec.bb-rbe.amd.com=%workspace%/bazel/rbe/bb_rbe_credential_helper.py
+build:rocm_rbe_internal --credential_helper=bes.bb-rbe.amd.com=%workspace%/bazel/rbe/bb_rbe_credential_helper.py

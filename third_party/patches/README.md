@@ -14,14 +14,9 @@ A JAX-AITER patch here, `jax-aiter-*.patch`, would apply to the commit of the
 before it builds: after a patch changes, build JAX-AITER again. CI does not
 build JAX-AITER.
 
-The jaxlib patch applies to the revision of `scripts/setup_sources.sh`, the
-branch `rocm-jaxlib-v0.12.2` of ROCm/jax.
-
-CI runs the tests on wheels built with the jaxlib patch. After changing it, or
-a revision in `scripts/setup_sources.sh`, publish new
-wheels ([docs/ci.md](../../docs/ci.md#new-wheels)), or CI keeps testing the
-old build. The MaxDiffusion patches need no such step: every CI run applies
-them to a new checkout.
+The jaxlib patch applies to `JAX_COMMIT` of `MODULE.bazel`, on the branch
+`rocm-jaxlib-v0.12.2` of ROCm/jax. Bazel applies all these patches to what it
+fetches, so CI tests a changed patch as it is.
 
 Patches that landed upstream and are gone from here, in the revisions JAX
 v0.12.2 pins for XLA and Shardy, and in the submodule's commit for JAX-AITER:

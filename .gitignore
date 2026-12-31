@@ -91,3 +91,7 @@ Thumbs.db
 
 # GPU core dumps from a GPU memory fault; see scripts/env.sh.
 gpucore.*
+
+# Bazel.
+/bazel-*
+/execution_log.binpb.zst

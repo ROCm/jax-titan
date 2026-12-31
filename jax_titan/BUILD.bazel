@@ -1,0 +1,52 @@
+load("@rules_python//python:defs.bzl", "py_library")
+
+# tests/test_bazel.py compares their commits with MODULE.bazel's.
+exports_files([
+    "models/adapters/maxdiffusion.py",
+    "rl/atomrl_worker.py",
+    "rl/tunix_loss.py",
+])
+
+py_library(
+    name = "jax_titan",
+    srcs = glob(["**/*.py"]),
+    data = glob(
+        ["**"],
+        exclude = [
+            "**/*.py",
+            "**/__pycache__/**",
+            "BUILD.bazel",
+        ],
+    ),
+    imports = [".."],
+    visibility = ["//visibility:public"],
+    # The dependencies of pyproject.toml, and the JAX its comment names.
+    deps = [
+        "@jax",
+        "@pypi//absl_py",
+        "@pypi//immutabledict",
+        "@jax_module//jaxlib/tools:jaxlib_py_import",
+        "@pypi//jaxtyping",
+        "@pypi//numpy",
+        "@pypi//optax",
+        "@pypi//orbax_checkpoint",
+        "@pypi//pyarrow",
+        "@pypi//scipy",
+        "@shardy_mpmd",
+        "@pypi//tiktoken",
+        "@pypi//typing_extensions",
+    ],
+)
+
+# The files of the package in its wheel (//:jax_titan_wheel).
+filegroup(
+    name = "wheel_files",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "**/__pycache__/**",
+            "BUILD.bazel",
+        ],
+    ),
+    visibility = ["//:__pkg__"],
+)

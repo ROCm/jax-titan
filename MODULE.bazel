@@ -1,0 +1,236 @@
+"""JAX-Titan. Bazel runs the tests of tests/; the package itself installs with pip."""
+
+module(name = "jax_titan")
+
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_python", version = "2.2.0")
+
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.toolchain(
+    is_default = True,
+    python_version = "3.12",
+)
+
+pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
+pip.parse(
+    # XLA's dependencies declare a hub named pypi.
+    hub_name = "jax_titan_pypi",
+    python_version = "3.12",
+    requirements_lock = "//bazel:requirements_lock.txt",
+)
+use_repo(pip, pypi = "jax_titan_pypi")
+
+# The ROCm/jax commit, on the branch rocm-jaxlib-v0.12.2, that JAX's Python code,
+# jaxlib and the ROCm PJRT and plugin wheels are all built from.
+JAX_COMMIT = "bf8427aeb22d55917fb7302810f19134e40c51c4"
+
+JAX_SHA256 = "e1c2d1ed4f095bf244c07952a9da665222f76ec114e44fa50f924b08837b9057"
+
+# JAX as a Bazel module, to build jaxlib and the ROCm wheels from source with
+# XLA. Bazel takes overrides from the root module only, so those of JAX's
+# MODULE.bazel are repeated here; change them together with JAX_COMMIT.
+bazel_dep(name = "jax", repo_name = "jax_module")
+archive_override(
+    module_name = "jax",
+    patch_strip = 1,
+    patches = [
+        # Declares JAX's pypi packages also when JAX is not the root module.
+        "//bazel/third_party/jax:pypi.patch",
+        # Builds the jax wheel also when JAX is not the root module, and makes
+        # jax_wheel visible to //:deploy_jax_wheel.
+        "//bazel/third_party/jax:wheel_sources.patch",
+        "//third_party/patches:jaxlib-ifrt-ir-on-pjrt.patch",
+    ],
+    sha256 = JAX_SHA256,
+    strip_prefix = "jax-" + JAX_COMMIT,
+    urls = ["https://github.com/ROCm/jax/archive/%s.tar.gz" % JAX_COMMIT],
+)
+
+bazel_dep(name = "rules_fortran")
+archive_override(
+    module_name = "rules_fortran",
+    integrity = "sha256-ygfBIwCt4Kfl//kuuVzCfkYYr5k4Qbkql4TSOcNMdVc=",
+    patch_strip = 1,
+    patches = [
+        "//bazel/third_party/jax:toolchains.patch",
+    ],
+    strip_prefix = "rules_fortran-f0cac73ebdcbda7bc01b38b8a4ee33869416c220",
+    urls = ["https://github.com/miinso/rules_fortran/archive/f0cac73ebdcbda7bc01b38b8a4ee33869416c220.tar.gz"],
+)
+
+# TODO: use a released version when available
+bazel_dep(name = "rules_ml_toolchain")
+archive_override(
+    module_name = "rules_ml_toolchain",
+    integrity = "sha256-VuIdIxMiIjt8o9XWVUYUCScNI0/hkLEOXmKreEQOiKs=",
+    strip_prefix = "rules_ml_toolchain-32f682250b7dec0dcce6fcfcd1b945f07cee9cb2",
+    urls = ["https://github.com/google-ml-infra/rules_ml_toolchain/archive/32f682250b7dec0dcce6fcfcd1b945f07cee9cb2.tar.gz"],
+)
+
+# The ROCm/xla commit that JAX's MODULE.bazel pins (tests/test_bazel.py).
+XLA_COMMIT = "34f9aac6d4f8d7e11fc8d57c33b1b3a2ba1939fb"
+
+bazel_dep(name = "xla")
+archive_override(
+    module_name = "xla",
+    integrity = "sha256-HHalE1qhU1bej4JCSZl5Qa+eGmjLc+zH2QmFed1vJqA=",
+    strip_prefix = "xla-" + XLA_COMMIT,
+    urls = ["https://github.com/ROCm/xla/archive/%s.tar.gz" % XLA_COMMIT],
+)
+
+# flatbuffers transitively depends on aspect_rules_esbuild 0.21.0, which is incompatible with Bazel 9.
+# Pin to 0.25.1, the last Bazel 9-compatible release on aspect_rules_js 2.x (required by flatbuffers 25.9.23).
+# TODO: Remove this override once flatbuffers is upgraded to >= 25.12.19.
+single_version_override(
+    module_name = "aspect_rules_esbuild",
+    version = "0.25.1",
+)
+
+# Fix transitive dependency graph error breaking `bazel mod show_repo --all_repos`
+bazel_dep(name = "envoy_api", version = "0.0.0-20260130-84e8436")
+
+# Bazel applies overrides only from the root module: these are those of JAX's
+# MODULE.bazel, with copies of its patches.
+single_version_override(
+    module_name = "grpc",
+    patch_strip = 1,
+    patches = [
+        "//bazel/third_party/jax:grpc.patch",
+    ],
+    version = "1.83.0",
+)
+
+single_version_override(
+    module_name = "rules_python",
+    patch_strip = 1,
+    patches = [
+        "//bazel/third_party/jax:rules_python_whl_abi_tags.patch",
+        "//bazel/third_party/jax:rules_python_local_wheel.patch",
+        "//bazel/third_party/jax:rules_python_windows_long_paths.patch",
+    ],
+    version = "2.2.0",
+)
+
+single_version_override(
+    module_name = "protobuf",
+    patch_strip = 1,
+    patches = [
+        "//bazel/third_party/jax:protobuf_arena.patch",
+    ],
+    version = "35.1",
+)
+
+single_version_override(
+    module_name = "abseil-cpp",
+    patch_strip = 1,
+    patches = [
+        "//bazel/third_party/jax:btree.patch",
+        "//bazel/third_party/jax:raw_hash_set.patch",
+    ],
+    version = "20260526.0",
+)
+
+# What JAX's MODULE.bazel declares only when JAX is the root module.
+rocm = use_extension("@xla//third_party/extensions:rocm_configure.bzl", "rocm_configure_ext")
+use_repo(rocm, "config_rocm_hipcc", "local_config_rocm")
+
+# rules_ml_toolchain's own config_rocm_hipcc is a fixed ROCm tarball for tests;
+# point its ROCm toolchain at XLA's.
+rocm_hermetic = use_extension("@rules_ml_toolchain//extensions:rocm_hermetic_download.bzl", "rocm_hermetic_download_ext")
+override_repo(
+    rocm_hermetic,
+    config_rocm_hipcc = "config_rocm_hipcc",
+)
+
+# Shardy's MPMD package, from the Shardy that XLA builds jaxlib with.
+third_party = use_extension("@xla//third_party/extensions:third_party.bzl", "third_party_ext")
+use_repo(third_party, "shardy")
+
+shardy_mpmd = use_repo_rule("//bazel/third_party:shardy_mpmd.bzl", "shardy_mpmd")
+
+shardy_mpmd(
+    name = "shardy_mpmd",
+    jax_commit = JAX_COMMIT,
+    jax_file = "@jax_module//:LICENSE",
+    shardy_file = "@shardy//shardy/integrations/python/jax/mpmd/jaxlib:BUILD",
+    shardy_workspace = "@xla//third_party/shardy:workspace.bzl",
+    xla_commit = XLA_COMMIT,
+)
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+# JAX's Python code. The lock holds no jax or jaxlib wheel. The version is that of
+# the wheels built from source (.bazelrc); without it, JAX names itself after the
+# day it runs.
+http_archive(
+    name = "jax",
+    build_file = "//bazel/third_party:jax.BUILD",
+    patch_cmds = [
+        # JAX's own BUILD files would make its directories packages of their own.
+        "find jax \\( -name BUILD -o -name BUILD.bazel \\) -delete",
+        "sed -i '0,/^_release_version: str | None = None$/s//_release_version: str | None = \"0.12.2+jaxtitan\"/' jax/version.py",
+        # Libraries look for JAX by its package metadata, which a wheel has.
+        "mkdir jax-0.12.2+jaxtitan.dist-info",
+        "printf 'Metadata-Version: 2.1\\nName: jax\\nVersion: 0.12.2+jaxtitan\\n' > jax-0.12.2+jaxtitan.dist-info/METADATA",
+    ],
+    sha256 = JAX_SHA256,
+    strip_prefix = "jax-" + JAX_COMMIT,
+    urls = ["https://github.com/ROCm/jax/archive/%s.tar.gz" % JAX_COMMIT],
+)
+
+# MaxDiffusion at the PINNED_COMMIT of jax_titan/models/adapters/maxdiffusion.py,
+# to be changed together with it. Its own requirements are not installed: they
+# include PyTorch and TensorFlow.
+MAXDIFFUSION_COMMIT = "821afc364ac1889c1039112843f4f7a17c1bef7b"
+
+http_archive(
+    name = "maxdiffusion",
+    build_file = "//bazel/third_party:maxdiffusion.BUILD",
+    patch_args = ["-p1"],
+    patches = [
+        "//third_party/patches:maxdiffusion-flux1-guidance-embedding.patch",
+        "//third_party/patches:maxdiffusion-optional-torch.patch",
+    ],
+    sha256 = "6b49f2260e045ddf7d2192a3f28b3f939c03caffd6a89348f991a9235e93c96f",
+    strip_prefix = "maxdiffusion-" + MAXDIFFUSION_COMMIT,
+    urls = ["https://github.com/AI-Hypercomputer/maxdiffusion/archive/%s.tar.gz" % MAXDIFFUSION_COMMIT],
+)
+
+# AtomRL, from ROCm/ATOM at the ATOMRL_COMMIT of jax_titan/rl/atomrl_worker.py,
+# and Tunix at the TUNIX_COMMIT of jax_titan/rl/tunix_loss.py, both to be changed
+# together with them. Their own requirements are not installed: AtomRL's are in
+# the lock, and Tunix's pin a JAX below the one built here.
+ATOMRL_COMMIT = "f79ab0e0d9fce9b35ab8d3ce386647687df1dda5"
+
+http_archive(
+    name = "atomrl",
+    build_file = "//bazel/third_party:atomrl.BUILD",
+    sha256 = "5e32dc5100780ee6d0680d2de9c579b7394e69030c3b8c9765ca0d1503f88937",
+    strip_prefix = "ATOM-" + ATOMRL_COMMIT,
+    urls = ["https://github.com/ROCm/ATOM/archive/%s.tar.gz" % ATOMRL_COMMIT],
+)
+
+TUNIX_COMMIT = "edfb3fec0678ded22012e1b3aec58f1911ef0f54"
+
+http_archive(
+    name = "tunix",
+    build_file = "//bazel/third_party:tunix.BUILD",
+    sha256 = "14909ffd3af1aadd52b69ec8409bee009afdc5ec46da67ec9f3abfc4f9b15752",
+    strip_prefix = "tunix-" + TUNIX_COMMIT,
+    urls = ["https://github.com/google/tunix/archive/%s.tar.gz" % TUNIX_COMMIT],
+)
+
+# The ROCm of the gpu tests. --repo_env=ROCM_PATH=<dir> takes a local one, and
+# --repo_env=ROCM_DISTRO_URL= with ROCM_DISTRO_HASH= another tarball. The default
+# is what the plugin wheels are built with here. They hold no ROCm
+# libraries, and the RBE workers have no ROCm.
+rocm_hermetic_download = use_repo_rule(
+    "//bazel/third_party:rocm_download.bzl",
+    "rocm_hermetic_download",
+)
+
+rocm_hermetic_download(
+    name = "rocm_dist",
+    sha256 = "a95c72f0052168f2262365dff71c2259331721ad0a65da7957dc7d96ccb77021",
+    url = "https://stable.repo.amd.com/rocm/core/tarball/therock-dist-linux-multiarch-10.1.0.tar.gz",
+)

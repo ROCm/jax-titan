@@ -177,6 +177,8 @@ FLUX.1-dev's timestep embedding at the pinned commit.
 
 [docs/getting_started.md](docs/getting_started.md) covers the TheRock
 container, the from-source JAX build and the Python environment.
+[docs/bazel.md](docs/bazel.md) says how to run the tests with Bazel on a
+remote execution cluster.
 [docs/tools.md](docs/tools.md) lists the scripts, command-line tools and agent
 skills by the stage of a training job they serve.
 [docs/adding_a_model.md](docs/adding_a_model.md) says how a model is added,

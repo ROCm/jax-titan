@@ -6,6 +6,7 @@ marked `gpu(4)` four, and a test that needs more than N is skipped.
 """
 
 import os
+import re
 
 import pytest
 
@@ -21,6 +22,76 @@ def pytest_addoption(parser):
   parser.addoption(
       "--gpus", type=int, default=0,
       help="Run only the tests marked gpu that need at most this many GPUs, on ROCm.")
+  parser.addoption(
+      "--gpu-targets", default=None,
+      help="The GPU counts Bazel declares targets for, such as 1,2. A test that "
+      "needs another count is an error (tests/defs.bzl).")
+  parser.addoption(
+      "--fail-on-skip", action="store_true",
+      help="Fail a test that is skipped, unless --expected-skip names its reason. "
+      "Bazel passes it (tests/defs.bzl).")
+  parser.addoption(
+      "--expected-skip", action="append", default=[], metavar="REGEX",
+      help="With --fail-on-skip, a reason that may skip a test. Repeatable.")
+
+
+# The reason pytest_collection_modifyitems gives. Another target runs the test:
+# --gpu-targets makes sure that there is one.
+_NEEDS_MORE_GPUS = r"needs \d+ GPUs, --gpus=\d+$"
+
+
+def _fail_unexpected_skip(config, report):
+  """Turns a skip that nobody declared into a failure.
+
+  Tests skip themselves when a package is missing, so a dependency lost from a
+  Bazel target would otherwise pass as a green target that tests nothing.
+  """
+  # An expected failure (xfail) is reported as skipped too.
+  if not (config.getoption("--fail-on-skip") and report.skipped) or hasattr(report, "wasxfail"):
+    return
+  # (file, line, reason)
+  reason = report.longrepr[2] if isinstance(report.longrepr, tuple) else str(report.longrepr)
+  if any(re.search(r, reason) for r in [_NEEDS_MORE_GPUS, *config.getoption("--expected-skip")]):
+    return
+  report.outcome = "failed"
+  report.longrepr = (
+      f"{report.nodeid}: unexpected skip: {reason}\nAdd what is missing to the deps of the "
+      "file's target in tests/BUILD.bazel, or the reason to its expected_skips.")
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item):
+  report = yield
+  _fail_unexpected_skip(item.config, report)
+  return report
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector):
+  # A module that skips itself, with importorskip at its top, has no tests.
+  report = yield
+  _fail_unexpected_skip(collector.config, report)
+  return report
+
+
+def _gpus_needed(item):
+  """The GPUs the test's gpu marker asks for; 0 without the marker."""
+  marker = item.get_closest_marker("gpu")
+  return (marker.args[0] if marker.args else 1) if marker else 0
+
+
+def _check_gpu_targets(config, items):
+  """Fails when no Bazel target would run a test marked gpu."""
+  declared = config.getoption("--gpu-targets")
+  if declared is None:
+    return
+  have = {int(n) for n in declared.split(",") if n}
+  missing = [item for item in items if _gpus_needed(item) not in have | {0}]
+  if missing:
+    tags = ", ".join(sorted({f'"gpu:{_gpus_needed(item)}"' for item in missing}))
+    raise pytest.UsageError(
+        f"add the tags {tags} to the file's target in tests/BUILD.bazel, or these "
+        "tests never run:\n  " + "\n  ".join(item.nodeid for item in missing))
 
 
 def pytest_configure(config):
@@ -48,11 +119,11 @@ def pytest_configure(config):
 
 
 def pytest_collection_modifyitems(config, items):
+  _check_gpu_targets(config, items)
   gpus = config.getoption("--gpus")
   kept, dropped = [], []
   for item in items:
-    marker = item.get_closest_marker("gpu")
-    needs = (marker.args[0] if marker.args else 1) if marker else 0
+    needs = _gpus_needed(item)
     if bool(needs) != bool(gpus):
       dropped.append(item)
       continue

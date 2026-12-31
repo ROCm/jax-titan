@@ -15,11 +15,13 @@
 # The rdma weight sync (jax_titan.rl.atomrl_rdma) also needs PyTorch for ROCm on
 # this image's ROCm line, which is not here.
 
-# The image of CI's GPU job (.github/workflows/ci.yml).
+# The TheRock container of docs/getting_started.md.
 ARG BASE=ghcr.io/rocm/jax-base-ubu24.therock-10.1@sha256:9abb85fde7485b89db61f87d5f583bb1c3b980d479fff7d6d7ed988d652c57b3
 FROM ${BASE}
 
-# The release of scripts/publish_ci_wheels.sh that CI installs (WHEELS in ci.yml).
+# A release of scripts/publish_ci_wheels.sh, whose checksums are in
+# .github/ci-wheels.sha256. This image is the only thing that installs one: CI
+# builds its wheels from source (docs/ci.md).
 ARG WHEELS=jax-wheels-2026-12-29-bf8427a
 ARG REPOSITORY=ROCm/jax-titan
 # AtomRL's release image, the BASE of docker/atomrl-rollout.Dockerfile, runs Ray

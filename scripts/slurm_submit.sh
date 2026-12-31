@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Submits scripts/slurm_job.sh as a one-node Slurm batch job with 8 GPUs,
 # exclusive, logs in ${JAX_TITAN_ROOT}/logs/slurm/<JobID>.out and .err. Run on
-# the login node, after scripts/setup_sources.sh. Prints the JobID on the last
-# line.
+# the login node. Prints the JobID on the last line.
 #
 #   slurm_submit.sh [OPTIONS] [-- TRAINER FLAGS...]
 #
@@ -21,7 +20,7 @@
 #   JT_PARTITION, JT_QOS, JT_ACCOUNT, JT_TIME   defaults for the options above
 #   JT_GPU_REQUEST  how to ask for 8 GPUs (default: --gpus-per-node=8;
 #                   some clusters need --gres=gpu:8 or --gres=gpu:<type>:8)
-#   JT_SCRATCH, JT_IMAGE, TRAIN_TIMEOUT, BAZEL_CPUS, JAX_TITAN_ROOT   see slurm_job.sh
+#   JT_IMAGE, TRAIN_TIMEOUT, BAZEL_CPUS, JAX_TITAN_ROOT   see slurm_job.sh
 #   JT_SIGNAL       sends the batch shell SIGTERM before the time limit, so it
 #                   cleans up (default: --signal=B:TERM@120; set it empty when
 #                   sbatch does not support --signal)
@@ -63,10 +62,6 @@ while [[ $# -gt 0 ]]; do
 done
 JOB_ARGS+=("$@")
 
-for d in jax xla shardy; do
-  [[ -d $JAX_TITAN_ROOT/src/$d ]] || { echo "missing $JAX_TITAN_ROOT/src/$d: run scripts/setup_sources.sh first" >&2; exit 2; }
-done
-
 # shellcheck disable=SC2206  # JT_GPU_REQUEST, JT_SIGNAL and SBATCH_EXTRA are split into flags on purpose.
 ARGS=(-N1 --exclusive --parsable ${JT_GPU_REQUEST:---gpus-per-node=8}
   -J "$NAME" -t "$TIME" ${JT_SIGNAL-'--signal=B:TERM@120'})
@@ -82,7 +77,7 @@ mkdir -p "$LOGS"
 # Pass the job's settings in the command itself rather than relying on the
 # scheduler to export the submitting shell's environment.
 ENVS=(JAX_TITAN_ROOT="$JAX_TITAN_ROOT")
-for v in JT_SITE_ENV JT_IMAGE JT_SCRATCH TRAIN_TIMEOUT BAZEL_CPUS; do
+for v in JT_SITE_ENV JT_IMAGE TRAIN_TIMEOUT BAZEL_CPUS; do
   [[ -n ${!v:-} ]] && ENVS+=("$v=${!v}")
 done
 CMD=(sbatch "${ARGS[@]}" -o "$LOGS/%j.out" -e "$LOGS/%j.err"

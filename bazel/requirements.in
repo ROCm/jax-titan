@@ -1,0 +1,57 @@
+# What the Bazel tests install; bazel/update_lock.sh compiles it into
+# requirements_lock.txt at the versions of .github/ci-constraints.txt.
+# The dependencies of pyproject.toml and of its extras test, plots, maxtext,
+# maxdiffusion, transformers, diffusers, ideogram, command_a, mlperf and atomrl,
+# with what AtomRL requires.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+# MODULE.bazel builds jax, jaxlib, the ROCm wheels and Shardy's MPMD package from
+# source; update_lock.sh keeps jax and jaxlib out of the lock.
+
+# Source archives, at the revisions of pyproject.toml.
+flax @ https://github.com/google/flax/archive/b3243f77ac3bb4a83c490357ff8a6b0444836adb.tar.gz
+mlperf-logging @ https://github.com/mlcommons/logging/archive/refs/tags/6.1.0-rc2.tar.gz
+
+absl-py
+accelerate>=1.16,<2
+aqtp
+chex
+diffusers==0.43.0
+drjax>=0.2.1
+einops
+google-cloud-storage
+grain
+huggingface_hub
+immutabledict
+jaxtyping
+jinja2>=3.1.6
+matplotlib>=3.8
+maxtext==0.2.6
+numpy
+# AtomRL holds it below 2.4.
+omegaconf>=2.3,<2.4
+optax
+orbax-checkpoint
+pathwaysutils>=0.1.11
+pillow
+psutil
+pyarrow
+pydantic
+pytest
+pytest-split
+pyyaml
+qwix>=0.1.6
+# The version of AtomRL's image (docker/atomrl.Dockerfile).
+ray[default]==2.60.1
+requests
+scipy
+sentencepiece
+sympy
+tensorboardx
+tiktoken
+tokamax>=0.0.18,!=0.1.0
+tokenizers
+torch==2.10.0+cpu
+torchax==0.0.13
+transformers==5.23.0
+typing_extensions

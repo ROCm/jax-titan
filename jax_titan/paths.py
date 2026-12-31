@@ -1,6 +1,6 @@
 """Default locations, overridable with environment variables.
 
-`JAX_TITAN_ROOT` holds source worktrees, the Bazel output root, the venv, data,
+`JAX_TITAN_ROOT` holds source worktrees, the built wheels, the venv, data,
 caches and logs. It defaults to a `.jax_titan` directory next to this repository.
 """
 

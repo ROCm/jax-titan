@@ -1,30 +1,137 @@
 # Continuous integration
 
-What CI runs on every pull request and on `main`, how a test joins the CPU or
-the GPU job, how to run the same tests locally, and how to update the packages
-CI installs. The workflow is
-[.github/workflows/ci.yml](../.github/workflows/ci.yml).
+What CI runs, which tests need a GPU, how to run them locally, and how to update
+what CI installs. There are two workflows:
+[.github/workflows/jax_titan_ci.yml](../.github/workflows/jax_titan_ci.yml),
+which tests every pull request with Bazel, and
+[.github/workflows/jax_titan_nightly.yml](../.github/workflows/jax_titan_nightly.yml),
+which builds the wheels and tests them with pip and pytest, once a night and on
+a pull request that changes what it builds or installs.
 
-## The jobs
+## The pull request workflow
 
-The workflow `CI` runs on every pull request and on every push to `main`. A
-new push to a pull request cancels the run of the older one, and
-`gh workflow run ci.yml --ref BRANCH` starts a run by hand.
+The workflow `JAX-Titan CI` runs on every pull request and on every push to
+`main`, and `gh workflow run jax_titan_ci.yml --ref BRANCH` starts it by hand. A
+new push to a pull request cancels the run of the older one.
 
-| | CPU tests | AtomRL actor tests (CPU) | GPU tests (MI350) |
+It is one job, which runs `bazel test //tests/...` on the Buildbarn cluster
+([bazel.md](bazel.md)): every test, those on CPU and those on one and two GPUs.
+The self-hosted runner only drives Bazel. When the job fails, it uploads the logs
+of the tests. The build events are in the build portal alone: they hold the
+runner's environment variables, and anyone can download an artifact of this
+repository.
+
+**Forks.** A pull request from a fork is not tested: it would run on the
+self-hosted runner, with access to the cluster. Run its tests from a branch of
+this repository once its code has been reviewed.
+
+A pull request also runs the workflow `Security scan (PR)`, which this page does
+not cover.
+
+## The nightly workflow
+
+The pull request workflow runs the tests against JAX's and Shardy's Python
+sources inside Bazel and installs nothing, so nothing there runs the wheels
+themselves. The workflow `JAX-Titan nightly`
+([jax_titan_nightly.yml](../.github/workflows/jax_titan_nightly.yml)) does: it
+is the install of [getting_started.md](getting_started.md) in four jobs, which
+is what CI ran on every pull request before Bazel. It starts at 02:41 UTC, and
+`gh workflow run jax_titan_nightly.yml` starts it by hand.
+
+The job `Wheels` runs `scripts/build_jax_titan.sh` on the cluster and uploads
+its `${DIST}` as three artifacts, so that everything installed below is built
+here, not downloaded from a release or from a checkout of its own.
+[bazel.md](bazel.md#dependencies) has the diagram of where the versions come
+from and why they are written down once:
+
+| Artifact | What it holds | Who takes it |
+|---|---|---|
+| `wheels` | `jax`, `jaxlib`, `shardy_mpmd`, `maxdiffusion.tar.gz` and `tunix.tar.gz` | Every test job |
+| `rocm-wheels` | `jax_rocm10_plugin` and `jax_rocm10_pjrt` | The GPU job |
+| `atomrl` | `atomrl.tar.gz` | The AtomRL job |
+
+Three of the dependencies publish no wheel, so Bazel packs the tree it fetched and
+the jobs unpack that:
+
+- `//:maxdiffusion_tar` holds MaxDiffusion at `MAXDIFFUSION_COMMIT` with the
+  `maxdiffusion-*` patches applied. The jobs `pip install --no-deps -e` it,
+  since its own requirements name PyTorch and TensorFlow.
+- `//:tunix_tar` holds Tunix's `tunix/` package at `TUNIX_COMMIT`. The jobs
+  untar it straight into `site-packages` rather than installing it, because
+  Tunix's requirements pin JAX below the one built here, and
+  `jax_titan.rl.tunix_loss` needs its sources alone.
+  [docker/atomrl.Dockerfile](../docker/atomrl.Dockerfile) puts it on the path
+  the same way.
+- `//:atomrl_tar` holds AtomRL, its example configs and the `atom` package it
+  imports at `ATOMRL_COMMIT`. The AtomRL job puts it on `PYTHONPATH`.
+
+The `jax_titan` wheel of the build is not used: the jobs install this checkout
+with `pip install -e`, as CI did before.
+
+| | CPU tests | GPU tests (MI350) |
+|---|---|---|
+| Runner | Six of GitHub's `ubuntu-24.04`, each with a sixth of the tests | Self-hosted, with one gfx950 GPU, in the TheRock 10.1 container |
+| JAX | `jax`, `jaxlib` and `shardy_mpmd` of the `Wheels` job | The same, with that build's two ROCm wheels |
+| JAX-Titan | `pip install -e` with the extras `test,plots,maxtext,maxdiffusion,command_a,ideogram,mlperf` | `pip install -e` with `test,maxtext,maxdiffusion,transformers,diffusers,command_a`, so transformers and diffusers run through torchax on PyTorch's CPU build |
+| Command | `python -m pytest tests/`, in six groups of about equal time that pytest-split makes from [tests/cpu_test_durations.json](../tests/cpu_test_durations.json) | `python -m pytest tests/ --gpus=1` |
+
+The job `AtomRL actor tests (CPU)` is a third one, on one `ubuntu-24.04` runner. It
+installs the same wheels with the extras `test,maxtext,atomrl`, which bring
+PyTorch's CPU build and Ray, and runs `tests/test_rl_*.py`. It passes
+`--fail-on-skip`, so a test that skips for a missing package fails the job.
+
+The jobs take every other package at the version
+[.github/ci-constraints.txt](../.github/ci-constraints.txt) names, and install
+into a Python 3.12, which is what the wheels are built for: the CPU jobs take
+one from `actions/setup-python`, and the GPU job the container's, in a virtual
+environment made with `--system-site-packages`, since the container's ROCm is a
+set of Python packages.
+
+It also runs on a pull request that changes what it builds or installs, so that
+such a change is tested before it merges rather than a night later. Its `paths`
+are the files this run reads and the Bazel workflow does not: the workflow
+itself, `.github/ci-constraints.txt`, `pyproject.toml` and its extras,
+`BUILD.bazel`, `MODULE.bazel` and its lock, `.bazelrc`, `.bazelversion`,
+`scripts/build_jax_titan.sh`, `bazel/BUILD.bazel`,
+`bazel/build_jax_titan_wheel.py`, `bazel/platforms/`, `bazel/third_party/`,
+`third_party/patches/` and `jax_titan/BUILD.bazel`. A change to `tests/` or to
+the code of `jax_titan` does not start it, because the Bazel workflow runs the same tests on
+every pull request.
+
+**Forks.** The `Wheels` job needs the cluster, so it does not run for a pull
+request from a fork, and the test jobs are skipped with it.
+
+GitHub runs a scheduled workflow from the default branch only, and offers
+`workflow_dispatch` only for a file that is already on it. The workflow is in
+its own `paths`, so a change to it is run by the pull request that makes it.
+
+### What the nightly does not install
+
+A test target in [tests/BUILD.bazel](../tests/BUILD.bazel) names the package
+groups it needs, and the nightly installs the matching extras of
+`pyproject.toml`. The two lists do not agree everywhere, and where they do not
+the tests **skip rather than fail**, so the nightly stays green while covering
+less.
+
+Under Bazel this cannot happen: `--fail-on-skip` turns a skip nobody declared
+into a failure ([bazel.md](bazel.md#targets)). In the
+nightly only the AtomRL job passes that option, so the gaps below are held by
+this table alone. Check it before changing an extra above:
+
+| Not installed | Where | Tests that skip | Why not |
 |---|---|---|---|
-| Runner | Six of GitHub's `ubuntu-24.04`, with Python 3.12, each with a sixth of the tests | One of GitHub's `ubuntu-24.04`, with Python 3.12 | Self-hosted, with one gfx950 GPU, in the TheRock 10.1 container |
-| JAX | jax, jaxlib and Shardy's MPMD package, built from source | The same | The same, with the two ROCm plugin wheels of that build |
-| JAX-Titan | With MaxText and MaxDiffusion | With MaxText, PyTorch's CPU build, Ray, and AtomRL with the ATOM it imports, from ROCm/ATOM at `ATOMRL_COMMIT` | With MaxText, MaxDiffusion, and transformers and diffusers through torchax, with PyTorch's CPU build |
-| Command | `python -m pytest tests/`, with the flags of [the split](#the-split-of-the-cpu-tests) | `python -m pytest tests/test_rl_*.py` | `python -m pytest tests/ --gpus=1` |
-| Tests | Every test not marked `gpu`, on 8 CPU devices | The CPU tests of `jax_titan.rl`, with those that need AtomRL: the actor against AtomRL's trainer contract and setup checks, and the losses, packing, schedules and FP8 weight quantization against AtomRL's | The tests marked `gpu` that need one GPU |
-| Time | About 10 minutes | About 5 minutes | About 8 minutes |
+| `atomrl`, with PyTorch and Ray | CPU and GPU jobs | 88 cases of `tests/test_rl_*.py`, in the CPU job | The AtomRL job runs them, on one runner instead of six. |
+| `transformers` | CPU job | `test_transformers_adapter`, `test_qwen3`, `test_mlperf_training`, `test_command_a*` | Deliberate, and inherited from the pre-Bazel CI: PyTorch on six CPU runners, and these compare against a reference implementation the GPU job already runs. |
+| `diffusers` | CPU job | `test_flux`, `test_flux2_vae`, `test_counters`, `test_grad_norm` | The same. |
 
-The jobs test one stack: the wheels of one release, and every other package
-at the version [.github/ci-constraints.txt](../.github/ci-constraints.txt)
-names, but for the AtomRL job's omegaconf, which AtomRL holds below 2.4. A
-pull request also runs the workflow `Security scan (PR)`, which this page
-does not cover.
+`tunix` is the one that was fixed rather than written down: `jax_titan/rl/`
+imports it, and nothing outside the ATOM image used to install it, so every one
+of the 20 cases of `test_rl_tunix_loss.py` skipped in a pip environment.
+`//:tunix_tar` is why they no longer do.
+
+A skip is silent in a green run, so `addopts` in `pyproject.toml` carries
+`-rfEs`: every job's log ends with a line per skipped test and its reason. Read
+it before concluding that a green nightly ran what you changed.
 
 ## CPU tests and GPU tests
 
@@ -45,118 +152,81 @@ def test_on_4_gpus():
   ...
 ```
 
-The marker alone decides which job runs a test, so a new test needs no change
-to `ci.yml`. [tests/conftest.py](../tests/conftest.py) makes each pytest
-command run one kind:
+Bazel runs the two kinds as separate targets, which `tests/BUILD.bazel`
+declares: add the tag `gpu:N` when a file gets its first test for N GPUs
+([bazel.md](bazel.md#targets)). The file's CPU target fails until it is there. [tests/conftest.py](../tests/conftest.py) makes
+each pytest command run one kind:
 
 - **`python -m pytest tests/`** runs the CPU tests, with JAX on 8 CPU devices,
   and never a `gpu` test.
-- **`python -m pytest tests/ --gpus=N`** runs only the `gpu` tests, with JAX
-  on ROCm, and skips those that need more than N GPUs. When JAX sees fewer
-  than N GPUs, it stops with an error instead of running on CPU.
+- **`python -m pytest tests/ --gpus=N`** runs only the `gpu` tests, with JAX on
+  ROCm, and skips those that need more than N GPUs. When JAX sees fewer than N
+  GPUs, it stops with an error instead of running on CPU.
 
-### The split of the CPU tests
+## Running the tests locally
 
-On one runner the CPU tests take 30 to 55 minutes, most of it in a few dozen
-tests that train. The job `CPU tests` therefore runs six times side by side,
-as `CPU tests (1/6)` to `(6/6)`.
-[pytest-split](https://github.com/jerry-git/pytest-split) gives each a group
-of tests, chosen by the times in
-[tests/cpu_test_durations.json](../tests/cpu_test_durations.json) so that all
-take about as long. Every test runs in exactly one group.
+With access to the cluster, run them as CI does ([bazel.md](bazel.md)). Without
+it, the environment of [getting_started.md](getting_started.md) runs them with
+pytest:
 
-A new test needs no entry in that file: pytest-split counts it as an average
-test. When one group takes much longer than the others, measure all the tests
-again and commit the file:
+```bash
+python -m pytest tests/             # the CPU tests
+python -m pytest tests/ --gpus=1    # the GPU tests that need one GPU
+```
+
+pytest ends with a line for every skipped test and its reason.
+
+### The shards of the slow files
+
+Bazel runs a slow file's CPU tests in several shards.
+[pytest-split](https://github.com/jerry-git/pytest-split) makes them from the
+times in [tests/cpu_test_durations.json](../tests/cpu_test_durations.json); a
+test with no time counts as an average one. To measure all the tests again:
 
 ```bash
 python -m pytest tests/ --store-durations --clean-durations \
   --durations-path=tests/cpu_test_durations.json
 ```
 
-To run one group as CI does, copy the command of the step `Run tests` with the
-group's number. To change the number of groups, change it in the job's name,
-its `matrix` and `--splits`.
-
-## Running the tests locally
-
-The environment of [getting_started.md](getting_started.md) runs the same two
-commands:
-
-```bash
-python -m pytest tests/             # the CPU job's tests
-python -m pytest tests/ --gpus=1    # the GPU job's tests; needs a free GPU
-```
-
-When a test fails in CI and passes locally, two things can differ:
-
-- **Skipped tests.** The MaxText and MaxDiffusion tests are skipped where
-  those packages are not installed, and they run in CI, as do the tests that
-  need AtomRL and torch, in the AtomRL job alone. Ideogram 4's
-  comparisons with diffusers', transformers' and the Ideogram branch's models
-  and Command A+'s comparisons with transformers' model and processor are
-  skipped in CI: they are CPU tests, and the CPU job has neither `torch` nor
-  that branch. They run only where these are installed. pytest ends with a
-  line for every skipped test and its reason.
-- **Package versions.** The step `Show installed versions` of each job prints
-  every package it installed, to compare with `python -m pip freeze`.
-
-For the CPU job's exact packages, run its `run:` lines in a new Python 3.12
-environment, with `WHEELS` (the release's name), `GITHUB_REPOSITORY`
-(`ROCm/jax-titan`), `GITHUB_WORKSPACE` (the checkout) and `RUNNER_TEMP` (an
-empty directory) set.
-
 ## The packages CI installs
-
-Every package CI installs has its version fixed in the repository:
 
 | Package | Fixed by | To update |
 |---|---|---|
-| jax, jaxlib, the ROCm plugin wheels and Shardy's MPMD package | `WHEELS` in `ci.yml`, which names a release of this repository, and the checksums in `.github/ci-wheels.sha256` | Publish new wheels (below) |
-| MaxText | `maxtext==0.2.6` in the `maxtext` extra of `pyproject.toml` | Change the pin, and its line in the constraints file |
-| MaxDiffusion | `PINNED_COMMIT` in `jax_titan/models/adapters/maxdiffusion.py`, with `third_party/patches/maxdiffusion-*.patch` | Change the commit or the patches: every run applies them to a new checkout |
-| transformers, diffusers, torchax and PyTorch | The `transformers` and `diffusers` extras of `pyproject.toml` and their lines in the constraints file; PyTorch's CPU build comes from `download.pytorch.org/whl/cpu` | Change the pins, then compare the adapters with PyTorch again ([adapters/transformers.md](adapters/transformers.md)) |
-| AtomRL | `ATOMRL_COMMIT` in `jax_titan/rl/atomrl_worker.py`, a commit of ROCm/ATOM | Change the commit; the AtomRL job then tests the actor against that AtomRL |
-| Ray, accelerate and the AtomRL job's omegaconf | The AtomRL job's install line in `ci.yml`, as in `docker/atomrl.Dockerfile`: Ray at the version of AtomRL's image, the others in AtomRL's ranges | Change both files together |
-| Every other Python package | `.github/ci-constraints.txt` | Replace its lines, as its first lines say |
-| ROCm 10.1 and the rest of the GPU job's system | The digest of the container image in `ci.yml` | Change the digest |
-| GitHub Actions | Commit hashes in `ci.yml` | Dependabot opens the pull requests |
+| JAX: its Python code, `jaxlib` and the ROCm PJRT and plugin wheels | `JAX_COMMIT` and `JAX_SHA256` in `MODULE.bazel`, from whose source Bazel builds them | Change both, and copy JAX's overrides and their patches from that commit |
+| Shardy's MPMD package | The Shardy that XLA pins, through `bazel/third_party/shardy_mpmd.bzl` | Changes with the XLA commit |
+| MaxDiffusion | `MAXDIFFUSION_COMMIT` in `MODULE.bazel` and `PINNED_COMMIT` in `jax_titan/models/adapters/maxdiffusion.py`, with `third_party/patches/maxdiffusion-*.patch` | Change both commits together |
+| AtomRL and Tunix | `ATOMRL_COMMIT` and `TUNIX_COMMIT` in `MODULE.bazel` and in `jax_titan/rl/`; AtomRL's requirements are in the lock | Change both copies of a commit together |
+| Every other Python package | `bazel/requirements_lock.txt`, at the versions of [.github/ci-constraints.txt](../.github/ci-constraints.txt) | Edit the versions, then run `bazel/update_lock.sh` |
+| The ROCm of the wheel build and the GPU tests | `.bazelrc` and `MODULE.bazel`: 10.1.0 | Change the tarball and its checksum in both |
+| The container of the job and of the cluster's workers | `jax_titan_ci.yml` and `.bazelrc` | Change the digest in both |
+| GitHub Actions | Commit hashes in the workflows | Dependabot opens the pull requests |
+| The containers of the nightly's jobs | The digests in `jax_titan_nightly.yml`: the build image of `jax_titan_ci.yml` for `Wheels`, and TheRock for the GPU job | Change the digest |
 
 ### New wheels
 
-The wheels hold jaxlib with the patch of
-[third_party/patches](../third_party/patches), built at the revisions of
-`scripts/setup_sources.sh`. After a change to that patch or a revision, CI
-keeps testing the old build until `WHEELS` names a new one:
+Both workflows build JAX and Shardy's MPMD package from source, so a new commit
+or patch needs no new wheels for either. `docker/atomrl.Dockerfile` installs a
+release, and keeps installing the old one until it is replaced:
 
-1. Build the wheels with `scripts/build_jax_rocm.sh`
+1. Build the wheels with `scripts/build_jax_titan.sh`
    ([getting_started.md](getting_started.md#3-build)).
 2. Run `scripts/publish_ci_wheels.sh` on the host. It uploads the wheels as a
    draft release and writes their checksums to `.github/ci-wheels.sha256`.
 3. Review the draft, and publish it with the `gh release edit` command the
    script prints.
-4. Put the release's name into `WHEELS` in `ci.yml`, and commit it with the
-   checksum file.
+4. Put the release's name into `WHEELS` in `docker/atomrl.Dockerfile`, and
+   commit it with the checksum file.
 
 ## Pitfalls
 
-- **Old wheels.** A change to a jaxlib patch, or to a revision in
-  `scripts/setup_sources.sh`, passes CI untested until `WHEELS` names a build
-  that has it.
-- **A package without a line.** pip installs a package that
-  `.github/ci-constraints.txt` does not name at its newest version. Add its
-  line together with a new dependency.
-- **A new AtomRL.** CI tests the actor against the AtomRL of `ATOMRL_COMMIT`
-  alone. A change to AtomRL's trainer contract after it passes here untested
-  until the commit moves.
-- **One GPU.** The runner gives a job one GPU, so CI skips a test marked
-  `gpu(2)` or higher. Run it by hand on a node with that many GPUs, with
-  `--gpus=N`.
+- **Released wheels.** CI does not install them. The nightly builds its own
+  from the sources of the branch, so a release on the releases page can lag the
+  patches and pinned commits that CI tests.
+- **Versions written twice.** `tests/test_bazel.py` fails when `MODULE.bazel` and
+  the adapter name different MaxDiffusion, AtomRL or Tunix commits.
+- **GPUs.** CI has targets for the counts that `tests/BUILD.bazel` tags, so far
+  one and two GPUs. A test marked `gpu(4)` needs the tag `gpu:4`.
 - **No autotuning.** Unless `XLA_FLAGS` is set, `--gpus` makes XLA run
   hipBLASLt's first choice for every GEMM
-  (`--xla_gpu_autotune_level=0 --xla_gpu_enable_triton_gemm=false`). With
-  XLA's defaults, compiling makes the GPU tests several times slower.
-- **Forks.** The GPU job does not run for a pull request from a fork: the
-  self-hosted runner never runs a fork's code.
-- **Memory.** The CPU runner has 16 GB of memory, and the tests peak near
-  10 GB.
+  (`--xla_gpu_autotune_level=0 --xla_gpu_enable_triton_gemm=false`). With XLA's
+  defaults, compiling makes the GPU tests several times slower.

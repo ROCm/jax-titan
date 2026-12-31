@@ -266,6 +266,9 @@ def test_vllm_nccl_sends_out_of_jax_buffers_over_rccl():
   try:
     sender.connect()
     sender.send(TENSORS, 1)
+    # Before waiting for the receiver: it destroys its communicator, which
+    # returns only once the sender destroys its own.
+    sender.close()
     out, _ = receiver.communicate(timeout=300)
   finally:
     sender.close()

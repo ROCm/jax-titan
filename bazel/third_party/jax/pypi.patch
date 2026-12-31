@@ -1,0 +1,55 @@
+--- a/MODULE.bazel	2026-12-30 10:00:02.091988470 +0000
++++ b/MODULE.bazel	2026-12-30 10:00:45.949840982 +0000
+@@ -183,27 +183,13 @@
+ python.toolchain(python_version = "3.15")
+ 
+ ### Pypi
+-pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip", dev_dependency = True)
++pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
+ 
+ [pip.parse(
+-    download_only = True,
+-    experimental_index_url = "https://us-python.pkg.dev/ml-oss-artifacts-published/pypi-mirror/simple",
+     extra_hub_aliases = {
+         "numpy": ["numpy_headers"],
+     },
+     hub_name = "jax_pypi",
+-    local_wheels = {
+-        "jax": "dist/jax-*.whl",
+-        "jaxlib": "dist/jaxlib-*.whl",
+-        "jax-cuda12-pjrt": "dist/jax_cuda12_pjrt-*.whl",
+-        "jax-cuda12-plugin": "dist/jax_cuda12_plugin-*.whl",
+-        "jax-cuda13-pjrt": "dist/jax_cuda13_pjrt-*.whl",
+-        "jax-cuda13-plugin": "dist/jax_cuda13_plugin-*.whl",
+-        "libtpu": "dist/libtpu-*.whl",  # On CI, we use the downloaded nightly version of libtpu.
+-        "ml_dtypes": "dist/ml_dtypes-*.whl",
+-        "numpy": "dist/numpy-*.whl",  # On TSAN CI, we use a custom TSAN-instrumented NumPy wheel.
+-        "scipy": "dist/scipy-*.whl",
+-    },
+     python_version = python_version,
+     requirements_by_platform = {} if python_version in [
+         "3.12",
+@@ -222,22 +208,10 @@
+     whl_modifications = {
+         "//build:numpy.json": "numpy",  # @pypi_mods is defined in XLA's MODULE.bazel
+     },
+-) for python_version in [
+-    "3.12",
+-    "3.13",
+-    "3.14",
+-    "3.15",
+-]]
++) for python_version in ["3.12"]]
+ 
+ use_repo(pip, "pypi_mods", pypi = "jax_pypi")
+ 
+-# Override XLA's pypi installation to use the one defined by JAX.
+-# TODO: have a better way to unify the pypi installation.
+-override_repo(
+-    pip,
+-    xla_pypi = "pypi",
+-)
+-
+ ### Pybind
+ pybind11_internal_configure = use_extension(
+     "@pybind11_bazel//:internal_configure.bzl",

@@ -1,0 +1,282 @@
+load(":defs.bzl", "jax_titan_test")
+
+# "high_memory" runs a file's CPU tests in the GPU pool: the CPU workers give a
+# test 8 GiB of memory, and these took 7.7 to 13.4 GiB.
+
+jax_titan_test(
+    name = "test_adapter_training",
+    cpu_shards = 3,
+    deps = ["//bazel:maxdiffusion", "//bazel:maxtext"],
+)
+
+jax_titan_test(
+    name = "test_agent_skills",
+    data = ["//:agent_skills"],
+)
+
+jax_titan_test(
+    name = "test_bazel",
+    data = [
+        "BUILD.bazel",
+        "//:pinned_versions",
+    ] + glob(["test_*.py"]),
+)
+
+jax_titan_test(
+    name = "test_checkpoint",
+    cpu_shards = 6,
+    tags = ["high_memory"],
+)
+
+jax_titan_test(
+    name = "test_collectives",
+    data = ["//:docs_results"],
+)
+
+jax_titan_test(
+    name = "test_command_a",
+    cpu_shards = 2,
+    tags = ["gpu:1"],
+    helpers = ["command_a_checkpoint.py"],
+    deps = ["//bazel:command_a", "//bazel:transformers"],
+)
+
+jax_titan_test(
+    name = "test_command_a_generate",
+    helpers = ["command_a_checkpoint.py"],
+    deps = ["//bazel:command_a", "//bazel:transformers"],
+    # Compares with a published checkpoint, which CI does not have.
+    expected_skips = ["needs COMMAND_A_CHECKPOINT"],
+)
+
+jax_titan_test(
+    name = "test_command_a_training",
+    cpu_shards = 4,
+    helpers = ["command_a_checkpoint.py"],
+    deps = ["//bazel:command_a", "//bazel:transformers"],
+)
+
+jax_titan_test(
+    name = "test_compare",
+    tags = ["high_memory"],
+    deps = ["//bazel:plots"],
+)
+
+jax_titan_test(name = "test_counters")
+
+jax_titan_test(
+    name = "test_diffusers_adapter",
+    tags = ["gpu:1", "gpu:2"],
+    deps = ["//bazel:diffusers"],
+)
+
+jax_titan_test(
+    name = "test_flux",
+    tags = ["gpu:1", "gpu:2"],
+    deps = ["//bazel:diffusers"],
+)
+
+jax_titan_test(
+    name = "test_flux2_vae",
+    deps = ["//bazel:diffusers"],
+)
+
+jax_titan_test(name = "test_flydsl")
+
+jax_titan_test(
+    name = "test_gemms",
+    tags = ["high_memory"],
+)
+
+jax_titan_test(name = "test_grad_norm")
+
+jax_titan_test(name = "test_hipblaslt")
+
+jax_titan_test(
+    name = "test_ideogram",
+    cpu_shards = 3,
+    helpers = ["ideogram_checkpoint.py"],
+    deps = ["//bazel:diffusers", "//bazel:ideogram"],
+)
+
+jax_titan_test(
+    name = "test_ideogram_adapter",
+    deps = ["//bazel:maxdiffusion"],
+    # Every test: MAXDIFFUSION_COMMIT is not on MaxDiffusion's Ideogram branch.
+    expected_skips = ["Ideogram branch"],
+)
+
+jax_titan_test(
+    name = "test_ideogram_generate",
+    helpers = ["ideogram_checkpoint.py"],
+    deps = ["//bazel:ideogram"],
+)
+
+jax_titan_test(name = "test_losses")
+
+jax_titan_test(
+    name = "test_maxdiffusion_adapter",
+    tags = ["gpu:1", "gpu:2"],
+    deps = ["//bazel:maxdiffusion"],
+)
+
+jax_titan_test(
+    name = "test_maxtext_adapter",
+    tags = ["gpu:1", "gpu:2"],
+    deps = ["//bazel:maxtext"],
+)
+
+jax_titan_test(
+    name = "test_megatron_data",
+    tags = ["high_memory"],
+)
+
+jax_titan_test(
+    name = "test_metrics",
+    tags = ["high_memory"],
+    data = ["//:docs_results"],
+    deps = ["//bazel:plots"],
+)
+
+jax_titan_test(name = "test_mlperf_contract")
+
+jax_titan_test(
+    name = "test_mlperf_mllog",
+    tags = ["high_memory"],
+    data = ["//:docs_results"],
+    deps = ["//bazel:mlperf"],
+)
+
+jax_titan_test(
+    name = "test_mlperf_training",
+    cpu_shards = 4,
+    tags = ["high_memory"],
+    deps = ["//bazel:command_a", "//bazel:transformers"],
+)
+
+jax_titan_test(
+    name = "test_models",
+    deps = ["//bazel:maxtext", "//bazel:mlperf"],
+)
+
+jax_titan_test(
+    name = "test_mpmd_parity",
+    cpu_shards = 8,
+    tags = ["high_memory"],
+    data = ["//:examples"],
+)
+
+jax_titan_test(
+    name = "test_ops",
+    tags = [
+        "high_memory",
+        "gpu:1",
+    ],
+    # The providers of the third_party/ submodules and Transformer Engine, which
+    # Bazel does not build.
+    expected_skips = ["import .transformer_engine.", "import .jax_aiter."],
+)
+
+jax_titan_test(
+    name = "test_origami_bound",
+    # Not on PyPI.
+    expected_skips = ["import .origami."],
+)
+
+jax_titan_test(name = "test_parallelism")
+
+jax_titan_test(
+    name = "test_planning",
+    data = ["//:docs_results"],
+    deps = ["//bazel:maxtext"],
+)
+
+jax_titan_test(
+    name = "test_quantization",
+    tags = ["high_memory"],
+    deps = ["//bazel:maxtext"],
+)
+
+jax_titan_test(
+    name = "test_qwen3",
+    helpers = ["ideogram_checkpoint.py"],
+    deps = ["//bazel:ideogram", "//bazel:transformers"],
+)
+
+jax_titan_test(
+    name = "test_rl_atomrl_worker",
+    deps = ["//bazel:atomrl", "//bazel:maxtext", "//bazel:tunix"],
+)
+
+jax_titan_test(
+    name = "test_rl_fp8_rollout",
+    deps = ["//bazel:atomrl"],
+)
+
+jax_titan_test(
+    name = "test_rl_hf",
+    deps = ["//bazel:maxtext", "//bazel:transformers"],
+)
+
+jax_titan_test(
+    name = "test_rl_losses",
+    deps = ["//bazel:atomrl"],
+)
+
+jax_titan_test(
+    name = "test_rl_maxtext",
+    deps = ["//bazel:maxtext"],
+)
+
+jax_titan_test(
+    name = "test_rl_optim",
+    deps = ["//bazel:atomrl"],
+)
+
+jax_titan_test(
+    name = "test_rl_packing",
+    deps = ["//bazel:atomrl"],
+)
+
+jax_titan_test(name = "test_rl_policy")
+
+jax_titan_test(
+    name = "test_rl_qwen3",
+    deps = ["//bazel:maxtext", "//bazel:transformers"],
+)
+
+jax_titan_test(
+    name = "test_rl_sync",
+    tags = ["gpu:2"],
+    deps = ["//bazel:atomrl"],
+    # The CPU workers have no RCCL; test_rl_sync_gpu_2 uses it.
+    expected_skips = ["no RCCL or NCCL library"],
+)
+
+jax_titan_test(
+    name = "test_rl_tunix_loss",
+    helpers = ["test_rl_policy.py"],
+    deps = ["//bazel:atomrl", "//bazel:maxtext", "//bazel:tunix"],
+)
+
+jax_titan_test(name = "test_scaling")
+
+jax_titan_test(name = "test_sharding")
+
+jax_titan_test(
+    name = "test_tensilelite",
+    deps = ["@pypi//pyyaml"],
+)
+
+jax_titan_test(
+    name = "test_transformers_adapter",
+    tags = ["gpu:1", "gpu:2"],
+    deps = ["//bazel:transformers"],
+)
+
+jax_titan_test(name = "test_watchdog")
+
+jax_titan_test(
+    name = "test_weights",
+    deps = ["@pypi//safetensors"],
+)
