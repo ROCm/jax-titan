@@ -6,7 +6,6 @@ land upstream.
 | Patch | Applies to | Change | Upstream |
 |---|---|---|---|
 | `jaxlib-ifrt-ir-on-pjrt.patch` | jax-ml/jax | Compile IFRT IR MPMD programs on PJRT-backed IFRT clients | [jax-ml/jax#42394](https://github.com/jax-ml/jax/pull/42394), open |
-| `xla-socket-transfer-copy-on-enobufs.patch` | openxla/xla | Socket cross-host transfers (the CPU backend's) copy the rest of a message when a `MSG_ZEROCOPY` send fails with `ENOBUFS`, past `RLIMIT_MEMLOCK` or `net.core.optmem_max`, where they dropped it without an error and the receiver waited for ever | |
 | `maxdiffusion-optional-torch.patch` | AI-Hypercomputer/maxdiffusion | Import the PyTorch weight converter only when loading PyTorch weights, so Flax models import without PyTorch | |
 | `maxdiffusion-flux1-guidance-embedding.patch` | AI-Hypercomputer/maxdiffusion | FLUX.1 with guidance (FLUX.1-dev): project timestep and guidance to sinusoids once, as before the FLUX.2 Klein change `64450df4`, instead of twice | |
 
@@ -16,9 +15,8 @@ before it builds: after a patch changes, build JAX-AITER again. CI does not
 build JAX-AITER.
 
 The jaxlib patch applies to `JAX_COMMIT` of `MODULE.bazel`, on the branch
-`rocm-jaxlib-v0.12.2` of ROCm/jax, and the XLA patch to its `XLA_COMMIT`.
-Bazel applies all these patches to what it fetches, so CI tests a changed
-patch as it is.
+`rocm-jaxlib-v0.12.2` of ROCm/jax. Bazel applies all these patches to what it
+fetches, so CI tests a changed patch as it is.
 
 Patches that landed upstream and are gone from here, in the revisions JAX
 v0.12.2 pins for XLA and Shardy, and in the submodule's commit for JAX-AITER:
