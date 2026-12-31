@@ -4,7 +4,7 @@ RFC (https://github.com/ROCm/jax-titan/issues/79).
 
   python -m jax_titan.runtime.driver --run_dir=RUN --num_processes=2 \
       [--local_device_ids=0,1,2,3/4,5,6,7] [--transfers] [--max_restarts=1] \
-      [--deadline_startup_s=S ...] [--inject=KIND:RANK:STEP] -- TRAINER_FLAGS
+      [--deadline_startup_s=S ...] [--inject=KIND:RANK:STEP] [--agent=PATH] -- TRAINER_FLAGS
 
 An attempt starts every process of the run through a launcher, with a
 coordinator of its own and a checkpoint directory of its own,
@@ -20,6 +20,12 @@ misses a deadline, the driver revokes the attempt, stops every process of it,
 confirms that none is left, and starts the next attempt from the committed
 reference, at most --max_restarts times. It stops without a restart when it
 cannot confirm that the processes are gone, and when the user interrupts it.
+
+With --agent, each process runs under SeleneRT's agent (csrc/selene_rt,
+docs/selene_rt.md), which starts it in a process group of its own, enforces
+the deadlines on its host, stops it and what it left, and forwards its records
+with the agent's own. The driver then fails an attempt on an agent's fault as
+well.
 
 RUN/driver/decisions.jsonl is the ordered record of what the driver did, and
 RUN/driver/events.jsonl every record it accepted with the time it received it.
@@ -99,6 +105,7 @@ class Plan:
   max_restarts: int = 1
   keep: int = 2  # complete checkpoints of the active attempt to keep; 0 keeps every one
   deadlines: Deadlines = Deadlines()
+  agent: str | None = None  # the agent that each process runs under
 
   def digest(self) -> str:
     """The digest of what every attempt runs, which every record carries."""
@@ -123,6 +130,15 @@ def _environment() -> dict:
   return env
 
 
+class _Group(list):
+  """The processes of an attempt, and the process group of each one's trainer
+  that its agent reported."""
+
+  def __init__(self, processes):
+    super().__init__(processes)
+    self.trainers = {}
+
+
 class LocalLauncher:
   """Starts the processes of an attempt on this host, each in a process group
   of its own, and stops them by their groups."""
@@ -132,7 +148,7 @@ class LocalLauncher:
   def launch_group(self, commands, fds, logs, cwd=None):
     """Starts `commands`, process i inheriting the file descriptor fds[i] and
     writing its output to logs[i]."""
-    group = []
+    group = _Group([])
     for command, fd, log in zip(commands, fds, logs):
       with open(log, "ab") as out:
         group.append(subprocess.Popen(command, pass_fds=(fd,), start_new_session=True, cwd=cwd,
@@ -181,6 +197,46 @@ class LocalLauncher:
       pass
 
 
+class AgentLauncher(LocalLauncher):
+  """LocalLauncher for processes that each run under an agent, which starts its
+  trainer in a process group of its own and reports it: a drill's kill goes to
+  the trainer's group, and an attempt is empty once the agents' groups and the
+  trainers' are."""
+
+  def kill(self, group, rank: int) -> None:
+    pgid = group.trainers.get(rank)
+    if pgid is None:
+      super().kill(group, rank)
+      return
+    try:
+      os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+      pass
+
+  def cancel_group(self, group, grace_s: float) -> None:
+    """The agents stop their trainers within half of `grace_s`; what is left
+    gets SIGKILL after it."""
+    super().cancel_group(group, grace_s)
+    for pgid in group.trainers.values():
+      try:
+        os.killpg(pgid, signal.SIGKILL)
+      except ProcessLookupError:
+        pass
+
+  def confirm_empty(self, group) -> bool:
+    if not super().confirm_empty(group):
+      return False
+    for pgid in group.trainers.values():
+      try:
+        os.killpg(pgid, 0)
+        return False
+      except ProcessLookupError:
+        pass
+      except PermissionError:
+        return False
+    return True
+
+
 class _Rank:
   """What the driver knows of one process of the active attempt."""
 
@@ -189,6 +245,7 @@ class _Rank:
     self.sock = sock
     self.decoder = events_lib.Decoder()
     self.next_seq = 0
+    self.next_agent_seq = 0
     self.last_record = None
     self.first = {}  # kind -> receipt time of the first record of the kind
     self.restored = None
@@ -198,6 +255,8 @@ class _Rank:
     self.end_status = None
     self.exited = None  # the exit code
     self.exited_at = None
+    self.agent_fault = None  # why the agent stopped the process
+    self.agent_exit = None  # the payload of the agent's exited record
 
 
 class Driver:
@@ -211,7 +270,7 @@ class Driver:
                injection: Injection | None = None, python=sys.executable, tick_s: float = 0.2,
                grace_s: float = 10.0, cwd=None):
     self.plan = plan
-    self.launcher = launcher or LocalLauncher()
+    self.launcher = launcher or (AgentLauncher() if plan.agent else LocalLauncher())
     self.clock = clock
     self.store = store
     self.injection = injection
@@ -260,7 +319,7 @@ class Driver:
       own = [f"--num_processes={self.plan.num_processes}", f"--process_id={i}",
              f"--coordinator_address={self.launcher.host}:{port}",
              f"--run_id={self.plan.run_id}", f"--attempt={attempt}",
-             f"--plan_digest={self.digest}", f"--events=fd:{fd}",
+             f"--plan_digest={self.digest}",
              f"--checkpoint_dir={self.directory(attempt) / 'checkpoints'}",
              "--checkpoint_keep=0", f"--run_dir={self.plan.run_dir / 'trainer'}"]
       if self.plan.transfers:
@@ -271,7 +330,17 @@ class Driver:
         own += [f"--restore_from={restore['directory']}", f"--restore_step={restore['step']}"]
       if self._injects(attempt) and self.injection.kind == "after_ready":
         own.append(f"--pause_at_step={self.injection.step}")
-      out.append([self.python, "-m", "jax_titan.trainer.train", *self.plan.trainer_flags, *own])
+      trainer = [self.python, "-m", "jax_titan.trainer.train", *self.plan.trainer_flags, *own]
+      if not self.plan.agent:
+        out.append([*trainer, f"--events=fd:{fd}"])
+        continue
+      # The agent gives the trainer its own --events.
+      d = self.plan.deadlines
+      out.append([self.plan.agent, f"--status=fd:{fd}", f"--rank={i}",
+                  f"--run_id={self.plan.run_id}", f"--attempt={attempt}",
+                  f"--plan_digest={self.digest}", f"--startup_ms={int(d.startup_s * 1000)}",
+                  f"--step_ms={int(d.step_s * 1000)}", f"--drain_ms={int(d.drain_s * 1000)}",
+                  f"--grace_ms={int(self.grace_s * 500)}", "--", *trainer])
     return out
 
   def _injects(self, attempt: int) -> bool:
@@ -342,13 +411,20 @@ class Driver:
       return None
     if record["rank"] != rank.index:
       return f"process {rank.index} sent a record of process {record['rank']}"
-    if record["seq"] < rank.next_seq:
+    # An agent numbers its own records apart from the process's.
+    agent = record["kind"] in events_lib.AGENT_KINDS
+    expected = rank.next_agent_seq if agent else rank.next_seq
+    if record["seq"] < expected:
       return None
-    if record["seq"] > rank.next_seq:
-      return f"process {rank.index} skipped records {rank.next_seq} to {record['seq'] - 1}"
-    rank.next_seq += 1
+    if record["seq"] > expected:
+      sender = f"the agent of process {rank.index}" if agent else f"process {rank.index}"
+      return f"{sender} skipped records {expected} to {record['seq'] - 1}"
     now = self.clock()
-    rank.last_record = now
+    if agent:
+      rank.next_agent_seq += 1
+    else:
+      rank.next_seq += 1
+      rank.last_record = now
     rank.first.setdefault(record["kind"], now)
     first = self.timeline[-1]["first"].setdefault(record["kind"], {})
     first.setdefault(str(record["step"]), now)
@@ -368,6 +444,16 @@ class Driver:
       rank.paused = step
     elif kind == "end":
       rank.end_status = record["payload"].get("status")
+    elif kind == "supervising":
+      pgid = record["payload"].get("trainer_pgid")
+      if isinstance(pgid, int) and hasattr(self._group, "trainers"):
+        self._group.trainers[rank.index] = pgid
+    elif kind == "fault":
+      payload = record["payload"]
+      rank.agent_fault = (f"the agent of process {rank.index}: {payload.get('source')}: "
+                          f"{payload.get('why')}")
+    elif kind == "exited":
+      rank.agent_exit = record["payload"]
     return None
 
   def _publish(self) -> None:
@@ -441,16 +527,19 @@ class Driver:
   def _overdue(self) -> str | None:
     d, now = self.plan.deadlines, self.clock()
     launched = self.timeline[-1]["launched"]
+    # Agents enforce the same deadlines and need the grace period to report and
+    # stop their processes; the driver's own are then the backstop.
+    margin = self.grace_s if self.plan.agent else 0.0
     for rank in self._ranks:
       if rank.exited is not None:
         continue
       if rank.updates is None:
-        if now - launched > d.startup_s:
+        if now - launched > d.startup_s + margin:
           return f"process {rank.index} made no update within {d.startup_s:.0f} s of its launch"
       elif rank.end_status is not None:
-        if now - rank.last_record > d.drain_s:
+        if now - rank.last_record > d.drain_s + margin:
           return f"process {rank.index} has not exited {d.drain_s:.0f} s after its last record"
-      elif rank.paused is None and now - rank.last_record > d.step_s:
+      elif rank.paused is None and now - rank.last_record > d.step_s + margin:
         return f"process {rank.index} sent no record for {d.step_s:.0f} s"
     directory = self.directory(self.attempt) / "checkpoints"
     complete = set(self.store.complete_steps(directory)) if self._saving else set()
@@ -469,11 +558,16 @@ class Driver:
         self._events.flush()
         return self._fail("protocol", why)
     self._events.flush()
+    for rank in self._ranks:
+      if rank.agent_fault:
+        return self._fail("agent", rank.agent_fault)
     self._publish()
     if self.cancelled:
       self.revoked.add(self.attempt)
       self.launcher.cancel_group(self._group, self.grace_s)
-      self.decide("cancelled", empty=self.launcher.confirm_empty(self._group))
+      empty = self.launcher.confirm_empty(self._group)
+      self._drain()
+      self.decide("cancelled", empty=empty)
       return "cancelled"
     self._inject()
     why = self._exits()
@@ -500,8 +594,16 @@ class Driver:
     self.launcher.cancel_group(self._group, self.grace_s)
     empty = self.launcher.confirm_empty(self._group)
     self.timeline[-1]["fenced"] = self.clock()
+    self._drain()
     self.decide("fenced", empty=empty)
     return "failed" if empty else "unsafe"
+
+  def _drain(self) -> None:
+    """Reads what the stopped processes, or their agents, sent last."""
+    for rank in self._ranks:
+      if rank.sock.fileno() != -1:
+        self._read(rank)
+    self._events.flush()
 
   def _complete(self) -> str:
     self._publish()
@@ -609,6 +711,8 @@ def parse_args(argv=None):
   for name, default in dataclasses.asdict(Deadlines()).items():
     parser.add_argument(f"--deadline_{name}", type=float, default=default)
   parser.add_argument("--inject", default="", help=f"KIND:RANK:STEP, KIND one of {INJECTIONS}.")
+  parser.add_argument("--agent", default="",
+                      help="SeleneRT's agent (csrc/selene_rt), to run each process under.")
   args = parser.parse_args(argv[:cut])
   return args, argv[cut + 1:]
 
@@ -621,13 +725,17 @@ def main(argv=None) -> int:
   ids = tuple(args.local_device_ids.split("/")) if args.local_device_ids else None
   if ids and len(ids) != args.num_processes:
     raise SystemExit(f"--local_device_ids names {len(ids)} processes, not {args.num_processes}")
+  agent = os.path.abspath(args.agent) if args.agent else None
+  if agent and not os.access(agent, os.X_OK):
+    raise SystemExit(f"--agent={args.agent} is no executable")
   run_dir = pathlib.Path(args.run_dir).absolute()
   run_dir.mkdir(parents=True, exist_ok=True)
   plan = Plan(run_dir=run_dir, run_id=args.run_id or run_dir.name,
               num_processes=args.num_processes, trainer_flags=tuple(trainer_flags),
               local_device_ids=ids, transfers=args.transfers, max_restarts=args.max_restarts,
-              keep=args.keep, deadlines=Deadlines(**{k: getattr(args, f"deadline_{k}")
-                                                     for k in dataclasses.asdict(Deadlines())}))
+              keep=args.keep, agent=agent,
+              deadlines=Deadlines(**{k: getattr(args, f"deadline_{k}")
+                                     for k in dataclasses.asdict(Deadlines())}))
   driver = Driver(plan, injection=Injection.parse(args.inject) if args.inject else None,
                   grace_s=args.grace_s)
 

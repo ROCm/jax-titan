@@ -6,6 +6,10 @@
 # runner only drives Bazel. It must resolve
 # bb-rbe.amd.com and hold the client certificate of rocm_rbe_dev in /data. A
 # volume mounted at /bazel-repo-cache keeps Bazel's downloads between runs.
+#
+# The job `SeleneRT agent` checks the build contract of SeleneRT's agent
+# (docs/selene_rt.md) on a GitHub-hosted runner: every build profile with one
+# pinned Clang, the sanitizers' canaries and seeded fuzzing.
 
 name: JAX-Titan CI
 
@@ -57,11 +61,44 @@ jobs:
             --bes_keywords=jax_titan \
             --bes_keywords="${GITHUB_EVENT_NAME}" \
             -- \
-            //tests/...
+            //tests/... \
+            //csrc/selene_rt/...
       - name: Upload the test logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-logs
           path: bazel-testlogs/**/test.log
+          if-no-files-found: ignore
+
+  selene-rt-agent:
+    name: SeleneRT agent
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install Clang 18 and pytest
+        # Ubuntu 24.04's Clang, with its compiler-rt and llvm-symbolizer; the agent's
+        # Python tests need pytest alone.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 libclang-rt-18-dev llvm-18
+          python -m pip install -c .github/ci-constraints.txt pytest
+      - name: Check every build profile
+        # LLVM 18's sanitizers fail with the 32 bits of mmap randomization of the runner.
+        run: |
+          sudo sysctl -w vm.mmap_rnd_bits=28
+          CLANG=clang++-18 LLVM_SYMBOLIZER=/usr/lib/llvm-18/bin/llvm-symbolizer PYTHON=python \
+            OUT="$RUNNER_TEMP/selene_rt" FUZZ_SECONDS=120 scripts/selene_rt_check.sh
+      - name: Upload the logs, a fuzzer's reproducer and the toolchain record
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: selene-rt
+          path: ${{ runner.temp }}/selene_rt
           if-no-files-found: ignore

@@ -41,6 +41,14 @@ FIELDS = ("schema", "run_id", "attempt", "plan_digest", "rank", "seq", "phase", 
 #   end          the process leaves the loop: status, "completed" or the error
 KINDS = frozenset({"start", "initialized", "restored", "compiled", "step", "ready", "saving",
                    "paused", "end"})
+# What the agent (csrc/selene_rt) adds about the process it supervises, numbered
+# apart from the process's own records:
+#   supervising  it started the process: agent_pid, trainer_pid, trainer_pgid
+#   fault        it stops the process, which missed a deadline or broke the
+#                protocol: source, why
+#   exited       the process and all it started are gone, or the agent gave up:
+#                code, signal, started, terminated, empty, repeated
+AGENT_KINDS = frozenset({"supervising", "fault", "exited"})
 ROUTINE = frozenset({"step"})
 _LENGTH = struct.Struct(">I")
 
@@ -56,7 +64,7 @@ def check(record) -> dict:
                      f"{sorted(record) if isinstance(record, dict) else type(record).__name__}")
   if record["schema"] != SCHEMA:
     raise FrameError(f"schema {record['schema']!r}, and this reader takes {SCHEMA}")
-  if record["kind"] not in KINDS:
+  if record["kind"] not in KINDS | AGENT_KINDS:
     raise FrameError(f"no kind {record['kind']!r}")
   for name in ("attempt", "rank", "seq", "monotonic_ns", "wall_ns"):
     if not isinstance(record[name], int) or isinstance(record[name], bool) or record[name] < 0:
