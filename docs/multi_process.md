@@ -7,12 +7,15 @@ runtime lets each see every other's devices. A step without a pipeline is one
 `jax.jit` program over every device. A pipeline step is one Shardy MPMD
 program, an IFRT IR program that each process runs on its own devices, with
 the copies between device meshes going between processes where the meshes
-lie in different ones. This is the first step of
-[the SeleneRT RFC](https://github.com/ROCm/jax-titan/issues/79).
+lie in different ones. A driver runs the processes of a run as attempts and
+restarts them from the last committed checkpoint when one fails. These are the
+first steps of [the SeleneRT RFC](https://github.com/ROCm/jax-titan/issues/79).
 
 What has run: two processes on CPU, in every layout below, against a run of
 one process, and resumed from checkpoints in fresh processes
-(`tests/test_multiprocess.py`). Its `gpu(2)` tests, with one GPU per process,
+(`tests/test_multiprocess.py`); the driver's recovery drills, two processes on
+CPU that lose one and end with the losses of a run without a fault
+(`tests/test_recovery.py`). Their `gpu(2)` tests, with one GPU per process,
 passed on two MI355X GPUs of one host. No run has spanned two hosts yet.
 
 ## Running
@@ -108,7 +111,8 @@ processes; each process reads only the stages it holds. A step counts once
 every part of it is written: a run resumes from the latest such step, and the
 parts of later steps that a failure cut off are deleted before they are
 written again. A run of several processes keeps the latest two complete steps
-itself.
+itself, or every step with `--checkpoint_keep=0`, as under the driver, which
+deletes the ones a restart cannot need.
 
 `--save_params` writes the parameters from one process, so it takes one
 process; `--quantization=fp8_delayed`, which runs without a pipeline, saves
@@ -121,8 +125,72 @@ for `--heartbeat_timeout_s`. A process stuck in a collective keeps sending
 them, so `--step_timeout` (the step watchdog) and XLA's
 `--xla_gpu_execution_terminate_timeout` are what end a hung step. Restart all
 processes with the same flags: they resume from the latest complete step. The
-RFC's next steps add a driver that fences a failed attempt and restarts it
-from a committed checkpoint.
+driver does this itself.
+
+## Restarts: the driver
+
+`jax_titan.runtime.driver` starts every process of a run on its host, as an
+attempt, and restarts the run from its last committed checkpoint when a
+process fails:
+
+```bash
+python -m jax_titan.runtime.driver --run_dir=$RUN --num_processes=2 \
+  --local_device_ids=0,1,2,3/4,5,6,7 --max_restarts=2 -- \
+  --model=llama3.1-8b --pipeline_parallel=2 --data_parallel=4 --checkpoint_every=50 ...
+```
+
+The trainer's flags go after `--`; the driver sets each process's index,
+devices, coordinator, checkpoint directory and run directory itself and
+refuses them there. On CPU, `--transfers` gives each process a transfer
+address.
+
+- **Attempts.** Each attempt has a coordinator of its own and a checkpoint
+  directory of its own, `RUN/attempts/<k>/checkpoints`, and restores the
+  committed checkpoint, which may be another attempt's: the trainer reads it
+  through `--restore_from` and `--restore_step` and never writes there. All
+  attempts log to `RUN/trainer`, where `observability.ettr` reads them.
+- **Records.** Each process sends the driver its records over a socket it
+  inherits (`--events=fd:N`): it started, restored or initialized its state,
+  compiled, checked an update's status, has the state of an update ready on
+  its devices, saves a checkpoint, paused, ended. A record carries the run,
+  attempt, plan digest, process and a number without gaps, and the driver
+  fails the attempt on one from another plan, out of order or malformed. A
+  process never waits for the driver: routine records replace one another
+  while the socket is full (`jax_titan.runtime.events`).
+- **Commits.** The driver alone writes `RUN/committed.json`, the checkpoint a
+  restart restores, and replaces it whole. It moves it to each later step that
+  the active attempt has written completely, never back, and never for an
+  attempt it has revoked. It alone deletes checkpoints: once the active attempt
+  has published, all but its latest `--keep` complete steps, and every earlier
+  attempt's.
+- **Faults.** A process that exits before the run ends, breaks the protocol or
+  misses a deadline (`--deadline_startup_s`, `--deadline_step_s`,
+  `--deadline_save_s`, `--deadline_drain_s`) fails the attempt. The driver
+  revokes it, sends every process group SIGTERM and, after `--grace_s`, SIGKILL,
+  confirms that no process of the attempt is left, and starts the next attempt,
+  at most `--max_restarts` times. It stops without a restart when a process is
+  left, and when it is interrupted. JAX's preemption service catches SIGTERM,
+  so a trainer process ends at the SIGKILL.
+- **Drills.** `--inject=KIND:RANK:STEP` makes one fault in the first attempt:
+  `after_ready` pauses every process once the state after `STEP` updates is
+  ready and the checkpoints saved before it are written (the trainer's
+  `--pause_at_step`), and kills process `RANK`; `at_step`
+  kills it when it reports update `STEP`; `while_saving` kills it while the
+  checkpoint of `STEP` is written.
+
+The driver writes `RUN/driver/decisions.jsonl`, the ordered record of what it
+did (launch, publish, delete, inject, fault, fenced, complete), and
+`RUN/driver/events.jsonl`, every record it accepted with the time it got it.
+Each attempt's command lines and the reference it restored are in
+`RUN/attempts/<k>/manifest.json`, and its processes' output beside it. At the
+end, `RUN/driver/summary.json` has each recovery: the updates every process
+held ready at the fault (`held`) and had checked (`checked`), the step
+restored, the updates replayed (`held` minus it) and redone (`checked` minus
+it), and the seconds from the fault to the processes' end, the relaunch, the
+restore, the compiled step, the first update, the gap between updates and the
+first new commit. In the CPU drill of a toy model with the default grace
+period, the fault took 10 s to fence, all of it the grace period, and the next
+attempt made its first update 5 s later.
 
 ## Diagnosis
 
@@ -146,19 +214,31 @@ run without them.
 and C against a run of one process (B and C exactly, N within rounding), the
 checkpoints of B, C and one process resumed in fresh processes in B, in N and
 in one process, a step cut off in one stage, the RFC's test vector through
-`mpmd.jit` lane by lane in B and C, and the step status. Its `gpu(2)` tests run
-the trainer with one GPU per process, where the ROCm plugin makes the copies
-between processes:
+`mpmd.jit` lane by lane in B and C, and the step status.
+
+`tests/test_driver.py` checks the driver on its own, against processes,
+checkpoints and a clock it fakes: commits, retention, stale and broken
+records, every deadline, fencing, the restart budget, cancellation and the
+injections; and the records' wire format and sender. `tests/test_recovery.py`
+runs the driver with two trainer processes on CPU in B: a run without a fault,
+and drills that kill a process after a ready state, at an update and while it
+saves, each resumed exactly from the committed step.
+
+The `gpu(2)` tests of both files give each process one GPU, where the ROCm
+plugin makes the copies between processes. There the drill's losses agree with
+those of a run without a fault within 1e-6: XLA's GPU kernels differ between
+runs in the last bit, also before the fault.
 
 ```bash
-python -m pytest tests/test_multiprocess.py             # CPU
-python -m pytest tests/test_multiprocess.py --gpus=2    # two GPUs
+python -m pytest tests/test_multiprocess.py tests/test_driver.py tests/test_recovery.py
+python -m pytest tests/test_multiprocess.py tests/test_recovery.py --gpus=2
 ```
 
 ## Not yet
 
 - A run across hosts, over TCP or RDMA from the containers
-  ([multi-node notes](amd-jax-train-runbook/multi-node-notes.md)).
+  ([multi-node notes](amd-jax-train-runbook/multi-node-notes.md)); the driver
+  starts processes on its own host only.
 - A status replica on every device mesh from the compiled step, which would
   spare B its broadcast.
 - MPMD programs do not use JAX's compilation cache, so every process compiles

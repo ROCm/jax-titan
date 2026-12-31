@@ -26,7 +26,10 @@ links to the page that documents it.
    state is made ([pipelines.md](pipelines.md#running-a-pipeline)).
 4. **Run.** `python -m jax_titan.trainer.train` under `timeout`, with
    `--run_dir` so that the run is recorded
-   ([metrics.md](metrics.md#recording-a-run)).
+   ([metrics.md](metrics.md#recording-a-run)). `python -m jax_titan.runtime.driver`
+   runs it as several processes that restart from the last committed
+   checkpoint when one fails
+   ([multi_process.md](multi_process.md#restarts-the-driver)).
    On a Slurm cluster, `scripts/slurm_submit.sh` submits the run as an sbatch
    job that also starts the container and builds what is missing.
    `python -m jax_titan.models.ideogram.generate` draws pictures with
@@ -93,6 +96,12 @@ A test in `tests/` is a CPU test unless it is marked `gpu`, and each of the two
 pytest commands above runs one kind. CI runs both, the first on CPU runners,
 with and without AtomRL, and the second on one gfx950: [ci.md](ci.md) has the
 marker, the jobs and how to update the packages they install.
+
+### Several processes
+
+| Command | What it does |
+|---|---|
+| `runtime.driver --run_dir=RUN --num_processes=N -- TRAINER_FLAGS` | Runs the trainer as N processes on this host, as attempts of one run: commits each complete checkpoint, and when a process fails, stops every process of the attempt, confirms that none is left and restarts from the committed checkpoint. `--inject` makes the faults of the recovery drills; `RUN/driver` holds its decisions, the records it received and the recovery report ([multi_process.md](multi_process.md#restarts-the-driver)) |
 
 ### Checkpoints
 

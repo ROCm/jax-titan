@@ -118,7 +118,11 @@ and, on one host, `--local_device_ids` for its GPUs. Start them together, each
 with its own timeout; one that dies leaves the others in a collective until
 `--heartbeat_timeout_s` (100 s by default) or `--step_timeout` ends them, so
 stop every process of the run before cleaning up. Process 0 writes
-`train.jsonl`, the others `train.p<i>.jsonl`.
+`train.jsonl`, the others `train.p<i>.jsonl`. The driver starts them and
+restarts them from the last committed checkpoint when one fails, under a
+timeout of its own: `python -m jax_titan.runtime.driver --run_dir=$RUN
+--num_processes=2 --local_device_ids=0,1,2,3/4,5,6,7 -- TRAINER_FLAGS`;
+`$RUN/driver/summary.json` has the outcome and each recovery.
 
 Layout flags: the degrees multiply to the GPUs of the run, and FSDP takes
 what the others leave, so no flag is FSDP over all GPUs with no pipeline.
