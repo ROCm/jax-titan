@@ -402,13 +402,20 @@ class JaxActorWorker:
     rollout = _nested(self.config, "quantization", "rollout", default={}) or {}
     kept = (int(rollout.get("num_first_layers_in_bf16") or 0),
             int(rollout.get("num_last_layers_in_bf16") or 0)) if recipe else (0, 0)
+    mesh = jax.sharding.Mesh(np.asarray(devices), ("data",))
+    rows = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec("data"))
+
+    def constrain(h):
+      # The buckets' rows split over the devices; a call on fewer rows keeps its placement.
+      return jax.lax.with_sharding_constraint(h, rows) if h.shape[0] % len(devices) == 0 else h
+
     model = qwen3.Model(qwen3.config_from_hf(self._hf_config()),
-                        dtype=options.get("compute_dtype", "bfloat16"), unquantized_layers=kept)
+                        dtype=options.get("compute_dtype", "bfloat16"), unquantized_layers=kept,
+                        constrain=constrain if fsdp else None)
     policy = dataclasses.replace(
         backends, recipe=recipe, default_region=model.default_region if recipe else (),
         include=_entries(options.get("quantization_include")),
         exclude=_entries(options.get("quantization_exclude")))
-    mesh = jax.sharding.Mesh(np.asarray(devices), ("data",))
     shardings = model.shardings(mesh, fsdp=fsdp)
     if options.get("random_init"):
       params = model.init(int(policy_config.get("seed", 42)), shardings)

@@ -203,6 +203,28 @@ def params_from_hf(cfg: Qwen3Config, tensors: Mapping[str, np.ndarray],
   return params
 
 
+@jax.custom_vjp
+def _head(h: jax.Array, head: jax.Array) -> jax.Array:
+  """h [batch, seq, embed] times head [embed, vocab]: logits in fp32, whose
+  gradient goes back in h's dtype, as when logits in h's dtype are cast to fp32.
+  In fp32, it would make the two GEMMs of the backward fp32 ones, against the
+  whole vocabulary."""
+  return jnp.einsum("bse,ev->bsv", h, head, preferred_element_type=jnp.float32)
+
+
+def _head_fwd(h, head):
+  return _head(h, head), (h, head)
+
+
+def _head_bwd(residuals, g):
+  h, head = residuals
+  g = g.astype(h.dtype)
+  return jnp.einsum("bsv,ev->bse", g, head), jnp.einsum("bse,bsv->ev", h, g)
+
+
+_head.defvjp(_head_fwd, _head_bwd)
+
+
 def _rope_tables(cfg: Qwen3Config, positions: jax.Array) -> tuple[jax.Array, jax.Array]:
   """cos and sin [batch, seq, head_dim // 2] of each token's position, with
   Hugging Face's fp32 frequencies."""
@@ -237,7 +259,10 @@ class Model:
   `dtype` is the compute dtype that the fp32 parameters are cast to. The linear
   layers of the first and the last of `unquantized_layers` carry no name, so no
   recipe reaches them, as a quantized rollout keeps its first and last layers
-  in BF16.
+  in BF16. `constrain`, when given, places a sharding constraint on the
+  activations after the embedding and after each layer: under FSDP, without
+  it, they can take the sharding of the embedding table's features, and each
+  layer then moves activations between devices rather than gathering weights.
   """
 
   # The linear layers that a recipe of quantization covers unless told otherwise: all of them;
@@ -245,7 +270,7 @@ class Model:
   default_region = ("attn", "mlp")
 
   def __init__(self, config: Qwen3Config, *, dtype=jnp.bfloat16, remat: bool = True,
-               unquantized_layers: tuple[int, int] = (0, 0)):
+               unquantized_layers: tuple[int, int] = (0, 0), constrain: Callable | None = None):
     first, last = unquantized_layers
     if first < 0 or last < 0 or first + last > config.num_hidden_layers:
       raise ValueError(f"unquantized_layers {unquantized_layers}: a first and a last count of "
@@ -254,6 +279,7 @@ class Model:
     self.dtype = jnp.dtype(dtype)
     self.remat = remat
     self.unquantized_layers = (first, last)
+    self._constrain = constrain or (lambda h: h)
 
   def init(self, seed: int = 0, shardings=None) -> dict:
     """Random fp32 parameters, drawn on the devices with `shardings`."""
@@ -303,15 +329,14 @@ class Model:
     its segment, and its position is the one within its sequence.
     """
     cfg = self.config
-    h = params["embed"][tokens].astype(self.dtype)
+    h = self._constrain(params["embed"][tokens].astype(self.dtype))
     cos, sin = _rope_tables(cfg, positions)
     mask = (segments[:, :, None] == segments[:, None, :])[:, None]
     layers = jax.tree.map(lambda w: w.astype(self.dtype), params["layers"])
     h = self._layers(h, layers, mask, cos, sin)
     h = ops.rms_norm(h, params["final_norm"], cfg.rms_norm_eps)
     head = params["embed"].T if cfg.tie_word_embeddings else params["lm_head"]
-    return jnp.einsum("bse,ev->bsv", h, head.astype(self.dtype),
-                      preferred_element_type=jnp.float32), None
+    return _head(h, head.astype(self.dtype)), None
 
   def _layers(self, h, layers, mask, cos, sin):
     first, last = self.unquantized_layers
@@ -321,7 +346,7 @@ class Model:
         continue
 
       def body(h, p, named=named):
-        return _layer(self.config, h, p, mask, cos, sin, named), None
+        return self._constrain(_layer(self.config, h, p, mask, cos, sin, named)), None
 
       if self.remat:
         body = jax.checkpoint(body, policy=jax.checkpoint_policies.nothing_saveable)
