@@ -10,6 +10,15 @@ jax_titan_test(
 )
 
 jax_titan_test(
+    name = "test_agent",
+    data = ["//csrc/selene_rt:selene_rt_agent"],
+    helpers = [
+        "agent_binary.py",
+        "agent_trainer.py",
+    ],
+)
+
+jax_titan_test(
     name = "test_agent_skills",
     data = ["//:agent_skills"],
 )
@@ -221,7 +230,11 @@ jax_titan_test(
 jax_titan_test(
     name = "test_recovery",
     tags = ["gpu:2"],
-    helpers = ["processes.py"],
+    data = ["//csrc/selene_rt:selene_rt_agent"],
+    helpers = [
+        "agent_binary.py",
+        "processes.py",
+    ],
 )
 
 jax_titan_test(

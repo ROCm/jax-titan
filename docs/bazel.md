@@ -75,6 +75,14 @@ The `gpu:1` targets have the Bazel tag `gpu` and the others `multi_gpu`.
 `tests/test_bazel.py` fails when a test file has no entry there. Add the tag
 when a file gets its first test for that number of GPUs.
 
+`//csrc/selene_rt/...` holds SeleneRT's agent and its C++ unit tests, which
+the hermetic toolchain builds and the pull request workflow runs with the tests;
+`tests/test_agent.py` and `tests/test_recovery.py` take the agent from it. Its
+sanitizer and fuzzing builds take a pinned host Clang instead
+([selene_rt.md](selene_rt.md#build-contract)), in the workflow's job `SeleneRT
+agent`. `MODULE.bazel` declares `rules_cc` after `rules_ml_toolchain`: the host
+toolchain that `rules_cc` registers would otherwise come first.
+
 The targets run `python -m pytest` through `bazel/pytest_main.py`, with
 `tests/conftest.py` as usual. A test reads only the files its entry declares,
 and Bazel reuses its cached result while they and `jax_titan` are unchanged.

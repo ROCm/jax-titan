@@ -97,7 +97,7 @@ class FakeLauncher:
     self.killed = []
 
   def launch_group(self, commands, fds, logs, cwd=None):  # pylint: disable=unused-argument
-    group = [None] * len(commands)
+    group = driver_lib._Group([None] * len(commands))  # pylint: disable=protected-access
     self.attempts.append((commands, [socket.socket(fileno=os.dup(fd)) for fd in fds], group))
     return group
 
@@ -137,7 +137,7 @@ class FakeStore:
 class Run:
   """A driver of two processes against the fakes, with a clock the test moves."""
 
-  def __init__(self, tmp_path, **plan):
+  def __init__(self, tmp_path, grace_s=0.0, **plan):
     self.now = 0.0
     self.launcher, self.store = FakeLauncher(), FakeStore()
     self.injection = plan.pop("injection", None)
@@ -145,16 +145,16 @@ class Run:
                                 trainer_flags=("--steps=8",), **plan)
     self.driver = driver_lib.Driver(self.plan, self.launcher, clock=lambda: self.now,
                                     store=self.store, injection=self.injection, tick_s=0.01,
-                                    grace_s=0)
+                                    grace_s=grace_s)
     self.seq = {}
 
   def start(self, attempt):
     self.driver.start(attempt)
 
   def send(self, rank, kind, step=None, attempt=None, digest=None, seq=None, **payload):
-    """Sends a record from process `rank` of the active attempt; `attempt`, `digest` and
-    `seq` give the record other ones."""
-    key = (self.driver.attempt, rank)
+    """Sends a record from process `rank` of the active attempt, or from its agent for
+    the agent's kinds; `attempt`, `digest` and `seq` give the record other ones."""
+    key = (self.driver.attempt, rank, kind in events.AGENT_KINDS)
     record = {"schema": events.SCHEMA, "run_id": "run",
               "attempt": attempt or self.driver.attempt,
               "plan_digest": digest or self.driver.digest, "rank": rank,
@@ -395,6 +395,57 @@ def test_an_injection_kills_its_process_once_when_due(tmp_path, injection, play)
   assert run.launcher.killed == [injection.rank]
   run.start(2)
   assert not any(f.startswith("--pause_at_step") for f in run.launcher.attempts[1][0][0])
+
+
+AGENT = "/opt/selene_rt_agent"
+
+
+def test_under_agents_each_process_starts_through_its_agent(tmp_path):
+  run = Run(tmp_path, grace_s=10.0, agent=AGENT)
+  run.start(1)
+  command = run.launcher.attempts[0][0][1]
+  cut = command.index("--")
+  assert command[0] == AGENT and "--rank=1" in command[:cut] and "--grace_ms=5000" in command
+  assert any(f.startswith("--status=fd:") for f in command[:cut])
+  assert "--startup_ms=900000" in command and "--step_ms=600000" in command
+  assert command[cut + 1:cut + 4] == [run.driver.python, "-m", "jax_titan.trainer.train"]
+  assert "--process_id=1" in command[cut:] and not any(f.startswith("--events") for f in command)
+
+
+def test_an_agents_records_are_numbered_apart_and_its_fault_fails_the_attempt(tmp_path):
+  run = Run(tmp_path, agent=AGENT)
+  run.start(1)
+  run.send(1, "supervising", agent_pid=10, trainer_pid=4242, trainer_pgid=4242)
+  run.send(1, "start")
+  run.send(1, "initialized", 0)
+  assert run.tick() is None
+  assert run.launcher.attempts[0][2].trainers == {1: 4242}
+  run.send(1, "fault", 0, source="deadline", why="process 1 sent no record for 600000 ms")
+  assert run.tick(until=True) == "failed"
+  (fault,) = [d for d in run.decisions() if d["decision"] == "fault"]
+  assert fault["source"] == "agent"
+  assert fault["why"] == ("the agent of process 1: deadline: process 1 sent no record for "
+                          "600000 ms")
+
+
+def test_an_agent_that_skips_records_fails_the_attempt(tmp_path):
+  run = Run(tmp_path, agent=AGENT)
+  run.start(1)
+  run.send(0, "supervising", seq=1, trainer_pgid=7)
+  assert run.tick(until=True) == "failed"
+  (fault,) = [d for d in run.decisions() if d["decision"] == "fault"]
+  assert fault["source"] == "protocol" and "the agent of process 0 skipped records 0 to 0" in (
+      fault["why"])
+
+
+def test_under_agents_the_drivers_deadlines_wait_out_the_grace_period(tmp_path):
+  run = Run(tmp_path, grace_s=30.0, agent=AGENT)
+  run.start(1)
+  _wait(run, 925)
+  run.now += 6
+  assert run.tick(until=True) == "failed"
+  (fault,) = [d for d in run.decisions() if d["decision"] == "fault"]
+  assert fault["source"] == "deadline" and "made no update within 900 s" in fault["why"]
 
 
 def test_the_driver_refuses_the_flags_it_sets(tmp_path):

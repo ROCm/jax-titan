@@ -1,0 +1,64 @@
+# SeleneRT's agent (docs/selene_rt.md): a C++20 supervisor of one trainer
+# process, which jax_titan.runtime.driver starts with --agent. Bazel builds it
+# with the hermetic toolchain of .bazelrc, runs its unit tests, and gives the
+# agent to tests/test_agent.py and tests/test_recovery.py.
+#
+# The sanitizer, fuzzing and profiling builds (frame_fuzz.cpp, canary*.cpp and
+# fuzz_corpus/) take a pinned host Clang and its compiler-rt:
+# scripts/selene_rt_check.sh builds and runs them and records which runtimes
+# each used.
+
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+COPTS = [
+    "-Wall",
+    "-Wextra",
+]
+
+cc_library(
+    name = "selene_rt",
+    srcs = [
+        "agent.cpp",
+        "frame.cpp",
+        "json.cpp",
+        "record.cpp",
+        "supervisor.cpp",
+    ],
+    hdrs = [
+        "agent.h",
+        "frame.h",
+        "json.h",
+        "record.h",
+        "supervisor.h",
+    ],
+    copts = COPTS,
+)
+
+cc_binary(
+    name = "selene_rt_agent",
+    srcs = ["agent_main.cpp"],
+    copts = COPTS,
+    visibility = ["//tests:__pkg__"],
+    deps = [":selene_rt"],
+)
+
+# Static, as .bazelrc's -fvisibility=hidden leaves a shared library of :selene_rt
+# nothing to link against.
+[cc_test(
+    name = name,
+    srcs = [
+        name + ".cpp",
+        "test.h",
+        "test_main.cpp",
+    ],
+    copts = COPTS,
+    linkstatic = True,
+    deps = [":selene_rt"],
+) for name in [
+    "frame_test",
+    "json_test",
+    "record_test",
+    "supervisor_test",
+]]

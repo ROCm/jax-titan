@@ -1,8 +1,10 @@
 """The driver (jax_titan.runtime.driver) runs two trainer processes on CPU as a pipeline with each
 stage on a process of its own: a run without a fault, and recovery drills that kill a process
 after a state it reported ready, at an update and while a checkpoint is written. Each drill
-restarts from the committed checkpoint and ends with the losses of the run without a fault. On
-GPUs, the first drill with one GPU per process."""
+restarts from the committed checkpoint and ends with the losses of the run without a fault. The
+first drill also runs with each process under SeleneRT's agent, which also stops a process that
+misses its deadline. On GPUs, the first drill with one GPU per process, directly and under
+agents."""
 
 import json
 import pathlib
@@ -12,6 +14,7 @@ import sys
 import numpy as np
 import pytest
 
+import agent_binary
 import processes
 from jax_titan.observability import ettr
 from jax_titan.observability import records
@@ -28,28 +31,37 @@ FLAGS = [
 CPU = ["--transfers", "--", "--platform=cpu", "--data_parallel=4", *FLAGS]
 
 
-def _drive(run_dir: pathlib.Path, *flags: str) -> dict:
-  """Runs the driver; returns its summary, decisions and each attempt's losses."""
+def _drive(run_dir: pathlib.Path, *flags: str, code: int = 0) -> dict:
+  """Runs the driver, which must exit with `code`; returns its summary, its
+  decisions, the records it received and each attempt's losses."""
   result = subprocess.run(
       [sys.executable, "-m", "jax_titan.runtime.driver", f"--run_dir={run_dir}",
        "--num_processes=2", "--grace_s=2", "--deadline_startup_s=300", "--deadline_step_s=120",
        *flags],
       capture_output=True, text=True, check=False, cwd=REPO, env=processes.env(), timeout=900)
   outs = "\n".join(p.read_text()[-3000:] for p in sorted(run_dir.glob("attempts/*/process*.out")))
-  assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-3000:] + outs
-  decisions = [json.loads(line) for line in
-               (run_dir / "driver" / "decisions.jsonl").read_text().splitlines()]
+  assert result.returncode == code, result.stdout[-2000:] + result.stderr[-3000:] + outs
+  driver = run_dir / "driver"
+  decisions = [json.loads(line) for line in (driver / "decisions.jsonl").read_text().splitlines()]
+  received = [json.loads(line) for line in (driver / "events.jsonl").read_text().splitlines()]
   losses = []
   for log in ("train.jsonl", "train.p1.jsonl"):
-    attempts = records.attempts(records.read(run_dir / "trainer" / log))
-    losses.append([{r["step"]: r["loss"] for r in records.steps(a)} for a in attempts])
-  assert losses[0] == losses[1]
-  summary = json.loads((run_dir / "driver" / "summary.json").read_text())
-  return {"summary": summary, "decisions": decisions, "losses": losses[0]}
+    if (run_dir / "trainer" / log).exists():
+      attempts = records.attempts(records.read(run_dir / "trainer" / log))
+      losses.append([{r["step"]: r["loss"] for r in records.steps(a)} for a in attempts])
+  assert all(attempt == losses[0] for attempt in losses)
+  summary = json.loads((driver / "summary.json").read_text())
+  return {"summary": summary, "decisions": decisions, "received": received,
+          "losses": losses[0] if losses else []}
 
 
 def _published(decisions) -> list[tuple[int, int]]:
   return [(d["attempt"], d["step"]) for d in decisions if d["decision"] == "publish"]
+
+
+@pytest.fixture(scope="module")
+def agent(tmp_path_factory) -> str:
+  return agent_binary.path(tmp_path_factory.mktemp("agent"))
 
 
 @pytest.fixture(scope="module")
@@ -119,11 +131,38 @@ def test_a_process_lost_while_saving_is_never_restored_from_that_step(tmp_path, 
   _check_drill(clean[1], run, restored=restored)
 
 
+def test_the_drill_under_agents(tmp_path, clean, agent):
+  run = _drive(tmp_path, f"--agent={agent}", "--inject=after_ready:1:5", *CPU)
+  _check_drill(clean[1], run, restored=4)
+  (recovery,) = run["summary"]["recoveries"]
+  assert (recovery["held"], recovery["restored"], recovery["replayed"]) == (5, 4, 1)
+  supervised = {(r["attempt"], r["rank"]) for r in run["received"] if r["kind"] == "supervising"}
+  exits = {(r["attempt"], r["rank"]): r["payload"] for r in run["received"]
+           if r["kind"] == "exited"}
+  assert supervised == set(exits) == {(1, 0), (1, 1), (2, 0), (2, 1)}
+  # The drill killed process 1's trainer; the driver stopped process 0's through its agent.
+  assert exits[(1, 1)]["signal"] == 9 and exits[(1, 0)]["terminated"]
+  assert exits[(2, 0)]["code"] == exits[(2, 1)]["code"] == 0
+  assert all(e["empty"] for e in exits.values())
+
+
+def test_an_agent_stops_a_process_that_misses_its_deadline(tmp_path, agent):
+  run = _drive(tmp_path, f"--agent={agent}", "--deadline_startup_s=1", "--max_restarts=0", *CPU,
+               code=1)
+  assert run["summary"]["outcome"] == "failed"
+  (fault,) = [d for d in run["decisions"] if d["decision"] == "fault"]
+  assert fault["source"] == "agent"
+  assert "deadline: process" in fault["why"] and "made no update within 1000 ms" in fault["why"]
+  assert [d["empty"] for d in run["decisions"] if d["decision"] == "fenced"] == [True]
+
+
 @pytest.mark.gpu(2)
-def test_a_lost_gpu_process_resumes_from_the_committed_step(tmp_path):
+@pytest.mark.parametrize("under", ["direct", "agent"])
+def test_a_lost_gpu_process_resumes_from_the_committed_step(tmp_path, agent, under):
   """Each process drives one GPU, and the ROCm plugin makes the copies between them."""
   run_dir = tmp_path / "drill"
-  run = _drive(run_dir, "--local_device_ids=0/1", "--inject=after_ready:1:5", "--", *FLAGS)
+  arm = [f"--agent={agent}"] if under == "agent" else []
+  run = _drive(run_dir, *arm, "--local_device_ids=0/1", "--inject=after_ready:1:5", "--", *FLAGS)
   (recovery,) = run["summary"]["recoveries"]
   assert (recovery["held"], recovery["restored"], recovery["replayed"]) == (5, 4, 1)
   first, second = run["losses"]

@@ -194,7 +194,10 @@ for a later comparison: do not import from it or edit it.
   Under the driver (`runtime/driver.py`), the driver alone writes
   `committed.json` and deletes checkpoints; the trainer reports through
   `events.Sender`, which never blocks, so the training loop never waits on the
-  driver.
+  driver. `csrc/selene_rt` is the repository's native code, SeleneRT's agent
+  (docs/selene_rt.md): C++20, one thread and one event loop, no JAX; keep its
+  record checks the same as `events.check`, and build it with Bazel or
+  `scripts/selene_rt_check.sh`.
 
 ## Testing Rules
 
@@ -230,6 +233,10 @@ for a later comparison: do not import from it or edit it.
   with two trainer processes, which must end with the losses of a run without
   a fault. Run both after changing the driver, the records, commits, or the
   trainer's restore, save or reports.
+- After changing `csrc/selene_rt` or `jax_titan/runtime/events.py`, run
+  `scripts/selene_rt_check.sh`: the agent's unit tests and
+  `tests/test_agent.py` in every build profile, the sanitizers' canaries and
+  the fuzzer.
 - `tests/test_maxtext_adapter.py` checks the whole model against MaxText's
   own loss function, FSDP against data parallelism, and `models/llama.py`
   against the whole model from the same weights, on GPUs (`--gpus=2`; skipped

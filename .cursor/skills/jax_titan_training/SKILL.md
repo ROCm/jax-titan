@@ -122,7 +122,8 @@ stop every process of the run before cleaning up. Process 0 writes
 restarts them from the last committed checkpoint when one fails, under a
 timeout of its own: `python -m jax_titan.runtime.driver --run_dir=$RUN
 --num_processes=2 --local_device_ids=0,1,2,3/4,5,6,7 -- TRAINER_FLAGS`;
-`$RUN/driver/summary.json` has the outcome and each recovery.
+`$RUN/driver/summary.json` has the outcome and each recovery. `--agent=PATH`
+runs each process under SeleneRT's agent (docs/selene_rt.md).
 
 Layout flags: the degrees multiply to the GPUs of the run, and FSDP takes
 what the others leave, so no flag is FSDP over all GPUs with no pipeline.

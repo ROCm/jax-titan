@@ -61,6 +61,7 @@ processes. The others need the container's TheRock libraries.
 | `preflight_dev.sh` | host | Reads only: free space on each filesystem, each GPU's load and the users holding it, the top users by disk and the largest containers. Exits 1 when a process holds a GPU, a GPU is busy, or a filesystem is below 10% free. `--top N` sets the list length; `--no-docker` skips container sizes |
 | `perf_capture.sh PID OUT` | host | Captures Linux perf on one live process of a run for a bounded window: counters, cycle samples with call stacks and their report, and with `--sched` the scheduler's view. Takes the host PID of a process in a container; needs perf events that the host permits ([multi_process.md](multi_process.md#diagnosis)) |
 | `rocprof_run.sh OUT -- COMMAND` | container | Runs one process of a run under rocprofv3, with GPU kernels, memory copies, RCCL calls and ROCTx markers traced into OUT, in a run of its own ([multi_process.md](multi_process.md#diagnosis)) |
+| `selene_rt_check.sh [PROFILE...]` | host or container | Builds SeleneRT's agent with one pinned Clang in each build profile (plain, ASan and UBSan, TSan, libFuzzer, profiling), runs its tests in each, proves that each sanitizer reports a planted fault, fuzzes its stream reader, and records the toolchain and runtimes each build used ([selene_rt.md](selene_rt.md#build-contract)) |
 | `cleanup_after_train.sh` | host or container | Prints what it would do: stop your JAX-Titan processes, wait until they release the GPUs, and remove your stale `/dev/shm/nccl-*` segments, the Orbax checkpoints named with `--checkpoint`, and your GPU core dumps. `--yes` applies it |
 | `bench_collectives.sh` | container | Measures RCCL (and MORI-EP when installed) time and bus bandwidth by message size on this node, for the planner. Needs free GPUs ([planning.md](planning.md#collectives-rccl-and-mori)) |
 | `build_hipblaslt_sweep.sh` | container | Builds `hipblaslt_sweep`, which lists, screens, times and validates hipBLASLt solutions for one problem, into `${JAX_TITAN_ROOT}/bin` ([gemm_tuning.md](gemm_tuning.md)) |
@@ -101,7 +102,7 @@ marker, the jobs and how to update the packages they install.
 
 | Command | What it does |
 |---|---|
-| `runtime.driver --run_dir=RUN --num_processes=N -- TRAINER_FLAGS` | Runs the trainer as N processes on this host, as attempts of one run: commits each complete checkpoint, and when a process fails, stops every process of the attempt, confirms that none is left and restarts from the committed checkpoint. `--inject` makes the faults of the recovery drills; `RUN/driver` holds its decisions, the records it received and the recovery report ([multi_process.md](multi_process.md#restarts-the-driver)) |
+| `runtime.driver --run_dir=RUN --num_processes=N -- TRAINER_FLAGS` | Runs the trainer as N processes on this host, as attempts of one run: commits each complete checkpoint, and when a process fails, stops every process of the attempt, confirms that none is left and restarts from the committed checkpoint. `--inject` makes the faults of the recovery drills, `--agent` runs each process under SeleneRT's agent ([selene_rt.md](selene_rt.md)); `RUN/driver` holds its decisions, the records it received and the recovery report ([multi_process.md](multi_process.md#restarts-the-driver)) |
 
 ### Checkpoints
 

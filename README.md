@@ -36,7 +36,8 @@ This is the target design; [What works](#what-works) lists what runs today.
   a pipeline, and as a pipeline whose stages lie in different processes, with
   checkpoints that resume in any layout of the same stages; and a driver that
   restarts the processes from the last committed checkpoint when one fails
-  (`python -m jax_titan.runtime.driver`). Run with two processes on CPU; not
+  (`python -m jax_titan.runtime.driver`), optionally each under a native agent
+  ([docs/selene_rt.md](docs/selene_rt.md)). Run with two processes on CPU; not
   yet across hosts.
 - Llama 3 models using MaxText's `llama3.1-8b` configuration, WikiText-103
   with the Llama 3 tokenizer, and throughput and MFU reporting.
@@ -212,6 +213,7 @@ JAX-Titan on AMD's SPUR cluster.
 | `jax_titan/data` | Llama 3's tokenizer and a published model's, and pretokenized text sampling; Megatron's indexed datasets in Megatron-core's sample order; the cache of Ideogram 4's image tokens and text features; Command A+'s chat template, tokenizer and image tiles, and its cache of conversations |
 | `jax_titan/trainer` | Training entry point (`python -m jax_titan.trainer.train`) and Orbax checkpoints |
 | `jax_titan/runtime` | The trainer as several JAX processes: the distributed runtime and the processes' agreement, the devices of each device mesh, the step status read on every process, the records the processes send, the committed checkpoint, and the driver that restarts them |
+| `csrc/selene_rt` | SeleneRT's agent: a C++20 supervisor of one trainer process for the driver, with its unit tests, fuzz harness and sanitizer canaries |
 | `jax_titan/observability` | Run records, metrics, figures, comparisons of runs, ETTR, ceilings, FLOPs model and per-GPU busy and idle time from profiler traces |
 | `jax_titan/planning` | Training budget planner and performance model: model shapes, GPU specs, memory, RCCL and MORI collectives, step time, time left |
 | `jax_titan/tuning` | hipBLASLt kernel selection for the GEMMs a program runs on ROCm: capture, sweep, override file and its checks; new kernels with TensileLite |
