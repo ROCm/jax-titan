@@ -8,8 +8,10 @@ runtime lets each see every other's devices. A step without a pipeline is one
 program, an IFRT IR program that each process runs on its own devices, with
 the copies between device meshes going between processes where the meshes
 lie in different ones. A driver runs the processes of a run as attempts and
-restarts them from the last committed checkpoint when one fails. These are the
-first steps of [the SeleneRT RFC](https://github.com/ROCm/jax-titan/issues/79).
+restarts them from the last committed checkpoint when one fails, optionally
+with each process under SeleneRT's native agent ([selene_rt.md](selene_rt.md)).
+These are the first steps of
+[the SeleneRT RFC](https://github.com/ROCm/jax-titan/issues/79).
 
 What has run: two processes on CPU, in every layout below, against a run of
 one process, and resumed from checkpoints in fresh processes
@@ -171,6 +173,9 @@ address.
   at most `--max_restarts` times. It stops without a restart when a process is
   left, and when it is interrupted. JAX's preemption service catches SIGTERM,
   so a trainer process ends at the SIGKILL.
+- **Agents.** `--agent=PATH` runs each process under SeleneRT's agent, which
+  enforces the deadlines on the process's host, stops the process and what it
+  left, and reports its own faults ([selene_rt.md](selene_rt.md)).
 - **Drills.** `--inject=KIND:RANK:STEP` makes one fault in the first attempt:
   `after_ready` pauses every process once the state after `STEP` updates is
   ready and the checkpoints saved before it are written (the trainer's
@@ -222,7 +227,9 @@ records, every deadline, fencing, the restart budget, cancellation and the
 injections; and the records' wire format and sender. `tests/test_recovery.py`
 runs the driver with two trainer processes on CPU in B: a run without a fault,
 and drills that kill a process after a ready state, at an update and while it
-saves, each resumed exactly from the committed step.
+saves, each resumed exactly from the committed step; the first also under
+agents, and an agent that stops a process for its deadline.
+`tests/test_agent.py` tests the agent itself.
 
 The `gpu(2)` tests of both files give each process one GPU, where the ROCm
 plugin makes the copies between processes. There the drill's losses agree with
@@ -230,7 +237,8 @@ those of a run without a fault within 1e-6: XLA's GPU kernels differ between
 runs in the last bit, also before the fault.
 
 ```bash
-python -m pytest tests/test_multiprocess.py tests/test_driver.py tests/test_recovery.py
+python -m pytest tests/test_multiprocess.py tests/test_driver.py tests/test_recovery.py \
+  tests/test_agent.py
 python -m pytest tests/test_multiprocess.py tests/test_recovery.py --gpus=2
 ```
 
