@@ -189,6 +189,7 @@ def test_native_attention_takes_a_mask():
   mask = (segment[:, :, None] == segment[:, None, :])[:, None]
   y = ops.attention(jnp.asarray(q), jnp.asarray(k), jnp.asarray(v), causal=False, mask=mask)
   logits = np.where(mask, np.einsum("bqhd,bkhd->bhqk", q, k) * 0.5, -np.inf)
+  # pylint: disable-next=unexpected-keyword-arg
   weights = np.exp(logits - logits.max(axis=-1, keepdims=True))
   weights /= weights.sum(axis=-1, keepdims=True)
   np.testing.assert_allclose(y, np.einsum("bhqk,bkhd->bqhd", weights, v), rtol=1e-5, atol=1e-5)

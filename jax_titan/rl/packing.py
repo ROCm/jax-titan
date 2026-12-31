@@ -129,7 +129,7 @@ def pack(input_ids: np.ndarray, attention_mask: np.ndarray, buckets: Sequence[Bu
   hold at most `budget` real tokens (or one sequence, if longer) and that fit a
   bucket, each packed into the smallest bucket that holds it."""
   input_ids = np.asarray(input_ids)
-  batch, width = input_ids.shape
+  batch, _ = input_ids.shape
   lengths = sequence_lengths(attention_mask)
   buckets = sorted(buckets, key=lambda b: (b.tokens, b.length))
   longest = max(b.length for b in buckets)

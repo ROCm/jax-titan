@@ -47,7 +47,7 @@ def test_features_match_transformers():
       rope_scaling={"rope_type": "default", "mrope_section": [3, 2, 2]},
       **{k: v for k, v in CONFIG.items() if k != "feature_layers"})).eval()
   with torch.no_grad():
-    for name, p in model.named_parameters():
+    for p in model.parameters():
       if p.ndim == 1:
         p.normal_(1.0, 0.1)
   params = qwen3.params_from_tensors(

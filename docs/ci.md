@@ -25,6 +25,16 @@ repository.
 self-hosted runner, with access to the cluster. Run its tests from a branch of
 this repository once its code has been reviewed.
 
+The workflow `Pylint` ([pylint.yml](../.github/workflows/pylint.yml)) checks every
+push on the Python versions that JAX supports, with none of the packages the code
+imports installed. [.pylintrc](../.pylintrc) says what it leaves out: style, and
+`third_party/`. To run it, in an environment that holds Pylint alone:
+
+```bash
+pip install pylint==4.2.1
+pylint $(git ls-files '*.py')
+```
+
 A pull request also runs the workflow `Security scan (PR)`, which this page does
 not cover.
 

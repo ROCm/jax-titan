@@ -53,7 +53,6 @@ import ctypes
 import ctypes.util
 import glob
 import json
-import math
 import os
 import pathlib
 import random
@@ -61,8 +60,6 @@ import re
 import shlex
 import statistics
 import subprocess
-import sys
-import tempfile
 
 KEY = ("transA", "transB", "batch_count", "m", "n", "k", "a_type", "b_type", "c_type", "compute_type")
 DESC = ("lda", "ldb", "ldc", "ldd", "stride_a", "stride_b", "stride_c", "stride_d", "alpha", "beta",
@@ -757,8 +754,8 @@ def map_results(results: dict, sweep_bin: str, gpu=None, listings_dir=None) -> l
 
 def report(results: dict, times: dict | None = None) -> str:
   """A table per problem; `XLA = #0` checks that the solution XLA logged is heuristic #0."""
-  head = (f"| problem (transA,transB,batch,m,n,k,types) | launches/step | XLA = #0 | default | best | "
-          f"default ms | best ms | gain | adopted |\n|---|---|---|---|---|---|---|---|---|")
+  head = ("| problem (transA,transB,batch,m,n,k,types) | launches/step | XLA = #0 | default | best | "
+          "default ms | best ms | gain | adopted |\n|---|---|---|---|---|---|---|---|---|")
   lines, saved, mismatched = [head], 0.0, 0
   for r in results["results"]:
     s2 = r.get("stage2", {})
