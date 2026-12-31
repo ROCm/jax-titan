@@ -112,6 +112,14 @@ XLA_FLAGS="$JAX_TITAN_ROCM_XLA_FLAGS" timeout -s KILL 1800 python -m jax_titan.t
   --freeze=experts,embed --save_params=$OUT ...
 ```
 
+Several processes (docs/multi_process.md): every process takes the same
+flags plus `--num_processes=N --process_id=I --coordinator_address=HOST:PORT`
+and, on one host, `--local_device_ids` for its GPUs. Start them together, each
+with its own timeout; one that dies leaves the others in a collective until
+`--heartbeat_timeout_s` (100 s by default) or `--step_timeout` ends them, so
+stop every process of the run before cleaning up. Process 0 writes
+`train.jsonl`, the others `train.p<i>.jsonl`.
+
 Layout flags: the degrees multiply to the GPUs of the run, and FSDP takes
 what the others leave, so no flag is FSDP over all GPUs with no pipeline.
 `--pipeline_parallel=N` (N device meshes), `--data_parallel=N` (copies of the
