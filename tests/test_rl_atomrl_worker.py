@@ -176,6 +176,11 @@ def test_atomrls_example_run_of_the_actor_passes_its_setup_checks(monkeypatch, t
   check_setup(cfg, TrainerPath("rl", rollout="ray_http",
                                actor_capabilities=atomrl_worker.JaxActorWorker.capabilities,
                                actor="JaxActorWorker"))
+  # An ATOM rollout samples from the tokenizer's vocabulary, which the actor scores over.
+  cfg.policy.generation_backend = "atom"
+  check_setup(cfg, TrainerPath("rl", rollout="ray_http",
+                               actor_capabilities=atomrl_worker.JaxActorWorker.capabilities,
+                               actor="JaxActorWorker"))
 
 
 def test_log_probs_are_each_sequence_alone_and_the_reference_starts_equal(fresh):
@@ -191,6 +196,35 @@ def test_log_probs_are_each_sequence_alone_and_the_reference_starts_equal(fresh)
                                            {"temperature": TEMPERATURE}))
   assert set(ref.tensors) == {"log_probs", "input_ids"}
   np.testing.assert_array_equal(ref["log_probs"].numpy(), out["log_probs"].numpy())
+
+
+def test_an_atom_rollouts_vocabulary_is_the_one_scored(model_dir):
+  """With AtomRL's sampled_logprob_vocab_size, which its driver sets for an ATOM
+  rollout, the log-probs are over the tokenizer's columns alone, and the
+  entropy, as AtomRL's, over every column."""
+  import jax  # pylint: disable=g-import-not-at-top
+
+  config = _config(model_dir)
+  config["policy"]["training"] = {"sampled_logprob_vocab_size": 200}
+  worker = _worker(config)
+  try:
+    ids, mask, _ = _rollouts()
+    ids = np.minimum(ids, 199)  # the tokens such a rollout samples
+    out = worker.compute_log_probs(_proto({"input_ids": ids, "attention_mask": mask},
+                                          {"calculate_entropy": True, "temperature": TEMPERATURE}))
+    params = worker.policy.params
+    for b, n in enumerate(LENGTHS):
+      tokens = ids[b, WIDTH - n:].astype(np.int32)
+      logits, _ = worker.policy.logits_fn(params, tokens[None], np.arange(n)[None],
+                                          np.ones((1, n)))
+      logp = np.asarray(jax.nn.log_softmax(np.asarray(logits[0], np.float32)[:, :200] /
+                                           TEMPERATURE))
+      np.testing.assert_allclose(out["log_probs"].numpy()[b, WIDTH - n:],
+                                 logp[np.arange(n - 1), tokens[1:]], rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(out["entropy"].numpy(), _alone(worker, ids)[1], rtol=1e-5,
+                               atol=1e-5)
+  finally:
+    worker.cleanup()
 
 
 def _atomrl_loss(log_probs, tensors, meta):

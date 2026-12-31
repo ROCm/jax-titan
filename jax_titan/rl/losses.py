@@ -327,12 +327,19 @@ class PolicyLoss:
     return loss, metrics
 
 
-def token_log_probs(logits, targets, temperature=1.0):
+def token_log_probs(logits, targets, temperature=1.0, vocab_size=0):
   """log softmax(logits / temperature) at `targets`, in fp32. The logits are
-  divided in their own dtype and then upcast, as AtomRL's fused path does."""
+  divided in their own dtype and then upcast, as AtomRL's fused path does. A
+  `vocab_size` below the logits' width scores over that many columns alone: the
+  tokenizer's, which an ATOM rollout samples from (AtomRL's
+  `policy.training.sampled_logprob_vocab_size`)."""
   if not isinstance(temperature, (int, float)) or temperature != 1.0:
     logits = logits / jnp.asarray(temperature, logits.dtype)
   z = logits.astype(jnp.float32)
+  if vocab_size > z.shape[-1]:
+    raise ValueError(f"a vocabulary of {vocab_size} exceeds the logits' width {z.shape[-1]}")
+  if vocab_size:
+    z = z[..., :vocab_size]
   gold = jnp.take_along_axis(z, targets[..., None].astype(jnp.int32), axis=-1)[..., 0]
   return gold - jax.nn.logsumexp(z, axis=-1)
 
