@@ -1,33 +1,37 @@
 # Multi-node notes
 
-> **Preparation only; not validated with JAX-Titan.** JAX-Titan runs on one
-> node and does not support more. Nothing in this file has been run with
-> JAX-Titan. Section 2 collects what the RL runbooks learned on SPUR with
+> **JAX-Titan now trains on several nodes**, one process per node, with and
+> without a pipeline: see [../multi_node.md](../multi_node.md), which has the
+> flags, `slurm_submit.sh -N`, and two-node results on the Spur v3 pool
+> (2026-12-31). Section 2 collects what the RL runbooks learned on SPUR with
 > PyTorch, RCCL and Ray, on the old pool with 4 nodes of 8 MI355X on
-> 2026-08-05; multi-node jobs on v2 are untested. Everything about JAX in
-> sections 3 and 4 is untested.
+> 2026-08-05. Sections 3 and 4 were written before JAX-Titan ran on several
+> nodes; section 1 says what changed.
 
-This file keeps those lessons for the day JAX-Titan runs on several nodes.
 It assumes [spur-cluster-guide.md](spur-cluster-guide.md) (Cluster facts,
 reaching non-head nodes with `nx.sh`) and
 [jax-titan-on-spur.md](jax-titan-on-spur.md) (container and helper scripts).
 
-## 1. Why JAX-Titan is single-node
+## 1. How JAX-Titan runs on several nodes
 
-One controller runs the whole train step as one IFRT IR program, with XLA's
-IFRT IR interpreter on the ROCm PJRT plugin. A JAX process drives only the
-GPUs of its own node; GPUs on other nodes need a process of their own on each
-node. An MPMD program that spans nodes therefore needs a multi-controller
-IFRT IR executor, in which every process runs its part of the program and the
-transfers between stage meshes cross nodes. That is milestone M5 (distributed
-hardening) of the JAX-Titan build plan, listed as "Multi-node execution" in
-the README's roadmap.
+A JAX process drives only the GPUs of its own node, so a run over several
+nodes is one process per node, joined by `jax.distributed.initialize`
+(`--num_processes`, `--process_id`, `--coordinator_address`).
 
-The no-pipeline baseline (FSDP, with no flag, or `--data_parallel`) is one
-`jax.jit` program, and JAX runs such programs across processes in general.
-But the trainer never calls `jax.distributed.initialize` and feeds each batch
-from its own process with `jax.device_put`. Started on several nodes as it is,
-each process would train alone on its own 8 GPUs.
+- The no-pipeline layouts (FSDP, `--data_parallel`) are one `jax.jit` program
+  over every device. Each process places its own devices' slices of the batch.
+- A pipeline's step is one IFRT IR program, and XLA's IFRT IR interpreter runs
+  it in every process, each process running its stages' fragments. This was
+  expected to need a new multi-controller executor (milestone M5 of the build
+  plan). It does not: what a multi-process pipeline needed was transfers
+  between stage meshes of different processes. On CPU those go through JAX's
+  cross-host transfer server (`--transfer_address`); on ROCm the PJRT plugin
+  carries them over RCCL. The trainer also shares the last stage's loss
+  between processes.
+
+What is left for M5: checkpoints of a multi-process pipeline (Orbax saves no
+array that lies in one process of several), more than two nodes, and
+`--save_params` in a multi-process run.
 
 ## 2. What the RL runs learned on SPUR
 
@@ -138,9 +142,16 @@ the default soft limit of 1024 open files, Ray's raylet failed with
   `Bootstrap: no socket interface found`, which surfaced as `ncclGetUniqueId`
   or `NCCL error: invalid usage`.
 
-### 2.6 RDMA does not work from containers yet
+### 2.6 RDMA from containers
 
-Cross-node collectives ran over TCP on `$NET_IF`, with `NCCL_IB_DISABLE=1`. A
+**Solved for JAX-Titan on the v3 pool (2026-12-31):** RCCL of TheRock 10.1 runs
+over the ionic NICs with GPU Direct RDMA from the JAX-Titan container once it
+has the host's verbs libraries, including the unversioned `libibverbs.so`, and
+`NCCL_NET=IB`. The settings and the measured bandwidths are in the
+`jax_titan_slurm` skill's reference; the rest of this section is the RL runs'
+history.
+
+In the RL runs, cross-node collectives ran over TCP on `$NET_IF`, with `NCCL_IB_DISABLE=1`. A
 32-rank all-reduce across 4 nodes passed and the RL smoke runs finished.
 
 Each node has 9 active HCAs: 8 ionic NICs at 400 Gb/s for the GPU network and
@@ -207,11 +218,10 @@ in order: inject the host's rdma-core and plugin dependencies with a glibc
 2.38+ loader (possible but fragile), rebuild on a base image with glibc 2.38
 or newer (costly but clean), or get a plugin built for Ubuntu 22.04.
 
-**For JAX-Titan (untested):** its image is based on Ubuntu 24.04
-(`jax-base-ubu24`), so the glibc requirement may already be met. Whether the
-host's plugin, which sits next to the host's ROCm 7.0.1, works with the RCCL
-of TheRock 10.1 in the container is unknown. Try it only after a TCP run
-works.
+**For JAX-Titan:** the container needs no ANP plugin. Its RCCL's own IB
+transport works with the host's verbs libraries, the ionic provider and
+`NCCL_NET=IB`; without `NCCL_NET=IB`, RCCL 2.30.7 picks its IB-CAST transport,
+which needs libionic's direct verbs, and falls back to sockets.
 
 To see which transport RCCL picked, run with `NCCL_DEBUG=INFO`. Two RL
 runbooks for other AMD clusters with MI308X nodes, where GPU Direct RDMA
@@ -270,7 +280,8 @@ up yet; start the head, check it, then join.
 
 ## 3. Mapping to JAX multi-process training
 
-**Everything in this section is untested.**
+**Written before JAX-Titan ran on several nodes.** [../multi_node.md](../multi_node.md)
+has what was run; the trainer's flags now do what 3.1 describes.
 
 ### 3.1 Processes and the coordinator
 
@@ -431,10 +442,10 @@ should print `8 local`, `8N global devices` and a sum of `8N`. The
 
 ## 4. Open questions for the first multi-node JAX-Titan run
 
-- A multi-controller IFRT IR executor (milestone M5). Until it exists,
-  JAX-Titan's pipelines cannot span nodes.
+- Answered: pipelines span nodes without a new executor (section 1), and RCCL
+  runs over RDMA from the container (section 2.6).
 - Reaching non-head nodes on v2: whether `spur exec` is head-only there and
   whether `nx.sh` works with `srun --controller`.
 - Multi-node allocation limits on v2 for account-less jobs.
-- RCCL RDMA from the JAX-Titan container (section 2.6).
-- Saving and restoring checkpoints from several processes on the shared home.
+- Checkpoints of a multi-process pipeline; those of the no-pipeline layouts
+  save from several processes and resume in one (`tests/test_multi_process.py`).

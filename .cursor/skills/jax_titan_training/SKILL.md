@@ -121,7 +121,10 @@ multiple of `--pipeline_parallel`, more for the circular schedules; alone,
 the stages run in one `jax.jit` program), `--stage_layers`, `--schedule`,
 `--reduce_grads` (pipelines only). `--show_placement` prints the device
 meshes and every parameter's tensor placement and stops; the first log line
-gives the parallelism, as `PP 2 x DP 4 | 2 stages | ...`. Checkpoints:
+gives the parallelism, as `PP 2 x DP 4 | 2 stages | ...`. Several nodes:
+one process per node with `--num_processes`, `--process_id` and
+`--coordinator_address`, plus `--transfer_address` for a pipeline
+(`docs/multi_node.md`; `jax_titan_slurm` launches them). Checkpoints:
 `--checkpoint_dir`, `--checkpoint_every`; rerunning resumes, also with other
 degrees, as long as the stages are the same; `python -m
 jax_titan.trainer.convert_checkpoint DIR` converts a checkpoint the trainer

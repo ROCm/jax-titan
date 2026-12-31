@@ -1,13 +1,15 @@
 ---
 name: jax_titan_slurm
 description: >-
-  Submits, monitors and cleans up one-node JAX-Titan training jobs on a Slurm
-  cluster with sbatch, from the login node. Use when asked to run, test or
-  benchmark JAX-Titan (a Llama, MaxText or FLUX.1 model) through Slurm,
-  sbatch or a cluster scheduler; when a submitted job stays pending and you
-  need to know why or how long; when the job's container, wheel build, venv
-  or trainer fails on the node; when preparing a first
-  job; and when adapting the scripts to a new cluster. Covers
+  Submits, monitors and cleans up JAX-Titan training jobs on a Slurm cluster
+  with sbatch, from the login node, on one node or several. Use when asked to
+  run, test or benchmark JAX-Titan (a Llama, MaxText or FLUX.1 model) through
+  Slurm, sbatch or a cluster scheduler; when a submitted job stays pending and
+  you need to know why or how long; when the job's container, wheel build,
+  venv or trainer fails on the node; when preparing a first
+  job; when adapting the scripts to a new cluster, including AMD's Spur
+  cluster (the spur CLI, crsuse2-m2m-v3 nodes); and when training on two or
+  more nodes or running RCCL across nodes from the TheRock container. Covers
   scripts/slurm_submit.sh and scripts/slurm_job.sh.
 ---
 
@@ -55,6 +57,41 @@ JT_SIGNAL=                        # empty if sbatch has no --signal
 
 If the user keeps such a file, use it; ask for its path before guessing
 cluster values. Command-line options (`-p`, `-q`, `-A`, `-t`) override it.
+
+### AMD Spur (v3 pool, `crsuse2-m2m-v3` nodes)
+
+Tested on 2026-12-31. The `spur` CLI provides the Slurm commands, and the
+login node's default controller is this pool, so no `--controller` is needed
+(the old and v2 pools of `docs/amd-jax-train-runbook/` need one). The values
+below are those of the `amd-aifw-dev` team; check yours with `sacctmgr show
+user`.
+
+```bash
+JT_PARTITION=amd-spur-v2
+JT_QOS=amd-aifw-dev-qos      # amd-burst-qos when the team's nodes are taken: preemptible
+JT_ACCOUNT=amd-aifw-dev
+JT_SIGNAL=                   # spur's sbatch has no --signal
+JT_TIME=04:00:00             # the QOS allows 24 h
+```
+
+- `slurm_submit.sh --setup-only` ran end to end in 14.5 min, `COMPLETED`:
+  image pull 1.3 min, wheel build 10.4 min (220 Bazel CPUs, no RBE), venv
+  1.7 min, then `gpu check` with 8 `RocmDevice`s.
+- `sbatch` takes `--wrap`, `--exclusive`, `--gpus-per-node`, `-x` and
+  `--dependency=afterok:<JobID>`, so a job can wait for the setup job.
+- A job pending on `QOSGrpNodeLimit` moves to the burst QOS in place:
+  `scontrol update JobId=<JobID> QOS=amd-burst-qos`. A burst job can then go
+  within minutes: one was `CANCELLED` with `ExitCode 0:9` and `Reason=None`
+  after 2 minutes, its cleanup trap never ran, and nothing ran on its nodes
+  afterwards.
+- `useradd warning: ... outside of the UID_MIN ... range` in `.err` is
+  harmless: it means the cluster's uids are above the image's UID_MAX.
+- When a job ends, Spur stops its processes on every node without waiting
+  for their traps: after `scancel` a node's cleanup trap printed nothing, and
+  a cleanup still running when the job finished was cut off. Start extra
+  containers with `--rm` and a finite command (`sleep <time limit>`), so
+  they go away by themselves.
+- Two nodes and RCCL across nodes: [reference.md](reference.md).
 
 ## How the pieces fit
 
@@ -128,6 +165,34 @@ container and a MaxText checkout next to the repo. `slurm_submit.sh` writes
 `JAX_TITAN_ROOT`, `JT_SITE_ENV`, `JT_IMAGE`, `TRAIN_TIMEOUT` and
 `BAZEL_CPUS` into the job's command, so the scheduler need not export them.
 
+## Several Nodes
+
+`-N` runs one trainer process per node (`docs/multi_node.md`), with and
+without a pipeline. A job of several nodes builds nothing: run
+`--setup-only` on one node first.
+
+```bash
+JT_SITE_ENV=<file> scripts/slurm_submit.sh -N 2 -t 00:45:00 -- --model=llama3.1-8b \
+  --data=synthetic --pipeline_parallel=2 --data_parallel=8 --microbatches=4 --microbatch_size=8
+```
+
+- `slurm_job.sh` runs once on each node, whether the scheduler starts the
+  batch script on every node (Spur) or on the first only (Slurm: it starts
+  the rest with `srun --overlap` after a minute). Node `I` of the sorted node
+  list is process `I`; it passes `--num_processes`, `--process_id`,
+  `--coordinator_address` and `--transfer_address` to the trainer.
+- Logs: `${JAX_TITAN_ROOT}/logs/slurm/<JobID>.nodes/<node>.out` per node, step
+  records `<JobID>.p<I>.jsonl`; the job's own `.out` only names them.
+- The cluster's network goes in the settings file: `JT_NET_IF`,
+  `JT_DOCKER_ARGS` (RDMA devices and libraries for the container) and
+  `JT_TRAIN_ENV` (RCCL's settings). Spur's are in
+  [reference.md](reference.md).
+- Confirm `Using network IB` in each node's log before reading step times:
+  RCCL falls back to sockets without an error.
+- A node that fails writes `<node>.failed` there, which stops the others'
+  wait. Pipeline checkpoints and `--save_params` are refused in a
+  multi-process run.
+
 ## Monitor
 
 Logs: `${JAX_TITAN_ROOT}/logs/slurm/<JobID>.out` and `.err`. ROCm prints
@@ -166,6 +231,8 @@ grep -E 'GPU state after|job exit=' $LOGS/<JobID>.out       # free, exit=0
 | `CANCELLED` under a preemptible QOS | Preempted; resubmit, the finished setup stages are skipped |
 | Exit 137 | `TRAIN_TIMEOUT` killed the trainer; raise it or lower `--steps` |
 | Killed at the time limit without `job exit=` | SIGKILL came before cleanup: a container may be left holding the GPUs; set `JT_SIGNAL` where sbatch supports it, or a `-t` with headroom |
+| `docker pull` fails at once: `no space left on device` under `/var/lib/containerd` | That node's disk is full, not yours to clean; resubmit with `SBATCH_EXTRA="-x <node>"` and tell the admins |
+| Across nodes, RCCL logs `Using network Socket` | RCCL fell back to TCP (about 6 GB/s). From the TheRock container: mount the unversioned `libibverbs.so` and set `NCCL_NET=IB` ([reference.md](reference.md), "RCCL across nodes") |
 
 ## Rationalizations to Reject
 
@@ -175,9 +242,12 @@ grep -E 'GPU state after|job exit=' $LOGS/<JobID>.out       # free, exit=0
 | "Keep all the submissions in case one is slow" | Each running one holds 8 GPUs; cancel the rest as soon as one runs |
 | "The job printed the last step, it is done" | Confirm `job exit=0`, `COMPLETED 0:0` and the GPU state after cleanup |
 | "Put the cluster's partition in the script" | Cluster values go in `JT_SITE_ENV`, outside the repository |
+| "RCCL printed `NET/IB : Using [0]ionic_0`, so it ran on RDMA" | Only `Using network IB` and channels `via NET/IB/<n>/GDRDMA` prove it; on Spur the first line appeared while every channel ran over sockets |
 
 ## Pairing
 
 Pair with `jax_titan_training` for trainer flags, red flags while a run goes
 and comparing results, and with `jax_titan_debug` when a failure points into
-jaxlib, XLA, Shardy or ROCm.
+jaxlib, XLA, Shardy or ROCm. [reference.md](reference.md) has the two-node
+job pattern, RDMA in the TheRock container and the RCCL numbers measured on
+Spur.

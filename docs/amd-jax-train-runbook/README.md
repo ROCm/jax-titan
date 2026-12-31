@@ -28,7 +28,7 @@ commands and do not repeat their measured results.
 |---|---|
 | [spur-cluster-guide.md](spur-cluster-guide.md) | Cluster facts; rules for agents; connecting, allocating in task or hold mode, running commands on nodes, reaching every node of a multi-node job, renewing, releasing; storage, reliability, troubleshooting |
 | [jax-titan-on-spur.md](jax-titan-on-spur.md) | JAX-Titan on one node: container, wheels, venv, data, CPU tests, training, checkpoints, profiling, logs, task mode, release, checklist |
-| [multi-node-notes.md](multi-node-notes.md) | What the multi-node RL runs learned, and how it maps to JAX multi-process training; preparation only |
+| [multi-node-notes.md](multi-node-notes.md) | What the multi-node RL runs learned, and how JAX-Titan runs on several nodes ([../multi_node.md](../multi_node.md)) |
 | [source-runbooks.md](source-runbooks.md) | Every source runbook, with what carries over |
 
 ## For agents
@@ -55,7 +55,8 @@ fails, record the result in the file.
 | `scripts/cleanup_after_train.sh` | Dry run tested on that node; `--yes` untested |
 | JAX-Titan on a SPUR node: the adapted container script, helper scripts, storage layout, task-mode script | Untested |
 | Multi-node jobs on v2 | Untested |
-| JAX-Titan on more than one node | Not supported; multi-node-notes.md is preparation |
+| JAX-Titan on the v3 pool through `scripts/slurm_submit.sh`, on one node (`--setup-only`, training) and on two (`-N 2`) | Tested 2026-12-31 |
+| JAX-Titan on more than one node | Tested on two nodes of the v3 pool, 2026-12-31 ([../multi_node.md](../multi_node.md)) |
 
 Each file marks what it took from tested runs, and on which pool, and marks
 everything else, including all JAX-specific steps derived for SPUR, as
