@@ -34,8 +34,10 @@ This is the target design; [What works](#what-works) lists what runs today.
 - The trainer as several JAX processes, one per host or per group of GPUs
   (`--num_processes`, [docs/multi_process.md](docs/multi_process.md)): without
   a pipeline, and as a pipeline whose stages lie in different processes, with
-  checkpoints that resume in any layout of the same stages. Run with two
-  processes on CPU; not yet across hosts.
+  checkpoints that resume in any layout of the same stages; and a driver that
+  restarts the processes from the last committed checkpoint when one fails
+  (`python -m jax_titan.runtime.driver`). Run with two processes on CPU; not
+  yet across hosts.
 - Llama 3 models using MaxText's `llama3.1-8b` configuration, WikiText-103
   with the Llama 3 tokenizer, and throughput and MFU reporting.
 - MaxText models, built from MaxText 0.2.6's own layers and trained with
@@ -209,7 +211,7 @@ JAX-Titan on AMD's SPUR cluster.
 | `jax_titan/ops` | Semantic operators: per-op provider policy, native JAX, ROCm TE, JAX-AITER and JAX-Triton (Triton and Gluon) providers, and the conformance harness |
 | `jax_titan/data` | Llama 3's tokenizer and a published model's, and pretokenized text sampling; Megatron's indexed datasets in Megatron-core's sample order; the cache of Ideogram 4's image tokens and text features; Command A+'s chat template, tokenizer and image tiles, and its cache of conversations |
 | `jax_titan/trainer` | Training entry point (`python -m jax_titan.trainer.train`) and Orbax checkpoints |
-| `jax_titan/runtime` | The trainer as several JAX processes: the distributed runtime and the processes' agreement, the devices of each device mesh, and the step status read on every process |
+| `jax_titan/runtime` | The trainer as several JAX processes: the distributed runtime and the processes' agreement, the devices of each device mesh, the step status read on every process, the records the processes send, the committed checkpoint, and the driver that restarts them |
 | `jax_titan/observability` | Run records, metrics, figures, comparisons of runs, ETTR, ceilings, FLOPs model and per-GPU busy and idle time from profiler traces |
 | `jax_titan/planning` | Training budget planner and performance model: model shapes, GPU specs, memory, RCCL and MORI collectives, step time, time left |
 | `jax_titan/tuning` | hipBLASLt kernel selection for the GEMMs a program runs on ROCm: capture, sweep, override file and its checks; new kernels with TensileLite |

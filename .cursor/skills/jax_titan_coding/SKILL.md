@@ -191,6 +191,10 @@ for a later comparison: do not import from it or edit it.
   host batch and places only its own shards (`placement.put`): never
   `jax.device_put` a host array across processes. A step's scalars are read
   with `status.read`, and every process makes the same calls in the same order.
+  Under the driver (`runtime/driver.py`), the driver alone writes
+  `committed.json` and deletes checkpoints; the trainer reports through
+  `events.Sender`, which never blocks, so the training loop never waits on the
+  driver.
 
 ## Testing Rules
 
@@ -221,6 +225,11 @@ for a later comparison: do not import from it or edit it.
   processes, against a run of one process, and resumes their checkpoints in
   other layouts; its `gpu(2)` tests give each process one GPU. Run it after
   changing the trainer's loop, the layouts, checkpoints or `jax_titan.runtime`.
+- `tests/test_driver.py` checks the driver against fake processes, checkpoints
+  and clock, without JAX; `tests/test_recovery.py` runs its recovery drills
+  with two trainer processes, which must end with the losses of a run without
+  a fault. Run both after changing the driver, the records, commits, or the
+  trainer's restore, save or reports.
 - `tests/test_maxtext_adapter.py` checks the whole model against MaxText's
   own loss function, FSDP against data parallelism, and `models/llama.py`
   against the whole model from the same weights, on GPUs (`--gpus=2`; skipped
