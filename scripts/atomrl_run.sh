@@ -25,7 +25,8 @@
 # folder of the weight sync. CPU=1 gives the containers no GPUs: Ray
 # counts them all the same and the actor's JAX runs on as many CPU devices, for
 # smoke. PORT_OFFSET moves the cluster's fixed ports, for a host that runs
-# another cluster.
+# another cluster. JAX_XLA_FLAGS is the actor's XLA_FLAGS on GPUs, such as
+# scripts/env.sh's JAX_TITAN_ROCM_XLA_FLAGS, which the MX recipes need.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -62,6 +63,9 @@ up() {
   else
     gpus=(--device=/dev/kfd --device=/dev/dri --group-add video
           --group-add "$(getent group render | cut -d: -f3)")
+    if [[ -n ${JAX_XLA_FLAGS:-} ]]; then
+      jax_env=(-e "XLA_FLAGS=${JAX_XLA_FLAGS}")
+    fi
   fi
   # Ray's token authentication: one token for the nodes and drivers of the cluster.
   # The containers run as the host's user, who then owns what they write to DATA_ROOT

@@ -45,7 +45,9 @@ its Qwen3, and two more recipes of `xla`, which the trainer does not take: `fp8_
 `fp8_block_pow2` round the activations and the weights of a linear layer to E4M3 as a rollout in
 vLLM's `fp8_per_block` does, by token and group of 128 inputs and by block of 128 by 128, with
 power-of-two scales for the second, and run a BF16 GEMM on what they round. The actor's log-probs
-are then those of the model the rollout ran, and its GEMMs are no faster than BF16's.
+are then those of the model the rollout ran, and its GEMMs are no faster than BF16's. The actor's
+process takes its XLA flags from `scripts/atomrl_run.sh`'s `JAX_XLA_FLAGS`, which the MX recipes
+need set to `$JAX_TITAN_ROCM_XLA_FLAGS` (below).
 
 ## What is quantized
 
