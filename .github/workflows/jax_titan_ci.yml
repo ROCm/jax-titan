@@ -56,17 +56,8 @@ jobs:
             --color=yes \
             --bes_keywords=jax_titan \
             --bes_keywords="${GITHUB_EVENT_NAME}" \
-            --build_event_json_file=jax_titan_build_events.json \
             -- \
             //tests/...
-      - name: Upload the BEP file
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: jax-titan-bep
-          path: jax_titan_build_events.json
-          if-no-files-found: warn
       - name: Upload the test logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -16,8 +16,10 @@ new push to a pull request cancels the run of the older one.
 
 It is one job, which runs `bazel test //tests/...` on the Buildbarn cluster
 ([bazel.md](bazel.md)): every test, those on CPU and those on one and two GPUs.
-The self-hosted runner only drives Bazel. The job uploads the build events of
-the run (`jax-titan-bep`) and, when it fails, the logs of the tests.
+The self-hosted runner only drives Bazel. When the job fails, it uploads the logs
+of the tests. The build events are in the build portal alone: they hold the
+runner's environment variables, and anyone can download an artifact of this
+repository.
 
 **Forks.** A pull request from a fork is not tested: it would run on the
 self-hosted runner, with access to the cluster. Run its tests from a branch of
