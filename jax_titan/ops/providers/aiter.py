@@ -153,12 +153,13 @@ def mxfp4():
         f"{', '.join(f'{k}={v}' for k, v in _MXFP4_SETTINGS.items())}, without which its "
         "MXFP4 GEMMs are not the recipe's: set them in the environment of the process")
   os.environ.update(_MXFP4_SETTINGS)
-  # A build without third_party/patches' fix of ROCm/jax-aiter#48, which adds
-  # _wgrad_local, gives wrong MXFP4 GEMMs on one device, and under FSDP.
+  # A build from before ROCm/jax-aiter#48, which adds _wgrad_local, gives wrong
+  # MXFP4 GEMMs on one device, and under FSDP.
   if not hasattr(importlib.import_module(module), "_wgrad_local"):
     raise RuntimeError(
-        "JAX-AITER was built without the patch of ROCm/jax-aiter#48 in third_party/patches, "
-        "without which its MXFP4 GEMMs are wrong: build it again with scripts/build_jax_aiter.sh")
+        "JAX-AITER was built from a commit before ROCm/jax-aiter#48, before which its MXFP4 "
+        "GEMMs are wrong: build the third_party/jax-aiter submodule's commit with "
+        "scripts/build_jax_aiter.sh")
   from jax_aiter.gemm_fp4 import gemm_fp4_bf16  # pylint: disable=g-import-not-at-top
 
   linear = _gemm(gemm_fp4_bf16)

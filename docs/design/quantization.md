@@ -370,12 +370,12 @@ The implementations of `ops.linear`:
 - **A recipe has the same formats on every backend,** those of 1.1. The results differ in the last
   bits, and for `fp8` in the values that one scale covers: on `te` X and G take one for each device
   (4.1).
-- **`aiter` has `mxfp4` alone.** At the JAX-AITER of `third_party/jax-aiter`, with the patch of
-  ROCm/jax-aiter#48 in `third_party/patches` and its Hadamard transform off, as the recipe has
-  none, its MXFP4 GEMMs pass `ops.conformance` in every mode but `vmap`
-  ([../pipelines.md](../pipelines.md#mxfp4-gemms-of-jax-aiter-2026-12-29-4x-mi355x)). Without the
-  patch they are wrong on one GPU and, under FSDP, in the weight gradient of Llama's MLP, so the
-  backend refuses a build without it. The GEMMs decline dimensions that are not multiples of 256.
+- **`aiter` has `mxfp4` alone.** At the JAX-AITER of `third_party/jax-aiter`, which has
+  ROCm/jax-aiter#48, with its Hadamard transform off, as the recipe has none, its MXFP4 GEMMs
+  pass `ops.conformance` in every mode but `vmap`
+  ([../pipelines.md](../pipelines.md#mxfp4-gemms-of-jax-aiter-2026-12-29-4x-mi355x)). Before
+  #48 they are wrong on one GPU and, under FSDP, in the weight gradient of Llama's MLP, so the
+  backend refuses such a build. The GEMMs decline dimensions that are not multiples of 256.
 - **What the MX recipes need on `xla`** is in
   [../quantization.md](../quantization.md#requirements-and-pitfalls), and which kernels XLA picked
   for them in [../quantization_vs_maxtext.md](../quantization_vs_maxtext.md#gemms).
