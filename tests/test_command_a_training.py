@@ -148,7 +148,7 @@ def test_frozen_parameters_stay_and_a_pipeline_matches_one_stage(tmp_path):
 def test_fine_tunes_on_a_cache_of_conversations(tmp_path, capsys):
   toy = tmp_path / "checkpoint"
   command_a_checkpoint.write(toy)
-  cfg, words = command_a_checkpoint.CONFIG, command_a_checkpoint.WORDS
+  words = command_a_checkpoint.WORDS
   pairs = [("a b", "c"), ("b a", "d"), ("a a", "c d"), ("b b", "d c"), ("a", "b"), ("c", "a")]
   lines = [{"messages": [{"role": "user", "content": q}, {"role": "assistant", "content": a}]}
            for q, a in pairs]

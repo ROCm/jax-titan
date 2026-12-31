@@ -1,0 +1,39 @@
+# Pylint for JAX-Titan's own code, as .github/workflows/pylint.yml runs it, with
+# none of the packages the code imports installed. It looks for mistakes, not
+# style: errors and warnings are on, except those below.
+
+[MAIN]
+jobs=0
+persistent=no
+# Copies of other projects keep their own style.
+ignore-paths=^third_party/
+# Pylint takes jax_titan/ops/providers/_flydsl_torch_stub for PyTorch.
+ignored-modules=torch
+
+[FORMAT]
+indent-string='  '
+
+[MESSAGES CONTROL]
+disable=
+    # Conventions and refactoring advice.
+    C,
+    R,
+    # The runner has none of the packages.
+    import-error,
+    # The names of Google's Pylint, such as g-import-not-at-top.
+    unknown-option-value,
+    # Lists that Pylint takes for empty, because it does not see them filled.
+    unbalanced-tuple-unpacking,
+    # Functions made in a loop here are called in the same iteration.
+    cell-var-from-loop,
+    # Fixtures are named as the arguments they fill, and tests read internals.
+    redefined-outer-name,
+    protected-access,
+    # Functions of one interface take the same arguments.
+    unused-argument,
+    abstract-method,
+    # Matters of taste.
+    fixme,
+    global-statement,
+    unnecessary-lambda,
+    unspecified-encoding

@@ -462,7 +462,7 @@ def _llama(args, parallelism, make_optimizer):
   step_batch = args.microbatches * args.microbatch_size
   if parallelism.pipeline_parallel == 1:
     # One microbatch of any size: a validation batch need not have the step's.
-    def split_batch(batch):
+    def split_batch(batch):  # pylint: disable=function-redefined
       return batch[None, :, :-1], batch[None, :, 1:]
   elif args.eval_batch_size not in (0, step_batch):
     raise ValueError(f"a pipeline validates batches of one step's {step_batch} sequences, "

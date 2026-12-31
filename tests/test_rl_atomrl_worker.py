@@ -466,7 +466,7 @@ def test_atomrls_controller_saves_and_resumes_the_actor(fresh, tmp_path):
 
 
 def test_what_the_jax_actor_refuses(shared, model_dir):
-  ids, mask, response = _rollouts()
+  ids, mask, _ = _rollouts()
   with pytest.raises(NotImplementedError, match="CUDA IPC"):
     shared.update_weights_ipc_send(bucket_size_mb=64, use_shm=False, version=1)
   with pytest.raises(NotImplementedError, match="task_type=sft"):

@@ -182,7 +182,7 @@ def _process_spread(logs: list[list[dict]], skip: int, wcp_steps: int) -> dict |
     return None
   per_step = {}
   medians = []
-  for i, records in enumerate(logs):
+  for records in logs:
     steady = steady_steps(records, skip, wcp_steps)
     medians.append(statistics.median(r["step_time_s"] for r in steady) if steady else None)
     for r in steady:

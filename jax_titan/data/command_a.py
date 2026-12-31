@@ -23,6 +23,7 @@ import argparse
 import dataclasses
 import json
 import pathlib
+from typing import Any
 
 import numpy as np
 
@@ -54,8 +55,8 @@ def open_image(path):
 class Preprocessor:
   """The tokenizer, the chat template and the image settings of a published checkpoint."""
 
-  tokenizer: object
-  template: object
+  tokenizer: Any
+  template: Any
   special: dict
   tile: int
   most_tiles: int
