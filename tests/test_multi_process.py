@@ -5,6 +5,7 @@ processes resumes in one."""
 
 import os
 import pathlib
+import random
 import shutil
 import socket
 import subprocess
@@ -25,10 +26,26 @@ FLAGS = [
 ]
 
 
-def _free_port() -> int:
-  with socket.socket() as s:
-    s.bind(("127.0.0.1", 0))
-    return s.getsockname()[1]
+def _free_ports(count: int) -> list[int]:
+  """`count` distinct ports, free now and below the kernel's ephemeral range.
+
+  The trainer binds them seconds later, and a socket that takes one meanwhile
+  hangs the run instead of failing it: XLA's transfer server binds with
+  SO_REUSEPORT and retries a connect without end. A port the kernel gives out
+  for port 0, as Gloo and gRPC bind, never lies below the ephemeral range.
+  """
+  low = int(pathlib.Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split()[0])
+  ports = []
+  for port in random.sample(range(10000, max(low, 10100)), 100):
+    try:
+      with socket.socket() as s:
+        s.bind(("127.0.0.1", port))
+    except OSError:
+      continue
+    ports.append(port)
+    if len(ports) == count:
+      return ports
+  raise RuntimeError(f"found {len(ports)} free ports below {low}, not {count}")
 
 
 def _command(log, *flags):
@@ -37,13 +54,13 @@ def _command(log, *flags):
 
 def _launch(tmp_path, name, *flags, processes=2, transfer=False):
   """Runs the trainer as `processes` processes on this host; their results."""
-  coordinator = f"127.0.0.1:{_free_port()}"
+  ports = _free_ports(1 + processes)
   running = []
   for i in range(processes):
     extra = [f"--num_processes={processes}", f"--process_id={i}",
-             f"--coordinator_address={coordinator}"]
+             f"--coordinator_address=127.0.0.1:{ports[0]}"]
     if transfer:
-      extra.append(f"--transfer_address=127.0.0.1:{_free_port()}")
+      extra.append(f"--transfer_address=127.0.0.1:{ports[1 + i]}")
     running.append(subprocess.Popen(
         _command(tmp_path / f"{name}.p{i}.jsonl", *flags, *extra),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=REPO,
@@ -76,8 +93,9 @@ def _losses(log):
 
 
 def _assert_ok(results):
-  for code, text in results:
-    assert code == 0, text[-4000:]
+  failed = [f"process {i} exited with {code}:\n{text[-3000:]}"
+            for i, (code, text) in enumerate(results) if code != 0]
+  assert not failed, "\n\n".join(failed)
 
 
 def _assert_same(log, reference):
