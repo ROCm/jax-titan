@@ -166,6 +166,17 @@ jax_titan_test(
     data = ["//:examples"],
 )
 
+# Starts two JAX processes per test, which reach each other over the loopback interface.
+jax_titan_test(
+    name = "test_multiprocess",
+    cpu_shards = 2,
+    tags = ["gpu:2"],
+    helpers = [
+        "process_checks.py",
+        "processes.py",
+    ],
+)
+
 jax_titan_test(
     name = "test_ops",
     tags = [

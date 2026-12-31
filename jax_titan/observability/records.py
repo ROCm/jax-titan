@@ -7,8 +7,12 @@ Event records hold `event` and `time`:
 
   start    `process_start`, `main_start` and `jax_ready` wall-clock times (and
            `launch_time` when the launcher exports JAX_TITAN_LAUNCH_TIME), host,
-           pid, process index and count, devices, device kind and the args
-  layout   `structure` ("spmd" or "mpmd:<stages>"), `placement`, `parallelism`
+           pid, process index and count, devices, the process's `local_devices`,
+           device kind, the args, and `clocks`, the process's wall-clock and
+           monotonic times when every process had started
+           (jax_titan.runtime.distributed.clocks)
+  layout   `structure` ("spmd" or "mpmd:<stages>"), `placement`, `mesh_processes`
+           (the process of each device of each device mesh), `parallelism`
            (the fields of `PARALLELISM`, resolved), `fsdp_unsharded_bytes`,
            `num_params`, tokens and FLOPs per step, and the model's `config`
   state    `seconds` to initialize or restore the training state, and

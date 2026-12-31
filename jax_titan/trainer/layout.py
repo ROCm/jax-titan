@@ -8,6 +8,7 @@ import functools
 from typing import Any, Callable
 
 from jax_titan.models import contract
+from jax_titan.runtime import placement as host_placement
 
 
 # `Workload.next_batch` gets these steps and later ones for validation batches,
@@ -340,7 +341,7 @@ def mpmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
 
   def put_batch(batch):
     x, t = split_batch(batch)
-    return jax.device_put(x, in_sh), jax.device_put(t, tgt_sh)
+    return host_placement.put(x, in_sh), host_placement.put(t, tgt_sh)
 
   def eval_loss(stage_params, *batch):
     *rest, x, t = batch
@@ -471,7 +472,7 @@ def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
   def put_batch(batch):
     x, t = split_batch(batch)
     x, t = jax.tree.map(flat_host, x, inputs), jax.tree.map(flat_host, t, targets)
-    return jax.device_put(x, in_sh), jax.device_put(t, tgt_sh)
+    return host_placement.put(x, in_sh), host_placement.put(t, tgt_sh)
 
   return Layout(init, abstract_state, jitted, _shapes(flat_inputs), _shapes(flat_targets),
                 put_batch, "spmd", placement=placement({"mesh": mesh}, ["mesh"] * num_stages),

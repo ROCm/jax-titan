@@ -33,8 +33,15 @@ import time
 
 from jax_titan import models
 from jax_titan import paths
+from jax_titan.runtime import distributed
+from jax_titan.runtime import placement
+from jax_titan.runtime import status as step_status
 from jax_titan.trainer import builders
 from jax_titan.trainer.layout import EVAL_STEPS
+
+# Flags that may differ between the processes of one run (jax_titan.runtime): their own, and
+# --profile_dir, which defaults to a directory of the host's JAX_TITAN_ROOT.
+_PER_PROCESS = ("process_id", "local_device_ids", "transfer_address", "log_file", "profile_dir")
 
 
 def parse_args(argv=None):
@@ -170,6 +177,7 @@ def parse_args(argv=None):
       help="Print the device meshes and the tensor placement of every parameter, and stop "
       "before the training state is made.",
   )
+  placement.add_flags(parser)
   parser.add_argument("--microbatches", type=int, default=8)
   parser.add_argument(
       "--microbatch_size", type=int, default=4,
@@ -341,8 +349,11 @@ def parse_args(argv=None):
       help="Exit at once with code 75 after this many steps, without finishing saves or "
       "logging an end event, to rehearse a restart (ETTR, restart cost, lost work).",
   )
-  parser.add_argument("--platform", default="", help="'cpu' runs on 8 CPU devices.")
+  parser.add_argument(
+      "--platform", default="",
+      help="'cpu' runs on 8 CPU devices, shared out among --num_processes processes.")
   parser.add_argument("--seed", type=int, default=0)
+  distributed.add_flags(parser)
   return parser.parse_args(argv)
 
 
@@ -425,7 +436,11 @@ def main(argv=None, listeners=()):
   import optax  # pylint: disable=g-import-not-at-top
 
   if args.platform == "cpu":
-    jax.config.update("jax_num_cpu_devices", 8)
+    if 8 % args.num_processes:
+      raise ValueError(f"--platform=cpu shares 8 devices out among the processes, and "
+                       f"--num_processes={args.num_processes} does not divide 8")
+    jax.config.update("jax_num_cpu_devices", 8 // args.num_processes)
+  distributed.initialize(args)
 
   import jax_titan  # noqa: F401  pylint: disable=g-import-not-at-top,unused-import
   from jax_titan import ops  # pylint: disable=g-import-not-at-top
@@ -435,7 +450,13 @@ def main(argv=None, listeners=()):
   from jax_titan.trainer import schedules  # pylint: disable=g-import-not-at-top
 
   devices = jax.devices()
+  distributed.check(args, devices)
+  devices = placement.order(devices, args.stage_devices, args.pipeline_parallel)
   jax_ready = time.time()
+  if args.num_processes > 1 and args.save_params:
+    raise NotImplementedError("--save_params writes the parameters from one process: it takes "
+                              "--num_processes=1")
+  distributed.agree("flags", {k: v for k, v in vars(args).items() if k not in _PER_PROCESS})
   if args.run_dir and not args.log_file:
     index = jax.process_index()
     args.log_file = os.path.join(args.run_dir, f"train.p{index}.jsonl" if index else "train.jsonl")
@@ -447,7 +468,9 @@ def main(argv=None, listeners=()):
       process_start=records.process_start_time(), main_start=main_start, jax_ready=jax_ready,
       host=socket.gethostname(), pid=os.getpid(), process_index=jax.process_index(),
       process_count=jax.process_count(), num_devices=len(devices),
+      local_devices=[int(d.id) for d in jax.local_devices()],
       device_kind=devices[0].device_kind, jax_version=jax.__version__, args=vars(args),
+      clocks=distributed.clocks("start"),
   )
 
   decay_steps = (args.lr_decay_steps
@@ -471,6 +494,8 @@ def main(argv=None, listeners=()):
     raise ValueError(f"--eval_samples={eval_count} is not whole batches of {eval_batch}")
   layout, work = builders.build(args, devices, make_optimizer)
   parallelism = layout.parallelism
+  meshes = placement.describe(parallelism)
+  distributed.agree("placement", meshes)
   description = parallelism.describe()
   if args.ops:
     description += f" | ops {args.ops}"
@@ -493,6 +518,7 @@ def main(argv=None, listeners=()):
           f"{sum(b for _, _, b in left) / 2**30:.3f} GiB on every device: {names}", flush=True)
   if args.show_placement:
     _show_placement(layout)
+    distributed.shutdown()
     return
   if layout.frozen:
     trained = sum(x.size for x in jax.tree.leaves(layout.abstract_state[0]))
@@ -503,15 +529,17 @@ def main(argv=None, listeners=()):
       "layout", structure=layout.structure, num_params=work.num_params,
       tokens_per_step=work.tokens_per_step, flops_per_step=work.flops_per_step,
       hardware_flops_per_step=work.hardware_flops_per_step, placement=layout.placement,
-      config=config,
+      mesh_processes=meshes["processes"], config=config,
       parallelism={k: getattr(parallelism, k) for k in records.PARALLELISM},
       fsdp_unsharded_bytes=sum(b for _, _, b in left),
   )
-  if args.run_dir and jax.process_index() == 0:
+  if args.run_dir:
     from jax_titan.observability import env as env_lib  # pylint: disable=g-import-not-at-top
 
-    env_lib.write(os.path.join(args.run_dir, "env.json"), args=args, devices=devices,
-                  placement=layout.placement)
+    # Each process writes the rank map of its own devices.
+    index = jax.process_index()
+    env_lib.write(os.path.join(args.run_dir, f"env.p{index}.json" if index else "env.json"),
+                  args=args, devices=devices, placement=layout.placement)
   if args.eval_every and layout.eval_step is None:
     raise ValueError(f"{layout.structure} has no validation step")
   if args.save_params:
@@ -740,7 +768,7 @@ def main(argv=None, listeners=()):
       with jax.profiler.StepTraceAnnotation("train_step", step_num=step):
         params, opt_states, *delayed, loss, grad_norm = compiled(
             params, opt_states, *delayed, *frozen, tokens, targets)
-        loss, grad_norm = float(loss), float(grad_norm)
+        loss, grad_norm = step_status.read((loss, grad_norm), step)
       if watchdog:
         watchdog.stop()
       dt = time.time() - t0
@@ -773,7 +801,7 @@ def main(argv=None, listeners=()):
       if step == start:
         peaks = [
             (d.memory_stats() or {}).get("peak_bytes_in_use", 0) / 2**30
-            for d in devices
+            for d in jax.local_devices()
         ]
         print("peak HBM per device (GiB): " + " ".join(f"{p:.1f}" for p in peaks), flush=True)
         log.event("memory", step=step, peak_hbm_gib=peaks)
@@ -795,7 +823,8 @@ def main(argv=None, listeners=()):
         # Every batch has eval_batch sequences of seq tokens, so the mean of the batch means
         # is the mean loss over every validation token.
         eval_loss = float(np.mean(
-            [float(compiled_eval(params, *delayed, *frozen, x, t)) for x, t in placed]))
+            [step_status.read([compiled_eval(params, *delayed, *frozen, x, t)], done)[0]
+             for x, t in placed]))
         eval_s = time.time() - t1
         reached = bool(args.target_eval_loss) and eval_loss <= args.target_eval_loss
         print(f"step {done:4d} | validation loss {eval_loss:.4f} over {len(placed)} batches "
@@ -849,6 +878,7 @@ def main(argv=None, listeners=()):
       print(f"figures: {', '.join(map(str, figures))}", flush=True)
     except ImportError:
       pass
+  distributed.shutdown()
   return 0
 
 
