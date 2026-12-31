@@ -114,6 +114,47 @@ def test_packed_rows_give_each_sequence_its_own_logits():
     offset += n
 
 
+def test_the_heads_gradient_is_that_of_logits_cast_from_the_compute_dtype():
+  """The logits are fp32 products of the bf16 activations and head, and their
+  gradient goes back in bf16, as that of bf16 logits cast to fp32 does."""
+  rng = np.random.default_rng(0)
+  h = jnp.asarray(rng.standard_normal((2, 8, 64)), jnp.bfloat16)
+  head = jnp.asarray(rng.standard_normal((64, 256)) * 0.1, jnp.bfloat16)
+  weights = jnp.asarray(rng.standard_normal((2, 8, 256)), jnp.float32)
+  product = jnp.einsum("bse,ev->bsv", h, head, preferred_element_type=jnp.float32)
+  np.testing.assert_array_equal(qwen3._head(h, head), product)
+
+  def gradients(logits):
+    return jax.grad(lambda h, w: jnp.sum(logits(h, w) * weights), argnums=(0, 1))(h, head)
+
+  got = gradients(qwen3._head)
+  want = gradients(lambda h, w: jnp.einsum("bse,ev->bsv", h, w).astype(jnp.float32))
+  for g, w in zip(got, want):
+    assert g.dtype == jnp.bfloat16
+    np.testing.assert_array_equal(np.asarray(g, np.float32), np.asarray(w, np.float32))
+
+
+def test_under_fsdp_the_gradient_gathers_weights_and_not_activations():
+  """With the activations kept on the batch's devices after the embedding and
+  after each layer, FSDP's gradient moves no activations between devices."""
+  devices = jax.devices()
+  if len(devices) < 2:
+    pytest.skip("needs more than one device")
+  mesh = jax.sharding.Mesh(np.asarray(devices), ("data",))
+  rows = jax.sharding.NamedSharding(mesh, P("data"))
+  model = qwen3.Model(qwen3.config_from_hf(CONFIG),
+                      constrain=lambda h: jax.lax.with_sharding_constraint(h, rows))
+  params = model.init(0, model.shardings(mesh, fsdp=True))
+  rng = np.random.default_rng(0)
+  n, width = 2 * len(devices), 64
+  inputs = [jax.device_put(x, rows) for x in (
+      rng.integers(1, 256, (n, width)).astype(np.int32),
+      np.tile(np.arange(width, dtype=np.int32), (n, 1)), np.ones((n, width), np.int32))]
+  hlo = jax.jit(jax.grad(lambda p: model.logits(p, *inputs)[0].mean())).lower(
+      params).compile().as_text()
+  assert " all-to-all(" not in hlo
+
+
 def test_a_checkpoint_round_trips_through_the_published_layout(tmp_path):
   from jax_titan.rl import hf  # pylint: disable=g-import-not-at-top
 
