@@ -1,0 +1,41 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+#
+# ShellCheck on the shell scripts of this repository, without those of
+# third_party/.
+
+name: ShellCheck
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A merge does not cancel the run of the merge before it.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install ShellCheck
+        # Pinned: a new ShellCheck brings new checks, which would fail unrelated
+        # changes. 0.12.0.1 is the package of ShellCheck 0.12.0.
+        run: |
+          python -m pip install shellcheck-py==0.12.0.1
+          shellcheck --version
+      - name: Run ShellCheck
+        run: shellcheck $(git ls-files '*.sh' ':!third_party')

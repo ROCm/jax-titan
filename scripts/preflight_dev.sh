@@ -136,6 +136,7 @@ lowest=$(printf '%s\n' "${df_out}" | awk "${FREE}"'
 echo "== GPUs"
 nodes=/sys/class/kfd/kfd/topology/nodes
 gpu_id=() gpu_bdf=() gpu_busy=() gpu_used=() gpu_total=()
+# shellcheck disable=SC2012  # The kernel names the nodes by number.
 for n in $(ls "${nodes}" 2>/dev/null | sort -n); do
   id=$(<"${nodes}/${n}/gpu_id")
   [[ ${id} != 0 ]] || continue

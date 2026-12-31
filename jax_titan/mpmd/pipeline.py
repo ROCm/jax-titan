@@ -297,6 +297,7 @@ def make_train_step(
         for i, p in enumerate(stage_params)
     ]
     return jax.value_and_grad(
+        # pylint: disable-next=possibly-used-before-assignment
         lambda c: pipeline_loss(device_fns, c, tokens, targets)
     )(copies)
 

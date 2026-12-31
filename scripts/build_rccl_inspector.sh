@@ -22,7 +22,7 @@ OUT=$ROOT/lib/librccl-profiler-inspector.so
 
 [ -f "$SRC/inspector.cc" ] || { echo "no Inspector source in $SRC" >&2; exit 1; }
 mkdir -p "$BUILD" "$ROOT/lib"
-cp -r "$SRC"/*.cc "$SRC"/*.h "$SRC"/nccl "$BUILD"/
+cp -R "$SRC"/*.cc "$SRC"/*.h "$SRC"/nccl "$BUILD"/
 
 cat > "$BUILD/cuda_compat.h" <<'EOF'
 // The CUDA names the Inspector uses, as HIP.

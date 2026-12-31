@@ -123,7 +123,7 @@ def predict(model: models.Model, gpu: gpus_lib.GPU, lo: Layout, *, compute_effic
                       expert_parallel=lo.ep, fsdp=lo.fsdp, microbatches=m,
                       microbatch_size=lo.microbatch_size, seq_len=lo.seq_len, remat=lo.remat)
   stage_params = memory.per_gpu(model, lay)["params_per_gpu"]
-  dp_k, dp_nodes = _group_nodes(dp, lo.tp, gpn) if dp * lo.tp > gpn else (dp, 1)
+  _, dp_nodes = _group_nodes(dp, lo.tp, gpn) if dp * lo.tp > gpn else (dp, 1)
   if lo.fsdp:
     per_layer = _layer_params(model, lo.tp, lo.ep)
     gathers = stage_layers * (m if lo.pp > 1 else 1)
@@ -138,7 +138,7 @@ def predict(model: models.Model, gpu: gpus_lib.GPU, lo: Layout, *, compute_effic
       stage_layers * m * (6 if lo.remat else 4))
   add("pp", "send_recv", 2 if lo.pp > 1 else 1, 1 if lo.gpus <= gpn else 2, activation, 2 * m)
   if model.moe_layers and lo.ep > 1:
-    ep_k, ep_nodes = _group_nodes(lo.ep, lo.tp, gpn) if lo.ep * lo.tp > gpn else (lo.ep, 1)
+    _, ep_nodes = _group_nodes(lo.ep, lo.tp, gpn) if lo.ep * lo.tp > gpn else (lo.ep, 1)
     moe_calls = model.moe_layers / lo.pp * m * (3 if lo.remat else 2)
     routed = tokens * model.experts_per_token * model.emb
     add("ep", "dispatch", lo.ep, ep_nodes, routed * dispatch_bytes, moe_calls, ep_library)

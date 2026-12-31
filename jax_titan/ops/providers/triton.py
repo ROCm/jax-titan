@@ -461,8 +461,9 @@ def _require_rocm():
     raise RuntimeError(f"jax-triton kernels here run on ROCm GPUs, not {platform}")
 
 
-def aiter():
+def aiter():  # pylint: disable=redefined-builtin
   _require_rocm()
+  # pylint: disable-next=expression-not-assigned
   _rms(), _rms_norm_kernels(), _act(), _rope_kernels(), _triton_gemm()
   return {
       "rms_norm": Impl(rms_norm, "AITER Triton RMSNorm", _rms_norm_supports),

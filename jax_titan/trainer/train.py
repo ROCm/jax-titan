@@ -742,7 +742,7 @@ def main(argv=None, listeners=()):
         # The index is read here; the tokens at the first validation, after run_start.
         held_out = megatron.validation_samples(megatron.prefix_of(eval_path), seq, eval_count)
 
-        def load_eval():
+        def load_eval():  # pylint: disable=function-redefined
           tokens = held_out.batch(0, eval_count)
           if tokens.max() >= work.vocab_size:
             raise ValueError(f"{eval_path} has token ids beyond the vocabulary")
@@ -759,7 +759,7 @@ def main(argv=None, listeners=()):
     first = eval_batches[0] if eval_batches else np.zeros((eval_batch, seq + 1), np.int32)
     layout.eval_step.lower(params, *delayed, *frozen, *layout.put_batch(first))
 
-  def meta(step):
+  def meta(step):  # pylint: disable=function-redefined
     return {
         "step": step, "model": args.model, "config": config,
         "stages": checkpoint.stage_sizes(layout.abstract_state[0]),
