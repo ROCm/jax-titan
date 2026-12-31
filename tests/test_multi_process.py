@@ -25,8 +25,11 @@ FLAGS = [
     '--model_overrides={"vocab_size": 1024}', "--dtype=float32",
     "--eval_every=2", "--eval_batches=1",
 ]
-# The most memory a process here may lock: a pipeline over CPU processes needs no limit.
-LOCKED_MEMORY = resource.getrlimit(resource.RLIMIT_MEMLOCK)[1]
+# 64 KiB of locked memory, or the hard limit where it is lower. A pipeline over CPU
+# processes passes it within its first transfers: XLA's zero-copy sends then fail
+# with ENOBUFS and copy (third_party/patches/xla-socket-transfer-copy-on-enobufs.patch).
+_HARD_LIMIT = resource.getrlimit(resource.RLIMIT_MEMLOCK)[1]
+SMALL_LOCKED_MEMORY = 65536 if _HARD_LIMIT == resource.RLIM_INFINITY else min(65536, _HARD_LIMIT)
 
 
 def _free_ports(count: int) -> list[int]:
@@ -134,11 +137,10 @@ def test_fsdp_over_two_processes_trains_as_one_and_resumes_in_one(tmp_path):
   np.testing.assert_allclose([steps[2], steps[3]], [ref_steps[2], ref_steps[3]], rtol=1e-6)
 
 
-@pytest.mark.skipif(LOCKED_MEMORY != resource.RLIM_INFINITY,
-                    reason="locked memory is limited (ulimit -l), which the trainer refuses")
 def test_pipeline_with_a_stage_in_each_process_trains_as_one(tmp_path):
   reference = _single(tmp_path, "one", "--pipeline_parallel=2")
-  _assert_ok(_launch(tmp_path, "two", "--pipeline_parallel=2", transfer=True))
+  _assert_ok(_launch(tmp_path, "two", "--pipeline_parallel=2", transfer=True,
+                     locked_memory=SMALL_LOCKED_MEMORY))
   for i in range(2):
     _assert_same(tmp_path / f"two.p{i}.jsonl", reference)
 
@@ -152,14 +154,6 @@ def test_multi_process_pipeline_refuses(tmp_path, flags, transfer, message):
   for code, text in _launch(tmp_path, "two", "--pipeline_parallel=2", *flags, transfer=transfer):
     assert code != 0
     assert message in text
-
-
-def test_cpu_pipeline_over_processes_refuses_limited_locked_memory(tmp_path):
-  limit = 65536 if LOCKED_MEMORY == resource.RLIM_INFINITY else min(65536, LOCKED_MEMORY)
-  for code, text in _launch(tmp_path, "two", "--pipeline_parallel=2", transfer=True,
-                            locked_memory=limit):
-    assert code != 0
-    assert "needs unlimited locked memory" in text
 
 
 @pytest.mark.parametrize("flags, message", [

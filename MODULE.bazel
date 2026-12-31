@@ -74,6 +74,10 @@ bazel_dep(name = "xla")
 archive_override(
     module_name = "xla",
     integrity = "sha256-HHalE1qhU1bej4JCSZl5Qa+eGmjLc+zH2QmFed1vJqA=",
+    patch_strip = 1,
+    patches = [
+        "//third_party/patches:xla-socket-transfer-copy-on-enobufs.patch",
+    ],
     strip_prefix = "xla-" + XLA_COMMIT,
     urls = ["https://github.com/ROCm/xla/archive/%s.tar.gz" % XLA_COMMIT],
 )

@@ -457,27 +457,6 @@ def _scalars(key: str, *values) -> list:
   return json.loads(client.blocking_key_value_get_bytes(key, 10 * 60 * 1000))
 
 
-def _allow_locked_memory():
-  """Raises this process's locked-memory limit to its hard limit, or stops the run.
-
-  The CPU backend's cross-host transfers are XLA's socket transfers, which send
-  with MSG_ZEROCOPY. Its pages count against RLIMIT_MEMLOCK, and a send past the
-  limit fails: XLA then drops the rest of the transfer without an error, and the
-  receiving process waits for ever.
-  """
-  import resource  # pylint: disable=g-import-not-at-top
-
-  soft, hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)
-  if soft != hard:
-    resource.setrlimit(resource.RLIMIT_MEMLOCK, (hard, hard))
-  if hard != resource.RLIM_INFINITY:
-    raise RuntimeError(
-        f"a pipeline over several CPU processes needs unlimited locked memory, and this process "
-        f"may lock {hard} bytes: XLA's cross-host transfers send with MSG_ZEROCOPY, and a send "
-        "past the limit drops the transfer and hangs the run. Raise the limit: ulimit -l "
-        "unlimited, or docker run --ulimit memlock=-1:-1")
-
-
 def _enable_rccl_inspector(run_dir: str):
   """Loads the RCCL Inspector into RCCL, which reads these before JAX starts it."""
   plugin = os.environ.get("JAX_TITAN_RCCL_INSPECTOR") or str(
@@ -573,8 +552,6 @@ def main(argv=None, listeners=()):
       raise NotImplementedError(
           "--checkpoint_dir in a multi-process pipeline: each stage's arrays lie in one "
           "process, and Orbax saves no such array in a multi-process run")
-    if devices[0].platform == "cpu":
-      _allow_locked_memory()
   description = parallelism.describe()
   if args.ops:
     description += f" | ops {args.ops}"

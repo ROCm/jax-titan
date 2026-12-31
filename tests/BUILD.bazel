@@ -169,9 +169,6 @@ jax_titan_test(
 jax_titan_test(
     name = "test_multi_process",
     cpu_shards = 2,
-    # The workers limit the memory a test may lock, and a CPU pipeline over
-    # processes hangs under a limit (the trainer's _allow_locked_memory).
-    expected_skips = ["locked memory is limited"],
 )
 
 jax_titan_test(
