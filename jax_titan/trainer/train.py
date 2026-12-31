@@ -41,7 +41,10 @@ from jax_titan.trainer.layout import EVAL_STEPS
 
 # Flags that may differ between the processes of one run (jax_titan.runtime): their own, and
 # --profile_dir, which defaults to a directory of the host's JAX_TITAN_ROOT.
-_PER_PROCESS = ("process_id", "local_device_ids", "transfer_address", "log_file", "profile_dir")
+_PER_PROCESS = ("process_id", "local_device_ids", "transfer_address", "log_file", "profile_dir",
+                "events")
+# How long --pause_at_step waits to be stopped.
+_PAUSE_S = 3600
 
 
 def parse_args(argv=None):
@@ -332,6 +335,41 @@ def parse_args(argv=None):
       help="Steps between checkpoints; 0 saves only after the last step.",
   )
   parser.add_argument(
+      "--checkpoint_keep", type=int, default=2,
+      help="The latest checkpoints to keep in --checkpoint_dir; 0 keeps every one, as under "
+      "the driver, which deletes the ones a restart cannot need.",
+  )
+  parser.add_argument(
+      "--restore_from", default="",
+      help="A checkpoint directory to restore from, which the run only reads, in place of "
+      "resuming from --checkpoint_dir: a restart of the driver (jax_titan.runtime.driver) "
+      "restores another attempt's checkpoint and writes its own into a new --checkpoint_dir.",
+  )
+  parser.add_argument(
+      "--restore_step", type=int, default=None,
+      help="The step of --restore_from to restore, which must be complete; default its latest "
+      "complete step.",
+  )
+  parser.add_argument(
+      "--events", default="",
+      help="fd:N or tcp:HOST:PORT: where the process sends its records "
+      "(jax_titan.runtime.events), for the driver; default none.",
+  )
+  parser.add_argument("--run_id", default="", help="The run that the records name.")
+  parser.add_argument("--attempt", type=int, default=0, help="The attempt that the records name.")
+  parser.add_argument("--plan_digest", default="",
+                      help="The driver's digest of the run's plan, which every record carries.")
+  parser.add_argument(
+      "--ready_every", type=int, default=0,
+      help="Every this many updates, wait until the training state is on the devices and report "
+      "it ready to --events; 0 reports it ready only at saves.",
+  )
+  parser.add_argument(
+      "--pause_at_step", type=int, default=0,
+      help="For recovery drills: once the state after this many updates is ready and the "
+      "checkpoints saved so far are written, report it and wait until the process is stopped.",
+  )
+  parser.add_argument(
       "--profile_steps", default="",
       help="START:END traces steps [START, END) with jax.profiler into "
       "--profile_dir.",
@@ -472,6 +510,20 @@ def main(argv=None, listeners=()):
       device_kind=devices[0].device_kind, jax_version=jax.__version__, args=vars(args),
       clocks=distributed.clocks("start"),
   )
+  events = None
+  if args.events:
+    from jax_titan.runtime import events as events_lib  # pylint: disable=g-import-not-at-top
+
+    events = events_lib.Sender(args.events, {
+        "run_id": args.run_id, "attempt": args.attempt, "plan_digest": args.plan_digest,
+        "rank": jax.process_index()})
+
+  def report(kind, step=None, phase="", **payload):
+    if events:
+      events.send(kind, step, phase, **payload)
+
+  report("start", phase="start", pid=os.getpid(), host=socket.gethostname(),
+         processes=jax.process_count(), local_devices=[int(d.id) for d in jax.local_devices()])
 
   decay_steps = (args.lr_decay_steps
                  or max(args.steps, args.warmup_steps + 1) - args.warmup_steps)
@@ -551,18 +603,29 @@ def main(argv=None, listeners=()):
 
   # Frozen parameters are not checkpointed; a run that resumes reads them again.
   frozen_from = os.path.abspath(args.init_from) if args.init_from else f"seed {args.seed}"
-  ckpt = None
+  ckpt = source = None
   start = 0
-  if args.checkpoint_dir:
+  if args.checkpoint_dir or args.restore_from:
+    from jax_titan.runtime import commits  # pylint: disable=g-import-not-at-top
     from jax_titan.trainer import checkpoint  # pylint: disable=g-import-not-at-top
 
-    ckpt = checkpoint.Checkpointer(args.checkpoint_dir, save_every=args.checkpoint_every)
-    start = ckpt.latest_step() or 0
+    if args.checkpoint_dir:
+      ckpt = source = checkpoint.Checkpointer(args.checkpoint_dir,
+                                              save_every=args.checkpoint_every,
+                                              keep=args.checkpoint_keep or None)
+    if args.restore_from:
+      source = checkpoint.Checkpointer(args.restore_from, keep=None)
+      if args.restore_step is not None and not commits.complete(args.restore_from,
+                                                                args.restore_step):
+        raise ValueError(f"--restore_from={args.restore_from} holds no complete checkpoint of "
+                         f"step {args.restore_step}")
+    start = (args.restore_step if args.restore_from and args.restore_step is not None
+             else source.latest_step() or 0)
   t0 = time.time()
   if start:
     # The cut of the model into stages ties a checkpoint; the degrees and the pipeline do not.
     stages = checkpoint.stage_sizes(layout.abstract_state[0])
-    meta = ckpt.meta(start)
+    meta = source.meta(start)
     if "stages" not in meta:
       raise ValueError(
           f"{args.checkpoint_dir} was written before checkpoints recorded the stages of the "
@@ -588,13 +651,17 @@ def main(argv=None, listeners=()):
           f"the checkpoint holds {meta['model']} in stages of {meta['stages']} parameters, "
           f"not {args.model} in stages of {stages}: resume with the same --num_stages and "
           "--stage_layers")
-    (params, opt_states), _ = ckpt.restore(start, layout.abstract_state)
+    (params, opt_states), _ = source.restore(start, layout.abstract_state,
+                                             discard_after=source is ckpt)
     state_s = time.time() - t0
-    print(f"restored step {start} from {args.checkpoint_dir} in {state_s:.1f}s", flush=True)
+    print(f"restored step {start} from {args.restore_from or args.checkpoint_dir} in "
+          f"{state_s:.1f}s", flush=True)
+    report("restored", start, "restore", seconds=state_s)
   else:
     params, opt_states = layout.init()
     state_s = time.time() - t0
     print(f"initialized params and optimizer state in {state_s:.1f}s", flush=True)
+    report("initialized", 0, "restore", seconds=state_s)
   log.event("state", seconds=state_s, restored_step=start)
   frozen = (layout.frozen(),) if layout.frozen else ()
   # The weights whose linear layers keep a state under fp8_delayed, by stage: a checkpoint
@@ -602,7 +669,7 @@ def main(argv=None, listeners=()):
   delayed_keys = ([sorted(s) for s in layout.abstract_delayed_state]
                   if layout.init_delayed_state else None)
   restore_delayed = bool(layout.init_delayed_state and start
-                         and ckpt.meta(start).get("delayed_state_keys") == delayed_keys)
+                         and source.meta(start).get("delayed_state_keys") == delayed_keys)
   if layout.init_delayed_state and start and not restore_delayed:
     print("fp8_delayed: the checkpoint holds no state for these linear layers, so it starts "
           "new", flush=True)
@@ -613,7 +680,7 @@ def main(argv=None, listeners=()):
     if not layout.init_delayed_state:
       return ()
     if restore_delayed:
-      return (ckpt.restore_delayed_state(start, layout.abstract_delayed_state),)
+      return (source.restore_delayed_state(start, layout.abstract_delayed_state),)
     return (layout.init_delayed_state(),)
 
   delayed = delayed_at_start()
@@ -628,6 +695,7 @@ def main(argv=None, listeners=()):
   t2 = time.time()
   print(f"lowered in {t1 - t0:.1f}s, compiled in {t2 - t1:.1f}s", flush=True)
   log.event("compile", lower_s=t1 - t0, compile_s=t2 - t1, programs=step_programs(lowered))
+  report("compiled", start, "compile", lower_s=t1 - t0, compile_s=t2 - t1)
   selected = [dataclasses.asdict(s) for s in ops.selections()]
   print("ops:\n  " + ops.summary().replace("\n", "\n  "), flush=True)
 
@@ -746,7 +814,8 @@ def main(argv=None, listeners=()):
     # The warm-up changed the state: start again from the initial or restored one.
     params = opt_states = None
     if start:
-      (params, opt_states), _ = ckpt.restore(start, layout.abstract_state)
+      (params, opt_states), _ = source.restore(start, layout.abstract_state,
+                                               discard_after=False)
     else:
       params, opt_states = layout.init()
     delayed = delayed_at_start()
@@ -798,6 +867,7 @@ def main(argv=None, listeners=()):
           flush=True,
       )
       log.write(record)
+      report("step", step + 1, "train", loss=loss, grad_norm=grad_norm, step_time_s=dt)
       if step == start:
         peaks = [
             (d.memory_stats() or {}).get("peak_bytes_in_use", 0) / 2**30
@@ -832,6 +902,7 @@ def main(argv=None, listeners=()):
               flush=True)
         log.event("eval", step=done, loss=eval_loss, seconds=time.time() - t0,
                   compile_s=compile_s, samples=done * num_mb * mb, eval_samples=eval_count)
+      ready = False
       if ckpt:
         t0 = time.time()
         force = step + 1 == args.steps or reached
@@ -839,6 +910,23 @@ def main(argv=None, listeners=()):
           blocking = time.time() - t0
           print(f"saved step {step + 1} in {blocking:.1f}s", flush=True)
           log.event("save", step=step + 1, blocking_s=blocking)
+          # A save returns once the state is in host memory.
+          report("ready", done, "save")
+          report("saving", done, "save")
+          ready = True
+      if not ready and (done == args.pause_at_step
+                        or args.ready_every and done % args.ready_every == 0):
+        jax.block_until_ready((params, opt_states, *delayed))
+        report("ready", done, "train")
+      if done == args.pause_at_step:
+        # A drill restores the last checkpoint saved before the pause, which must be on storage.
+        if ckpt:
+          ckpt.wait_until_finished()
+        report("paused", done, "pause")
+        print(f"--pause_at_step: the state after step {step} is ready; waiting to be stopped",
+              flush=True)
+        time.sleep(_PAUSE_S)
+        raise TimeoutError(f"--pause_at_step: nothing stopped the process in {_PAUSE_S} s")
       if done == args.fail_at_step:
         print(f"--fail_at_step: exiting after step {step}", flush=True)
         os._exit(75)
@@ -863,6 +951,9 @@ def main(argv=None, listeners=()):
     log.event("end", status=status, steps_done=done - start,
               **({"target_reached": reached} if args.target_eval_loss else {}))
     log.close()
+    report("end", done, "end", status=status)
+    if events:
+      events.close()
   if args.run_dir and jax.process_index() == 0:
     from jax_titan.observability import summarize  # pylint: disable=g-import-not-at-top
 

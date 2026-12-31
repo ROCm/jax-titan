@@ -32,11 +32,12 @@ import orbax.checkpoint as ocp
 from orbax.checkpoint import type_handlers
 from orbax.checkpoint._src.serialization import jax_array_handlers
 
+from jax_titan.runtime import commits
 from jax_titan.runtime import distributed
 from jax_titan.runtime import placement
 
 # meta["state"] of a checkpoint whose stages are checkpoints of their own.
-STAGES = "stages"
+STAGES = commits.STAGES
 
 
 def stage_sizes(stage_params) -> list[int]:
@@ -95,14 +96,15 @@ def _stage_handler(procs: list[int], options) -> ocp.PyTreeCheckpointHandler:
 
 
 class Checkpointer:
-  """Saves every `save_every` steps, keeps the latest `keep` checkpoints.
+  """Saves every `save_every` steps, keeps the latest `keep` checkpoints, or
+  every one with `keep=None`.
 
   Steps count completed training steps, so restoring step `k` resumes with
   the `k`-th step. `meta` is a JSON-serializable dict saved alongside, such as
   the data loader position. Every process of a run makes the same calls.
   """
 
-  def __init__(self, directory: str, *, save_every: int = 0, keep: int = 2):
+  def __init__(self, directory: str, *, save_every: int = 0, keep: int | None = 2):
     self._directory = pathlib.Path(directory).absolute()
     self._keep = keep
     self._processes = jax.process_count()
@@ -148,13 +150,7 @@ class Checkpointer:
     return None
 
   def _complete(self, step: int) -> bool:
-    if not (self._directory / str(step) / "meta").is_dir():
-      return True
-    meta = self.meta(step)
-    if meta.get("state") != STAGES:
-      return True
-    return all((self._directory / STAGES / str(stage) / str(step) / "state").is_dir()
-               for stage in range(len(meta["stage_processes"])))
+    return commits.complete(self._directory, step)
 
   def save(self, step: int, state, meta: dict, delayed_state=None, *,
            force: bool = False) -> bool:
@@ -187,13 +183,19 @@ class Checkpointer:
     return self._manager.save(step, args=ocp.args.Composite(meta=ocp.args.JsonSave(meta)),
                               force=True)
 
-  def _commit(self) -> None:
-    """Waits until every process has written its parts of the steps saved so
-    far, and deletes all but the latest `keep` steps that are complete."""
+  def wait_until_finished(self) -> None:
+    """Waits until this process has written its parts of the steps saved so far."""
     self._manager.wait_until_finished()
     for manager in self._stages.values():
       manager.wait_until_finished()
+
+  def _commit(self) -> None:
+    """Waits until every process has written its parts of the steps saved so
+    far, and deletes all but the latest `keep` steps that are complete."""
+    self.wait_until_finished()
     distributed.barrier("checkpoint")
+    if not self._keep:
+      return
     complete = [s for s in sorted(self._manager.all_steps(read=True)) if self._complete(s)]
     for step in complete[:-self._keep]:
       for manager in self._stages.values():
@@ -206,13 +208,18 @@ class Checkpointer:
     return self._manager.restore(
         step, args=ocp.args.Composite(meta=ocp.args.JsonRestore())).meta
 
-  def restore(self, step: int, target):
+  def restore(self, step: int, target, *, discard_after: bool = True):
     """Returns `(state, meta)`; `target` is a pytree of arrays or
-    ShapeDtypeStructs giving the shapes, dtypes and shardings to restore to."""
+    ShapeDtypeStructs giving the shapes, dtypes and shardings to restore to.
+
+    With `discard_after`, the parts of later steps that a failure cut off are
+    deleted, as a run that resumes into this directory would write them again.
+    """
     meta = self.meta(step)
     if meta.get("state") == STAGES:
       holders = stage_processes(target)
-      self._discard_incomplete_after(step, holders)
+      if discard_after:
+        self._discard_incomplete_after(step, holders)
       return self._restore_stages(step, target, holders), meta
     if self._processes == 1 or all(len(procs) == self._processes
                                    for procs in stage_processes(target)):
