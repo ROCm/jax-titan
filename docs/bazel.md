@@ -133,11 +133,12 @@ ran on: we test what we deliver.
              |                           ${DIST}: jax, jaxlib,
              |                           jax_rocm10_plugin, jax_rocm10_pjrt,
              |                           shardy_mpmd, jax_titan,
-             |                           maxdiffusion.tar.gz, tunix.tar.gz
+             |                           maxdiffusion.tar.gz, tunix.tar.gz,
+             |                           atomrl.tar.gz
              |                                     |
              |                                     v
              |                           pip install, then pytest tests/
-             |                           six CPU shards and one MI350 job
+             |                           six CPU shards, AtomRL, one MI350 job
              v                                     v
     the sources are correct              what we deliver is correct
 ```
@@ -150,7 +151,7 @@ closes that gap by installing the wheels of the same build and running the same
 tests on them ([ci.md](ci.md#the-nightly-workflow)). Because both start from
 the same pins, a failure there is a packaging fault and never a version drift.
 
-Two dependencies have no wheel, so Bazel packs their sources instead and
+Three dependencies have no wheel, so Bazel packs their sources instead and
 `${DIST}` carries them beside the wheels:
 
 - **`//:maxdiffusion_tar`** is the tree fetched at `MAXDIFFUSION_COMMIT` with
@@ -159,17 +160,13 @@ Two dependencies have no wheel, so Bazel packs their sources instead and
   into a `site-packages` directory rather than installed: its own dependencies
   pin JAX below the one built here, and `jax_titan.rl.tunix_loss` needs its
   sources alone, with the `flax` that the `maxtext` extra already brings.
+- **`//:atomrl_tar`** is AtomRL and the `atom` package it imports at
+  `ATOMRL_COMMIT`, laid out as in ROCm/ATOM and put on `PYTHONPATH`. It does not
+  import without `torch` and `ray[default]`, so one job of the nightly installs
+  it rather than all of them ([ci.md](ci.md#the-nightly-workflow)).
 
-Bazel and a pip environment therefore take both from one pin, with no second
+Bazel and a pip environment therefore take each from one pin, with no second
 checkout.
-
-**AtomRL is the gap.** The nightly does not install it, so the tests that
-`pytest.importorskip` it are skipped there — 7 of them, in
-`test_rl_atomrl_worker`, `test_rl_fp8_rollout`, `test_rl_losses`,
-`test_rl_optim` and `test_rl_packing`. Bazel runs them on every pull request
-through `//bazel:atomrl`. A `//:atomrl_tar` beside the two above would not close
-it on its own: unlike Tunix, AtomRL does not import without `torch` and
-`ray[default]`, and nothing wants those on six CPU runners.
 
 `docker/atomrl.Dockerfile` keeps pins of its own: `WHEELS` with
 `.github/ci-wheels.sha256`, and its own `TUNIX_COMMIT`, because it is built

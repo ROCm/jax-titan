@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the JAX-Titan, JAX, ROCm plugin and Shardy MPMD wheels into ${DIST} with their
-# deploy_wheel targets, and the two packages that have no wheel beside them:
-# MaxDiffusion's patched tree as maxdiffusion.tar.gz and Tunix's sources as
-# tunix.tar.gz, so that ${DIST} holds everything a pip environment needs. Run
+# deploy_wheel targets, and the three packages that have no wheel beside them:
+# MaxDiffusion's patched tree as maxdiffusion.tar.gz, and the sources of Tunix and
+# AtomRL as tunix.tar.gz and atomrl.tar.gz, so that ${DIST} holds everything a pip environment needs. Run
 # inside the TheRock container. Arguments are more Bazel options, such as
 # --config=rocm_rbe_dev.
 #
@@ -16,7 +16,7 @@ mkdir -p "${DIST:-$root/dist}"
 # Absolute: bazel run starts in the target's runfiles.
 dist=$(realpath "${DIST:-$root/dist}")
 # Earlier outputs are read-only, and pip installs ${DIST}/<package>-*.whl.
-rm -f "$dist"/*.whl "$dist"/maxdiffusion.tar.gz "$dist"/tunix.tar.gz
+rm -f "$dist"/*.whl "$dist"/maxdiffusion.tar.gz "$dist"/tunix.tar.gz "$dist"/atomrl.tar.gz
 
 TARGETS=(
     //:deploy_jax_wheel
@@ -27,6 +27,7 @@ TARGETS=(
     //:deploy_jax_titan_wheel
     //:deploy_maxdiffusion_tar
     //:deploy_tunix_tar
+    //:deploy_atomrl_tar
 )
 
 options=(--config=rocm)

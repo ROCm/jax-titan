@@ -32,22 +32,23 @@ The pull request workflow runs the tests against JAX's and Shardy's Python
 sources inside Bazel and installs nothing, so nothing there runs the wheels
 themselves. The workflow `JAX-Titan nightly`
 ([jax_titan_nightly.yml](../.github/workflows/jax_titan_nightly.yml)) does: it
-is the install of [getting_started.md](getting_started.md) in three jobs, which
+is the install of [getting_started.md](getting_started.md) in four jobs, which
 is what CI ran on every pull request before Bazel. It starts at 02:41 UTC, and
 `gh workflow run jax_titan_nightly.yml` starts it by hand.
 
 The job `Wheels` runs `scripts/build_jax_titan.sh` on the cluster and uploads
-its `${DIST}` as two artifacts, so that everything installed below is built
+its `${DIST}` as three artifacts, so that everything installed below is built
 here, not downloaded from a release or from a checkout of its own.
 [bazel.md](bazel.md#dependencies) has the diagram of where the versions come
 from and why they are written down once:
 
 | Artifact | What it holds | Who takes it |
 |---|---|---|
-| `wheels` | `jax`, `jaxlib`, `shardy_mpmd`, `maxdiffusion.tar.gz` and `tunix.tar.gz` | Both test jobs |
+| `wheels` | `jax`, `jaxlib`, `shardy_mpmd`, `maxdiffusion.tar.gz` and `tunix.tar.gz` | Every test job |
 | `rocm-wheels` | `jax_rocm10_plugin` and `jax_rocm10_pjrt` | The GPU job |
+| `atomrl` | `atomrl.tar.gz` | The AtomRL job |
 
-Two of the dependencies publish no wheel, so Bazel packs the tree it fetched and
+Three of the dependencies publish no wheel, so Bazel packs the tree it fetched and
 the jobs unpack that:
 
 - `//:maxdiffusion_tar` holds MaxDiffusion at `MAXDIFFUSION_COMMIT` with the
@@ -59,6 +60,8 @@ the jobs unpack that:
   `jax_titan.rl.tunix_loss` needs its sources alone.
   [docker/atomrl.Dockerfile](../docker/atomrl.Dockerfile) puts it on the path
   the same way.
+- `//:atomrl_tar` holds AtomRL, its example configs and the `atom` package it
+  imports at `ATOMRL_COMMIT`. The AtomRL job puts it on `PYTHONPATH`.
 
 The `jax_titan` wheel of the build is not used: the jobs install this checkout
 with `pip install -e`, as CI did before.
@@ -70,9 +73,14 @@ with `pip install -e`, as CI did before.
 | JAX-Titan | `pip install -e` with the extras `test,plots,maxtext,maxdiffusion,command_a,ideogram,mlperf` | `pip install -e` with `test,maxtext,maxdiffusion,transformers,diffusers,command_a`, so transformers and diffusers run through torchax on PyTorch's CPU build |
 | Command | `python -m pytest tests/`, in six groups of about equal time that pytest-split makes from [tests/cpu_test_durations.json](../tests/cpu_test_durations.json) | `python -m pytest tests/ --gpus=1` |
 
-Both jobs take every other package at the version
+The job `AtomRL actor tests (CPU)` is a third one, on one `ubuntu-24.04` runner. It
+installs the same wheels with the extras `test,maxtext,atomrl`, which bring
+PyTorch's CPU build and Ray, and runs `tests/test_rl_*.py`. It passes
+`--fail-on-skip`, so a test that skips for a missing package fails the job.
+
+The jobs take every other package at the version
 [.github/ci-constraints.txt](../.github/ci-constraints.txt) names, and install
-into a Python 3.12, which is what the wheels are built for: the CPU job takes
+into a Python 3.12, which is what the wheels are built for: the CPU jobs take
 one from `actions/setup-python`, and the GPU job the container's, in a virtual
 environment made with `--system-site-packages`, since the container's ROCm is a
 set of Python packages.
@@ -87,7 +95,7 @@ itself, `.github/ci-constraints.txt`, `pyproject.toml` and its extras,
 every pull request.
 
 **Forks.** The `Wheels` job needs the cluster, so it does not run for a pull
-request from a fork, and the two test jobs are skipped with it.
+request from a fork, and the test jobs are skipped with it.
 
 GitHub runs a scheduled workflow from the default branch only, and offers
 `workflow_dispatch` only for a file that is already on it. The workflow is in
@@ -102,14 +110,14 @@ the tests **skip rather than fail**, so the nightly stays green while covering
 less.
 
 Under Bazel this cannot happen: `--fail-on-skip` turns a skip nobody declared
-into a failure ([bazel.md](bazel.md#targets)). The nightly
-runs pytest outside Bazel and has no such guard, so the gaps below are held by
+into a failure ([bazel.md](bazel.md#targets)). In the
+nightly only the AtomRL job passes that option, so the gaps below are held by
 this table alone. Check it before changing an extra above:
 
 | Not installed | Where | Tests that skip | Why not |
 |---|---|---|---|
-| `atomrl` | Both jobs | 7 of `tests/test_rl_*.py` | AtomRL has no wheel, and a `//:atomrl_tar` next to `//:tunix_tar` would not be enough on its own: unlike Tunix it does not import without PyTorch and `ray[default]`, which the `atomrl` extra installs and which nothing wants on six CPU runners. [docker/atomrl.Dockerfile](../docker/atomrl.Dockerfile) is the one place that has both. |
-| `transformers` | CPU job | `test_transformers_adapter`, `test_qwen3`, `test_rl_hf`, `test_rl_policy`, `test_mlperf_training`, `test_command_a*` | Deliberate, and inherited from the pre-Bazel CI: PyTorch on six CPU runners, and these compare against a reference implementation the GPU job already runs. |
+| `atomrl`, with PyTorch and Ray | CPU and GPU jobs | 88 cases of `tests/test_rl_*.py`, in the CPU job | The AtomRL job runs them, on one runner instead of six. |
+| `transformers` | CPU job | `test_transformers_adapter`, `test_qwen3`, `test_mlperf_training`, `test_command_a*` | Deliberate, and inherited from the pre-Bazel CI: PyTorch on six CPU runners, and these compare against a reference implementation the GPU job already runs. |
 | `diffusers` | CPU job | `test_flux`, `test_flux2_vae`, `test_counters`, `test_grad_norm` | The same. |
 
 `tunix` is the one that was fixed rather than written down: `jax_titan/rl/`

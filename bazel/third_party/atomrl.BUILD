@@ -27,3 +27,18 @@ py_library(
     ],
     visibility = ["//visibility:public"],
 )
+
+# The same files, which //:atomrl_tar packs for a pip environment outside Bazel.
+# They go on the path as they are, as docker/atomrl.Dockerfile has them. LICENSE
+# marks the root of the tree.
+exports_files(["LICENSE"])
+
+filegroup(
+    name = "sources",
+    srcs = glob([
+        "atom/**",
+        "atomrl/atomrl/**",
+        "atomrl/examples/**",
+    ]),
+    visibility = ["//visibility:public"],
+)

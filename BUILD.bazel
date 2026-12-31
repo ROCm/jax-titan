@@ -130,3 +130,23 @@ deploy_wheel(
     name = "deploy_tunix_tar",
     wheel = ":tunix_tar",
 )
+
+# AtomRL and the atom package it imports, at MODULE.bazel's ATOMRL_COMMIT, with
+# AtomRL's example configs, which a test reads. Both are laid out as in ROCm/ATOM:
+# PYTHONPATH=DIR/atomrl:DIR, as in docker/atomrl.Dockerfile.
+genrule(
+    name = "atomrl_tar",
+    srcs = [
+        "@atomrl//:LICENSE",
+        "@atomrl//:sources",
+    ],
+    outs = ["atomrl.tar.gz"],
+    cmd = "tar --dereference --sort=name --mtime=@0 --owner=0 --group=0 " +
+          "--numeric-owner -czf $@ " +
+          "-C $$(dirname $(execpath @atomrl//:LICENSE)) atom atomrl/atomrl atomrl/examples",
+)
+
+deploy_wheel(
+    name = "deploy_atomrl_tar",
+    wheel = ":atomrl_tar",
+)

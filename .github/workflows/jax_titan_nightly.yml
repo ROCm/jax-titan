@@ -10,12 +10,15 @@
 #
 # The job `Wheels` runs scripts/build_jax_titan.sh on the cluster and hands its
 # ${DIST} to the test jobs as artifacts: jax, jaxlib, the two ROCm wheels,
-# Shardy's MPMD package, and MaxDiffusion's patched tree, which has no wheel
-# (//:maxdiffusion_tar). Nothing here comes from a release or from a checkout of
+# Shardy's MPMD package, and three packages that have no wheel: MaxDiffusion's
+# patched tree (//:maxdiffusion_tar), Tunix (//:tunix_tar) and AtomRL
+# (//:atomrl_tar). Nothing here comes from a release or from a checkout of
 # its own. The CPU job adds MaxText and MaxDiffusion and runs every test but
-# those marked gpu, split over six runners; the GPU job runs in the TheRock
+# those marked gpu, split over six runners; the AtomRL job adds MaxText, PyTorch's
+# CPU build, Ray and AtomRL, and runs the tests of jax_titan.rl, most of which
+# the CPU job skips for want of PyTorch; the GPU job runs in the TheRock
 # container, adds the ROCm wheels, and transformers and diffusers with torchax
-# and PyTorch's CPU build, and runs the gpu tests that need one GPU. Both take
+# and PyTorch's CPU build, and runs the gpu tests that need one GPU. All take
 # the versions of their other packages from .github/ci-constraints.txt.
 #
 # It runs once a night, and on a pull request that changes what it builds or
@@ -85,8 +88,8 @@ jobs:
             --bes_keywords="${GITHUB_EVENT_NAME}"
       - name: Show what was built
         run: ls -l dist/
-      # Two artifacts: the CPU jobs need no ROCm wheel, and those are the large
-      # ones. The jax_titan wheel of the build is left out; the jobs below
+      # Three artifacts: the CPU jobs need no ROCm wheel, and those are the large
+      # ones, and only one job needs AtomRL. The jax_titan wheel of the build is left out; the jobs below
       # install this checkout with `pip install -e`, as CI did before Bazel.
       - name: Upload the wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -104,6 +107,12 @@ jobs:
         with:
           name: rocm-wheels
           path: dist/jax_rocm10_*.whl
+          if-no-files-found: error
+      - name: Upload AtomRL
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: atomrl
+          path: dist/atomrl.tar.gz
           if-no-files-found: error
 
   cpu-tests:
@@ -155,6 +164,51 @@ jobs:
         run: >-
           python -m pytest tests/ --splits=6 --group=${{ matrix.group }}
           --splitting-algorithm=least_duration --durations-path=tests/cpu_test_durations.json
+
+  atomrl-tests:
+    name: AtomRL actor tests (CPU)
+    needs: wheels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # The version the wheels are built for (cp312).
+          python-version: "3.12"
+      - name: Download the build
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: wheels
+          path: dist
+      - name: Download AtomRL
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: atomrl
+          path: dist
+      - name: Install JAX-Titan
+        # As docker/atomrl.Dockerfile installs it, with AtomRL's dependencies
+        # (atomrl/pyproject.toml), at the versions of ci-constraints.txt.
+        run: |
+          python -m pip install dist/*.whl -e ".[test,maxtext,atomrl]" accelerate \
+            -c .github/ci-constraints.txt --extra-index-url https://download.pytorch.org/whl/cpu
+      - name: Unpack Tunix and AtomRL
+        run: |
+          tar -xzf dist/tunix.tar.gz \
+            -C "$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+          mkdir "$RUNNER_TEMP/atom"
+          tar -xzf dist/atomrl.tar.gz -C "$RUNNER_TEMP/atom"
+      - name: Show installed versions
+        run: python -m pip freeze
+      - name: Run tests
+        # The tests skip what they cannot import, and this job is there to run what
+        # the CPU job skips, so a skip fails it. The runner has no RCCL; Bazel's
+        # test_rl_sync_gpu_2 runs that test.
+        run: >-
+          PYTHONPATH="$RUNNER_TEMP/atom/atomrl:$RUNNER_TEMP/atom" python -m pytest tests/test_rl_*.py
+          --fail-on-skip --expected-skip="no RCCL or NCCL library"
 
   gpu-tests:
     name: GPU tests (MI350)
