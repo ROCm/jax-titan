@@ -341,9 +341,46 @@ def parse_args(argv=None):
       help="Exit at once with code 75 after this many steps, without finishing saves or "
       "logging an end event, to rehearse a restart (ETTR, restart cost, lost work).",
   )
-  parser.add_argument("--platform", default="", help="'cpu' runs on 8 CPU devices.")
+  parser.add_argument(
+      "--platform", default="",
+      help="'cpu' runs on 8 CPU devices, split evenly between the processes of a "
+      "multi-process run.")
+  parser.add_argument(
+      "--num_processes", type=int, default=1,
+      help="Processes of a run over several nodes, one per node, each driving the devices of "
+      "its node: with more than one, each process calls jax.distributed.initialize before "
+      "anything else, and the devices of all processes make the run's devices. A pipeline "
+      "whose stages lie in several processes also needs --transfer_address "
+      "(docs/multi_node.md).",
+  )
+  parser.add_argument(
+      "--process_id", type=int, default=0,
+      help="This process's index in a multi-process run, 0 to --num_processes - 1; process 0 "
+      "hosts the coordinator and writes the run directory's results.",
+  )
+  parser.add_argument(
+      "--coordinator_address", default="",
+      help="host:port of the coordinator on process 0's node, which every process of a "
+      "multi-process run connects to: an address the other nodes reach, not localhost.",
+  )
+  parser.add_argument(
+      "--transfer_address", default="",
+      help="host:port this process listens on for the transfers between the stages of a "
+      "pipeline whose device meshes are in different processes (JAX's "
+      "jax_cross_host_transfer_socket_address): an address the other nodes reach, with a free "
+      "port, not 0, since the address is advertised as given. A multi-process pipeline needs "
+      "it in every process.",
+  )
   parser.add_argument("--seed", type=int, default=0)
-  return parser.parse_args(argv)
+  args = parser.parse_args(argv)
+  if args.num_processes < 1 or not 0 <= args.process_id < args.num_processes:
+    parser.error(f"--process_id={args.process_id} is not in 0..{args.num_processes - 1}")
+  if args.num_processes > 1 and not args.coordinator_address:
+    parser.error("--num_processes > 1 needs --coordinator_address=host:port")
+  if args.platform == "cpu" and 8 % args.num_processes:
+    parser.error(f"--platform=cpu splits 8 devices: --num_processes={args.num_processes} "
+                 "does not divide them")
+  return args
 
 
 def _show_placement(layout) -> None:
@@ -395,6 +432,31 @@ def step_programs(lowered) -> dict[str, int]:
   return gemms.program_calls(lowered.as_text())
 
 
+def _scalars(key: str, *values) -> list:
+  """The Python floats of a step's scalar outputs, in every process.
+
+  A pipeline leaves them on its last stage's devices, which may all be another
+  process's. Then the lowest process that holds them publishes them in the
+  coordinator's key-value store under `key`, unique in the run, and the others
+  read them there. `values` share one sharding.
+  """
+  import jax  # pylint: disable=g-import-not-at-top
+
+  holders = {d.process_index for d in values[0].sharding.device_set}
+  local = [float(v) for v in values] if jax.process_index() in holders else None
+  if len(holders) == jax.process_count():
+    return local
+  from jax._src import distributed  # pylint: disable=g-import-not-at-top
+
+  client = distributed.global_state.client
+  key = f"jax_titan/scalars/{key}"
+  if jax.process_index() == min(holders):
+    client.key_value_set_bytes(key, json.dumps(local).encode())
+  if local is not None:
+    return local
+  return json.loads(client.blocking_key_value_get_bytes(key, 10 * 60 * 1000))
+
+
 def _enable_rccl_inspector(run_dir: str):
   """Loads the RCCL Inspector into RCCL, which reads these before JAX starts it."""
   plugin = os.environ.get("JAX_TITAN_RCCL_INSPECTOR") or str(
@@ -425,7 +487,17 @@ def main(argv=None, listeners=()):
   import optax  # pylint: disable=g-import-not-at-top
 
   if args.platform == "cpu":
-    jax.config.update("jax_num_cpu_devices", 8)
+    jax.config.update("jax_num_cpu_devices", 8 // args.num_processes)
+  if args.num_processes > 1:
+    if args.platform == "cpu":
+      # CPU collectives across processes; GPUs use RCCL.
+      jax.config.update("jax_cpu_collectives_implementation", "gloo")
+    if args.transfer_address:
+      # Read when the backend starts: before any device is touched.
+      jax.config.update("jax_cross_host_transfer_socket_address", args.transfer_address)
+    # Before any other JAX call: it joins this process's devices to the others'.
+    jax.distributed.initialize(coordinator_address=args.coordinator_address,
+                               num_processes=args.num_processes, process_id=args.process_id)
 
   import jax_titan  # noqa: F401  pylint: disable=g-import-not-at-top,unused-import
   from jax_titan import ops  # pylint: disable=g-import-not-at-top
@@ -471,6 +543,15 @@ def main(argv=None, listeners=()):
     raise ValueError(f"--eval_samples={eval_count} is not whole batches of {eval_batch}")
   layout, work = builders.build(args, devices, make_optimizer)
   parallelism = layout.parallelism
+  if parallelism.pipeline_parallel > 1 and jax.process_count() > 1:
+    if not args.transfer_address:
+      raise ValueError(
+          "a pipeline whose device meshes are in several processes moves activations between "
+          "them through JAX's cross-host transfers: give every process --transfer_address")
+    if args.checkpoint_dir:
+      raise NotImplementedError(
+          "--checkpoint_dir in a multi-process pipeline: each stage's arrays lie in one "
+          "process, and Orbax saves no such array in a multi-process run")
   description = parallelism.describe()
   if args.ops:
     description += f" | ops {args.ops}"
@@ -515,6 +596,9 @@ def main(argv=None, listeners=()):
   if args.eval_every and layout.eval_step is None:
     raise ValueError(f"{layout.structure} has no validation step")
   if args.save_params:
+    if jax.process_count() > 1:
+      raise NotImplementedError(
+          "--save_params gathers the parameters in one process: not in a multi-process run")
     if layout.export is None:
       raise NotImplementedError(
           "--save_params writes the parameters of Llama, ideogram4 and command-a-plus only")
@@ -740,7 +824,7 @@ def main(argv=None, listeners=()):
       with jax.profiler.StepTraceAnnotation("train_step", step_num=step):
         params, opt_states, *delayed, loss, grad_norm = compiled(
             params, opt_states, *delayed, *frozen, tokens, targets)
-        loss, grad_norm = float(loss), float(grad_norm)
+        loss, grad_norm = _scalars(f"step/{step}", loss, grad_norm)
       if watchdog:
         watchdog.stop()
       dt = time.time() - t0
@@ -771,9 +855,10 @@ def main(argv=None, listeners=()):
       )
       log.write(record)
       if step == start:
+        # This process's devices: another process's give no memory statistics.
         peaks = [
             (d.memory_stats() or {}).get("peak_bytes_in_use", 0) / 2**30
-            for d in devices
+            for d in jax.local_devices()
         ]
         print("peak HBM per device (GiB): " + " ".join(f"{p:.1f}" for p in peaks), flush=True)
         log.event("memory", step=step, peak_hbm_gib=peaks)
@@ -795,7 +880,8 @@ def main(argv=None, listeners=()):
         # Every batch has eval_batch sequences of seq tokens, so the mean of the batch means
         # is the mean loss over every validation token.
         eval_loss = float(np.mean(
-            [float(compiled_eval(params, *delayed, *frozen, x, t)) for x, t in placed]))
+            [_scalars(f"eval/{done}/{i}", compiled_eval(params, *delayed, *frozen, x, t))[0]
+             for i, (x, t) in enumerate(placed)]))
         eval_s = time.time() - t1
         reached = bool(args.target_eval_loss) and eval_loss <= args.target_eval_loss
         print(f"step {done:4d} | validation loss {eval_loss:.4f} over {len(placed)} batches "
