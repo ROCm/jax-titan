@@ -89,9 +89,11 @@ It also runs on a pull request that changes what it builds or installs, so that
 such a change is tested before it merges rather than a night later. Its `paths`
 are the files this run reads and the Bazel workflow does not: the workflow
 itself, `.github/ci-constraints.txt`, `pyproject.toml` and its extras,
-`BUILD.bazel`, `MODULE.bazel`, `.bazelrc`, `scripts/build_jax_titan.sh`,
-`bazel/third_party/` and `third_party/patches/`. A change to `tests/` or to
-`jax_titan` does not start it, because the Bazel workflow runs the same tests on
+`BUILD.bazel`, `MODULE.bazel` and its lock, `.bazelrc`, `.bazelversion`,
+`scripts/build_jax_titan.sh`, `bazel/BUILD.bazel`,
+`bazel/build_jax_titan_wheel.py`, `bazel/platforms/`, `bazel/third_party/`,
+`third_party/patches/` and `jax_titan/BUILD.bazel`. A change to `tests/` or to
+the code of `jax_titan` does not start it, because the Bazel workflow runs the same tests on
 every pull request.
 
 **Forks.** The `Wheels` job needs the cluster, so it does not run for a pull

@@ -22,7 +22,15 @@ runs as your uid, so files keep their host owner.
 
 JAX, XLA and Shardy need no checkout: Bazel fetches JAX and XLA at the commits
 of `MODULE.bazel` and applies the patches of `third_party/patches`, and the
-the MPMD package comes from the Shardy that XLA pins.
+MPMD package comes from the Shardy that XLA pins. The wheels carry these commits,
+and a run records them in its `env.json`.
+
+To move an existing `JAX_TITAN_ROOT` to new revisions, build again (step 3) and
+make a new `venv` (step 4). `scripts/slurm_job.sh` builds only when `dist` lacks
+a wheel, so remove `dist` first; it then makes the new `venv` itself, while no
+other job may be using the old one. A second `JAX_TITAN_ROOT` keeps the old stack
+beside the new one. The trees in `src` of a root from before the Bazel build are
+no longer used.
 
 The operator providers JAX-AITER and JAX-Triton, and the Gluon GEMMs of
 gfx950-gluon-tutorials, are git submodules in `third_party/`, pinned to tested

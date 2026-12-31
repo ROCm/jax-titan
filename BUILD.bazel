@@ -33,6 +33,7 @@ genrule(
 filegroup(
     name = "pinned_versions",
     srcs = [
+        "BUILD.bazel",
         "MODULE.bazel",
         ":jax_module_bazel",
         "//jax_titan:models/adapters/maxdiffusion.py",

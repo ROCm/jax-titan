@@ -40,8 +40,14 @@ on:
       - pyproject.toml
       - BUILD.bazel
       - MODULE.bazel
+      - MODULE.bazel.lock
       - .bazelrc
+      - .bazelversion
       - scripts/build_jax_titan.sh
+      - bazel/BUILD.bazel
+      - bazel/build_jax_titan_wheel.py
+      - bazel/platforms/**
+      - jax_titan/BUILD.bazel
       - bazel/third_party/**
       - third_party/patches/**
   workflow_dispatch:

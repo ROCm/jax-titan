@@ -59,6 +59,15 @@ def _git(path: pathlib.Path) -> dict | None:
   return info
 
 
+def _wheel_commits() -> dict:
+  """The JAX, XLA and Shardy commits of the installed wheels, which Bazel writes
+  into Shardy's (bazel/third_party/shardy_mpmd.bzl)."""
+  try:
+    return json.loads(importlib.metadata.distribution("shardy_mpmd").read_text("COMMITS.json") or "{}")
+  except (importlib.metadata.PackageNotFoundError, ValueError):
+    return {}
+
+
 def software() -> dict:
   from jax_titan import paths  # pylint: disable=g-import-not-at-top
 
@@ -74,6 +83,8 @@ def software() -> dict:
     for d in sorted(src.iterdir()):
       if (d / ".git").exists():
         commits[d.name] = _git(d)
+  # Last: a root from before the Bazel build still has the old JAX trees in src.
+  commits.update(_wheel_commits())
   rocm = _read("/opt/rocm/.info/version") or next(
       (v for k, v in sorted(packages.items()) if k.lower().startswith("rocm-sdk")), None)
   return {

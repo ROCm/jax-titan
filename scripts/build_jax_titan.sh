@@ -15,8 +15,9 @@ root=${JAX_TITAN_ROOT:-$(dirname "$PWD")/.jax_titan}
 mkdir -p "${DIST:-$root/dist}"
 # Absolute: bazel run starts in the target's runfiles.
 dist=$(realpath "${DIST:-$root/dist}")
-# Earlier outputs are read-only, and pip installs ${DIST}/<package>-*.whl.
-rm -f "$dist"/*.whl "$dist"/maxdiffusion.tar.gz "$dist"/tunix.tar.gz "$dist"/atomrl.tar.gz
+# Beside the earlier outputs, which stay until every target has built.
+staging=$(mktemp -d "$dist/.build.XXXXXX")
+trap 'rm -rf "$staging"' EXIT
 
 TARGETS=(
     //:deploy_jax_wheel
@@ -38,5 +39,9 @@ for target in "${TARGETS[@]}"; do
     "$@" \
     "$target" \
     -- \
-    "$dist"
+    "$staging"
 done
+
+# pip installs ${DIST}/<package>-*.whl, so no other version of them may stay.
+rm -f "$dist"/{jax,jaxlib,jax_rocm10_plugin,jax_rocm10_pjrt,shardy_mpmd,jax_titan}-*.whl
+mv -f "$staging"/* "$dist"/

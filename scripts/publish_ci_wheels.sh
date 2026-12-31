@@ -2,7 +2,8 @@
 # Publishes the wheels of scripts/build_jax_titan.sh, in ${DIST}, as a draft
 # GitHub release: jax, jaxlib, the two ROCm plugin wheels and Shardy's MPMD
 # package. Run it after a new build. It writes the checksums to
-# .github/ci-wheels.sha256; then publish the draft (docs/ci.md). Needs gh, logged in with write access.
+# .github/ci-wheels.sha256; then publish the draft (docs/ci.md). Needs
+# python3, and gh logged in with write access; no Bazel.
 #
 # Environment: JAX_TITAN_ROOT, DIST (default ${JAX_TITAN_ROOT}/dist), REPOSITORY
 # (default ROCm/jax-titan), TAG (default jax-wheels-<build date>-<jax commit>;
@@ -13,14 +14,28 @@ REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 JAX_TITAN_ROOT=${JAX_TITAN_ROOT:-$(dirname "$REPO")/.jax_titan}
 REPOSITORY=${REPOSITORY:-ROCm/jax-titan}
 DIST=${DIST:-$JAX_TITAN_ROOT/dist}
-# What the wheels were built from: run this from the checkout that built them.
-JAX_REV=$(sed -n 's/^JAX_COMMIT = "\([0-9a-f]*\)"$/\1/p' "$REPO/MODULE.bazel")
-XLA_REV=$(sed -n 's/.*strip_prefix = "xla-\([0-9a-f]*\)",$/\1/p' "$REPO/MODULE.bazel")
-shardy_bzl=$(cd "$REPO" && bazel query --output=location @xla//third_party/shardy:workspace.bzl)
-SHARDY_REV=$(sed -n 's/.*SHARDY_COMMIT = "\([0-9a-f]*\)".*/\1/p' "${shardy_bzl%%:*}")
-
 jaxlib=$(ls "$DIST"/jaxlib-*.whl)
 built=$(date -r "$jaxlib" +%F)
+# Prints a file of a wheel's metadata: WHEEL PATH_IN_DIST_INFO.
+distinfo() {
+  python3 - "$@" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as wheel:
+  [name] = [n for n in wheel.namelist() if n.endswith(".dist-info/" + sys.argv[2])]
+  sys.stdout.write(wheel.read(name).decode())
+PY
+}
+# What the wheels were built from, which Shardy's wheel says.
+commits=$(distinfo "$DIST"/shardy_mpmd-*.whl COMMITS.json)
+rev() {
+  python3 -c 'import json, sys
+commit = json.loads(sys.argv[1])[sys.argv[2]]
+sys.exit(f"{sys.argv[2]} was built from a checkout: {commit}") if not commit["commit"] else print(commit["commit"])' \
+    "$commits" "$1"
+}
+JAX_REV=$(rev jax)
+XLA_REV=$(rev xla)
+SHARDY_REV=$(rev shardy)
 tag=${TAG:-jax-wheels-$built-${JAX_REV:0:7}}
 
 work=$(mktemp -d)
@@ -30,8 +45,7 @@ cp "$DIST"/*.whl "$work/wheels/"
 # This release is of JAX, not of JAX-Titan.
 rm -f "$work"/wheels/jax_titan-*.whl
 # The ROCm plugin wheels carry no copy of their license; the release does.
-jax_license=$(cd "$REPO" && bazel query --output=location @jax_module//:LICENSE)
-cp "${jax_license%%:*}" "$work/LICENSE"
+distinfo "$DIST"/jax-*.whl licenses/LICENSE > "$work/LICENSE"
 (cd "$work" && sha256sum wheels/*.whl) > "$REPO/.github/ci-wheels.sha256"
 
 cat > "$work/notes.md" <<EOF

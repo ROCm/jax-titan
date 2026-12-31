@@ -72,8 +72,8 @@ stage whose output exists on the shared filesystem:
    `<user>_therock-10.1_jax_titan_<JobID>` with the job user's uid.
 3. `build wheels`: only when `${JAX_TITAN_ROOT}/dist` lacks them;
    about 10 min on 236 CPUs, log in `logs/build_jax_titan.log`.
-4. `venv`: only when `${JAX_TITAN_ROOT}/venv/.jax_titan_ok` is missing;
-   about 2 min.
+4. `venv`: only when `${JAX_TITAN_ROOT}/venv/.jax_titan_ok` is missing or
+   older than a wheel in `dist`; about 2 min. A new venv replaces the old one.
 5. `gpu check`: the jax version and 8 `RocmDevice`s.
 6. `train`: the trainer under `timeout -s KILL $TRAIN_TIMEOUT` (default
    45m), step records in `logs/slurm/<JobID>.jsonl`. Skipped with

@@ -67,12 +67,15 @@ archive_override(
     urls = ["https://github.com/google-ml-infra/rules_ml_toolchain/archive/32f682250b7dec0dcce6fcfcd1b945f07cee9cb2.tar.gz"],
 )
 
+# The ROCm/xla commit that JAX's MODULE.bazel pins (tests/test_bazel.py).
+XLA_COMMIT = "34f9aac6d4f8d7e11fc8d57c33b1b3a2ba1939fb"
+
 bazel_dep(name = "xla")
 archive_override(
     module_name = "xla",
     integrity = "sha256-HHalE1qhU1bej4JCSZl5Qa+eGmjLc+zH2QmFed1vJqA=",
-    strip_prefix = "xla-34f9aac6d4f8d7e11fc8d57c33b1b3a2ba1939fb",
-    urls = ["https://github.com/ROCm/xla/archive/34f9aac6d4f8d7e11fc8d57c33b1b3a2ba1939fb.tar.gz"],
+    strip_prefix = "xla-" + XLA_COMMIT,
+    urls = ["https://github.com/ROCm/xla/archive/%s.tar.gz" % XLA_COMMIT],
 )
 
 # flatbuffers transitively depends on aspect_rules_esbuild 0.21.0, which is incompatible with Bazel 9.
@@ -147,7 +150,11 @@ shardy_mpmd = use_repo_rule("//bazel/third_party:shardy_mpmd.bzl", "shardy_mpmd"
 
 shardy_mpmd(
     name = "shardy_mpmd",
+    jax_commit = JAX_COMMIT,
+    jax_file = "@jax_module//:LICENSE",
     shardy_file = "@shardy//shardy/integrations/python/jax/mpmd/jaxlib:BUILD",
+    shardy_workspace = "@xla//third_party/shardy:workspace.bzl",
+    xla_commit = XLA_COMMIT,
 )
 
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")

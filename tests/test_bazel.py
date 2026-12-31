@@ -10,6 +10,8 @@ import sys
 
 import pytest
 
+from jax_titan.observability import env
+
 TESTS = pathlib.Path(__file__).parent
 REPO = TESTS.parent
 
@@ -44,9 +46,25 @@ def test_xla_is_at_jaxs_commit():
   jax_module = REPO / "jax_MODULE.bazel"
   if "TEST_SRCDIR" not in os.environ and not jax_module.exists():
     pytest.skip("needs Bazel, which fetches JAX")
-  pin = r"ROCm/xla/archive/(\w{40})\.tar\.gz"
-  ours = re.search(pin, _read("MODULE.bazel")).group(1)
-  assert ours == re.search(pin, jax_module.read_text()).group(1)
+  ours = re.search(r'^XLA_COMMIT = "(\w{40})"$', _read("MODULE.bazel"), re.M).group(1)
+  theirs = re.search(r"ROCm/xla/archive/(\w{40})\.tar\.gz", jax_module.read_text()).group(1)
+  assert ours == theirs
+
+
+def test_the_wheel_has_the_packages_version():
+  # The nightly builds the wheel; the pull request workflow does not.
+  version = re.search(r'^__version__ = "(.+)"$', _read("jax_titan/__init__.py"), re.M).group(1)
+  assert f'"jax_titan-{version}-py3-none-any.whl"' in _read("BUILD.bazel")
+
+
+def test_a_run_records_the_commits_of_the_wheels(tmp_path, monkeypatch):
+  # Shardy's wheel holds them (bazel/third_party/shardy_mpmd.bzl).
+  info = tmp_path / "shardy_mpmd-0.0.1.dist-info"
+  info.mkdir()
+  (info / "METADATA").write_text("Metadata-Version: 2.1\nName: shardy_mpmd\nVersion: 0.0.1\n")
+  (info / "COMMITS.json").write_text('{"jax": {"commit": "abc"}}')
+  monkeypatch.syspath_prepend(tmp_path)
+  assert env.software()["commits"]["jax"] == {"commit": "abc"}
 
 
 _SKIPS = """

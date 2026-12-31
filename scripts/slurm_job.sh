@@ -2,7 +2,8 @@
 # Slurm batch script for one node: checks the node, starts the TheRock
 # container, builds the JAX wheels and the venv when they are missing, then
 # runs the trainer in the container. Each setup stage is skipped when its
-# output exists, so a resubmitted job continues where the last one stopped. On
+# output exists, so a resubmitted job continues with the first stage that did not
+# finish; new wheels make a new venv. On
 # exit, also after SIGTERM from scancel or the time limit, it runs
 # scripts/cleanup_after_train.sh in the container and removes the container,
 # so the next user finds the GPUs free.
@@ -127,7 +128,9 @@ else
 fi
 
 VENV=$JAX_TITAN_ROOT/venv
-if [[ -f $VENV/.jax_titan_ok ]]; then
+# A venv older than the wheels has another JAX. Making a new one replaces it, so no
+# other job may be using it.
+if [[ -f $VENV/.jax_titan_ok && -z $(find "$DIST" -maxdepth 1 -name '*.whl' -newer "$VENV/.jax_titan_ok" -print -quit) ]]; then
   stage "venv: $VENV exists, skipping"
 else
   stage "venv"
