@@ -28,6 +28,11 @@ this repository once its code has been reviewed.
 A pull request also runs the workflow `Security scan (PR)`, which this page does
 not cover.
 
+The workflow `ShellCheck` ([shellcheck.yml](../.github/workflows/shellcheck.yml))
+checks the shell scripts outside `third_party/` on every pull request and every
+push to `main`. Where a message does not apply, put a `# shellcheck disable=` with
+the reason above the line.
+
 ## The nightly workflow
 
 The pull request workflow runs the tests against JAX's and Shardy's Python

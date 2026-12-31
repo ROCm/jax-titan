@@ -20,7 +20,6 @@
 # for differences under a few percent.
 set -euo pipefail
 
-REPO=$(cd "$(dirname "$0")/.." && pwd)
 PROBLEMS=$(realpath "$1")
 OUT=$(realpath -m "$2")
 TRIALS=${TRIALS:-3}

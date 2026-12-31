@@ -1,7 +1,9 @@
+# shellcheck shell=bash
 # Source inside the TheRock container: `source scripts/env.sh`.
 JAX_TITAN_REPO=${JAX_TITAN_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 export JAX_TITAN_ROOT=${JAX_TITAN_ROOT:-$(dirname "${JAX_TITAN_REPO}")/.jax_titan}
 
+# shellcheck source=/dev/null  # The venv is not in the checkout.
 source "${JAX_TITAN_ROOT}/venv/bin/activate"
 
 # The ROCm plugin wheels do not bundle ROCm; use the container's TheRock libs.
