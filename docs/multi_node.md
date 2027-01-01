@@ -97,17 +97,16 @@ Step times are medians over steps 5-19. The records are in
 
 | Layout | Nodes | Flags | Step | Tokens/s | MFU | Peak HBM |
 |---|---:|---|---:|---:|---:|---:|
-| FSDP 8 | 1 | `--microbatches=8 --microbatch_size=4` | 766 ms | 86.0k | 20.0% | 26 GiB |
+| FSDP 8 | 1 | `--microbatches=8 --microbatch_size=4` | 766 ms | 85.6k | 20.0% | 26 GiB |
 | PP 2 x DP 4, zero-bubble H1 | 1 | `--pipeline_parallel=2 --data_parallel=4 --microbatches=4 --microbatch_size=8 --stage_layers=18,14` | 1,284 ms | 51.1k | 11.9% | 136 GiB |
 | FSDP 16 | 2 | as FSDP 8 | 1,167 ms | 56.2k | 6.6% | 16 GiB |
-| PP 2 x DP 8, a stage per node | 2 | `--pipeline_parallel=2 --data_parallel=8`, as above | 940 ms | 69.5k | 8.1% | 136 GiB |
+| PP 2 x DP 8, a stage per node | 2 | `--pipeline_parallel=2 --data_parallel=8`, as above | 940 ms | 69.7k | 8.1% | 136 GiB |
 
 - The same work on twice the GPUs: the pipeline gets 27% faster on two nodes,
   with one stage on each, while FSDP gets 52% slower, since every parameter
   all-gather and gradient reduce-scatter now crosses nodes and each device
   holds half the batch. On two nodes the pipeline is 19% faster than FSDP; on
-  one node, FSDP 8 is still the fastest at this number of tokens. Two nodes
-  with twice the tokens were not measured.
+  one node, FSDP 8 is still the fastest at this number of tokens.
 - The pipeline's cross-node traffic is its activations and boundary gradients:
   4 microbatches of 8 x 2048 x 4096 in bfloat16, each way. Each stage's
   data-parallel reduction stays on its node. The ROCm plugin carried the
@@ -118,3 +117,32 @@ Step times are medians over steps 5-19. The records are in
   the spread of bfloat16 between layouts.
 - Compiling took 70 s for FSDP 16 and 132-137 s for the two-node pipeline,
   whose first step also connects RCCL's queue pairs between the nodes.
+
+### Twice the tokens on two nodes (2027-01-01)
+
+The two-node runs again with 131,072 tokens per step (64 sequences of 2048),
+so that each GPU does the work it does on one node. The one-node rows are those
+of 2026-12-31 above, from the same wheels and container image. The records are
+in `docs/results/2027-01-01/`.
+
+| Layout | Nodes | Flags | Step | Tokens/s | Per GPU | MFU | Peak HBM |
+|---|---:|---|---:|---:|---:|---:|---:|
+| FSDP 8 | 1 | as above | 766 ms | 85.6k | 10.7k | 20.0% | 26 GiB |
+| FSDP 16 | 2 | `--microbatches=8 --microbatch_size=8` | 1,537 ms | 85.3k | 5.3k | 9.9% | 23 GiB |
+| PP 2 x DP 4 | 1 | as above | 1,284 ms | 51.1k | 6.4k | 11.9% | 136 GiB |
+| PP 2 x DP 8, a stage per node | 2 | `--pipeline_parallel=2 --data_parallel=8 --microbatches=4 --microbatch_size=16 --stage_layers=18,14` | 1,373 ms | 95.5k | 6.0k | 11.1% | 136 GiB |
+
+- On two nodes the pipeline keeps 93% of its throughput per GPU on one node
+  (PP 2 x DP 4). FSDP 16 keeps 50% of FSDP 8's, and trains no more tokens per
+  second than one node: its all-gathers and reduce-scatters of the parameters
+  cross nodes, where an all-reduce reaches 43 GB/s of bus bandwidth, against
+  436 GB/s within a node (the `jax_titan_slurm` skill's reference).
+- The two-node pipeline trains 12% more tokens per second than FSDP 8 on one
+  node, on twice the GPUs. On one node the pipeline reaches 60% of FSDP 8's
+  throughput per GPU (6.4k against 10.7k tokens/s); how that loss divides
+  between the idle time of 4 microbatches over 2 stages and the parameter copy
+  that each device of a stage trains was not measured.
+- Both processes of each run recorded the same losses. The two layouts agree
+  within 0.0004 through step 8 and drift apart by up to 0.05 from step 9, as
+  the learning rate reaches its peak (10 warmup steps) on random tokens and the
+  gradient norms spike in both.
