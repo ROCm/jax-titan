@@ -468,9 +468,16 @@ def spmd_layout(args, parallelism, model: contract.Model, optimizer, inputs, tar
       delayed_loss if state_sh else loss_fn,
       in_shardings=(param_sh, *state_sh, *extra, in_sh, tgt_sh), out_shardings=scalar)
 
+  def put(a, sharding):
+    # Each process holds the whole batch and places only its own devices' slices:
+    # jax.device_put would compare the batch across processes first, at every step.
+    return jax.make_array_from_callback(a.shape, sharding, lambda index: a[index])
+
   def put_batch(batch):
     x, t = split_batch(batch)
     x, t = jax.tree.map(flat_host, x, inputs), jax.tree.map(flat_host, t, targets)
+    if jax.process_count() > 1:
+      return jax.tree.map(put, x, in_sh), jax.tree.map(put, t, tgt_sh)
     return jax.device_put(x, in_sh), jax.device_put(t, tgt_sh)
 
   return Layout(init, abstract_state, jitted, _shapes(flat_inputs), _shapes(flat_targets),

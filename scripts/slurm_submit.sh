@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Submits scripts/slurm_job.sh as a one-node Slurm batch job with 8 GPUs,
-# exclusive, logs in ${JAX_TITAN_ROOT}/logs/slurm/<JobID>.out and .err. Run on
+# Submits scripts/slurm_job.sh as a Slurm batch job with 8 GPUs per node,
+# exclusive, on one node or with -N on several (docs/multi_node.md), logs in ${JAX_TITAN_ROOT}/logs/slurm/<JobID>.out and .err. Run on
 # the login node. Prints the JobID on the last line.
 #
 #   slurm_submit.sh [OPTIONS] [-- TRAINER FLAGS...]
@@ -10,6 +10,8 @@
 #   -q QOS         QOS (JT_QOS)
 #   -A ACCOUNT     account (JT_ACCOUNT; default: your default account)
 #   -t TIME        time limit (JT_TIME; default: 01:00:00; the first job builds for ~15 min)
+#   -N NODES       nodes, one trainer process on each (default: 1); a job of several
+#                  nodes builds nothing, so run --setup-only first
 #   -w NODE        a specific node
 #   -J NAME        job name (default: $USER-jax_titan)
 #   --setup-only   build the wheels and the venv, check the GPUs, and stop
@@ -44,7 +46,7 @@ export JAX_TITAN_ROOT=${JAX_TITAN_ROOT:-$(dirname "$REPO")/.jax_titan}
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-0}"; }
 
 PART=${JT_PARTITION:-} QOS=${JT_QOS:-} ACCOUNT=${JT_ACCOUNT:-} TIME=${JT_TIME:-01:00:00}
-NODE='' NAME=${USER}-jax_titan DRY=false JOB_ARGS=()
+NODE='' NNODES=1 NAME=${USER}-jax_titan DRY=false JOB_ARGS=()
 while [[ $# -gt 0 ]]; do
   case $1 in
     -p) PART=$2; shift 2 ;;
@@ -52,6 +54,7 @@ while [[ $# -gt 0 ]]; do
     -A) ACCOUNT=$2; shift 2 ;;
     -t) TIME=$2; shift 2 ;;
     -w) NODE=$2; shift 2 ;;
+    -N) NNODES=$2; shift 2 ;;
     -J) NAME=$2; shift 2 ;;
     --setup-only) JOB_ARGS+=(--setup-only); shift ;;
     -n|--dry-run) DRY=true; shift ;;
@@ -63,7 +66,7 @@ done
 JOB_ARGS+=("$@")
 
 # shellcheck disable=SC2206  # JT_GPU_REQUEST, JT_SIGNAL and SBATCH_EXTRA are split into flags on purpose.
-ARGS=(-N1 --exclusive --parsable ${JT_GPU_REQUEST:---gpus-per-node=8}
+ARGS=(-N"$NNODES" --exclusive --parsable ${JT_GPU_REQUEST:---gpus-per-node=8}
   -J "$NAME" -t "$TIME" ${JT_SIGNAL-'--signal=B:TERM@120'})
 [[ -n $PART ]] && ARGS+=(-p "$PART")
 [[ -n $QOS ]] && ARGS+=(--qos="$QOS")

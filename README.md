@@ -96,6 +96,11 @@ This is the target design; [What works](#what-works) lists what runs today.
   `jax.jit` program on all devices, as a pipeline's Gate 0 reference.
 - One gradient norm over all stages for clipping, with no update and no
   checkpoint after a non-finite norm or loss, and a step watchdog.
+- Training on several nodes, one process per node, with and without a
+  pipeline (`--num_processes`; `scripts/slurm_submit.sh -N`). On 2 x 8
+  MI355X, Llama 3.1 8B as a pipeline with a stage per node took 940 ms per
+  step, against 1,284 ms on one node and 1,167 ms as FSDP over both
+  ([docs/multi_node.md](docs/multi_node.md)).
 - The ROCm scaling book's training metrics: a run directory (`--run_dir`)
   with step records and timeline events, `env.json`, GPU power and energy,
   validation loss, traces and RCCL collective times, summarized as step-time
@@ -232,7 +237,8 @@ JAX-Titan on AMD's SPUR cluster.
   dispatch and combine.
 - Interleaved 1F1B and DualPipeV as custom Shardy schedules, and faster
   checkpoint saves.
-- Multi-node execution, and RL post-training with Ray and vLLM.
+- Multi-node execution beyond two nodes, with checkpoints of multi-process
+  pipelines, and RL post-training with Ray and vLLM.
 
 ## License
 
