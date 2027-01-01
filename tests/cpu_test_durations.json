@@ -6,7 +6,7 @@
     "tests/test_adapter_training.py::test_resume_is_exact[maxdiffusion:wan2.1-t2v-1.3b-fsdp]": 16.9,
     "tests/test_adapter_training.py::test_resume_is_exact[maxtext:llama3.1-8b-dp]": 20.7,
     "tests/test_adapter_training.py::test_resume_is_exact[maxtext:llama3.1-8b-fsdp]": 17.6,
-    "tests/test_agent_skills.py::test_copies_are_identical": 0.0,
+    "tests/test_agent_skills.py::test_claude_reads_the_same_skills": 0.0,
     "tests/test_agent_skills.py::test_frontmatter": 0.0,
     "tests/test_checkpoint.py::test_a_pipeline_resumes_without_a_pipeline_and_with_other_degrees": 29.0,
     "tests/test_checkpoint.py::test_a_run_resumes_with_the_configuration_it_was_written_with": 48.5,

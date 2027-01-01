@@ -9,8 +9,8 @@ exports_files(["pyproject.toml"])
 filegroup(
     name = "agent_skills",
     srcs = glob([
+        ".agents/skills/**",
         ".claude/skills/**",
-        ".cursor/skills/**",
     ]),
     visibility = ["//tests:__pkg__"],
 )
