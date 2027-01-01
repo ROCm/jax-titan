@@ -82,7 +82,7 @@ JT_TRAIN_ENV=(NCCL_...=...)    # the trainer's environment: RCCL's network setti
 
 The values for AMD's Spur cluster, whose container needs the host's verbs
 libraries and `NCCL_NET=IB` for RCCL to use its RDMA NICs, are in the
-`jax_titan_slurm` skill's reference (`.claude/skills/jax_titan_slurm/reference.md`).
+`jax_titan_slurm` skill's reference (`.agents/skills/jax_titan_slurm/reference.md`).
 Check the first run's log for `NCCL INFO Using network IB` before trusting its
 step times: RCCL falls back to TCP sockets without an error.
 

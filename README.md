@@ -216,7 +216,7 @@ JAX-Titan on AMD's SPUR cluster.
 | `examples/` | MPMD spike, parity checks, an example caption for Ideogram 4 and example conversations for Command A+ |
 | `tests/` | CPU tests: schedules and layouts against `jax.jit`, checkpoint resume, MaxText, MaxDiffusion, Ideogram 4, Command A+ and FLUX.1 models, the comparison of runs |
 | `scripts/` | Container, build, environment, GPU-availability and post-run cleanup scripts |
-| `.cursor/skills/`, `.claude/skills/` | Agent skills for Cursor and Claude Code (identical copies): coding rules, upstream debugging, and running and cleaning up training jobs |
+| `.agents/skills/` | Agent skills for Cursor and Claude Code (`.claude/skills` is a symlink to it): coding rules, upstream debugging, and running and cleaning up training jobs |
 | `third_party/patches/` | jaxlib and MaxDiffusion patches |
 | `third_party/jaxpp/` | The earlier JaxPP project, kept as-is for a later comparison |
 | `third_party/jax-aiter/`, `third_party/jax-triton/`, `third_party/gfx950-gluon-tutorials/` | JAX-AITER, JAX-Triton and the gfx950 Gluon GEMMs (git submodules), for the operator providers |
