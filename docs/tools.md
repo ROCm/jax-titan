@@ -153,8 +153,9 @@ marker, the jobs and how to update the packages they install.
 
 ## Agent skills
 
-Four skills hold the project's rules for coding agents, with identical
-content in `.claude/skills/` (Claude Code) and `.cursor/skills/` (Cursor).
+Four skills hold the project's rules for coding agents, in `.agents/skills/`.
+Cursor reads that directory, and Claude Code reads it through the symlink
+`.claude/skills`.
 An agent working in this repository loads a skill when the task matches its
 description; you can also name it in the request, for example "use
 jax_titan_training to run the no-pipeline baseline".
@@ -166,6 +167,7 @@ jax_titan_training to run the no-pipeline baseline".
 | `jax_titan_debug` | A stack trace or log points into jaxlib, XLA, Shardy or ROCm | Which component owns a failure, known failures and their fixes, and the workflow for an upstream patch |
 | `jax_titan_slurm` | Running a job through Slurm sbatch | Requirements and cluster settings, the source trees, submitting with `slurm_submit.sh`, why a job is pending, what the job log shows stage by stage, expected step times, failures and their fixes |
 
-Edit both copies of a skill: `tests/test_agent_skills.py` fails when they
-differ. The SPUR runbook adds rules for agents on that cluster
+Edit a skill in `.agents/skills/`: `tests/test_agent_skills.py` fails when
+`.claude/skills` holds anything else. The SPUR runbook adds rules for agents
+on that cluster
 ([amd-jax-train-runbook/README.md](amd-jax-train-runbook/README.md#for-agents)).

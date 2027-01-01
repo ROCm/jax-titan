@@ -267,11 +267,11 @@ for a later comparison: do not import from it or edit it.
   why. Never push; the user pushes. Never edit the user's own `jax` or `xla`
   checkouts; use the worktrees in `${JAX_TITAN_ROOT}/src`.
 
-## Keeping Skills in Sync
+## Where the Skills Are
 
-The skills exist twice, in `.cursor/skills/` and `.claude/skills/`, with
-identical content. Edit both; `tests/test_agent_skills.py` fails when they
-differ.
+The skills are in `.agents/skills/`, and `.claude/skills` is a symlink to it.
+Edit them there and add no copy for another agent;
+`tests/test_agent_skills.py` fails when `.claude/skills` holds anything else.
 
 ## Pairing
 

@@ -52,10 +52,9 @@ htmlcov/
 *.swo
 *~
 .cursor/*
-!.cursor/skills/
 !.cursor/rules/
 .claude/*
-!.claude/skills/
+!.claude/skills
 .cline_storage/
 .ipynb_checkpoints/
 

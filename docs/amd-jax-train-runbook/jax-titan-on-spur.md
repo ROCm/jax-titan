@@ -500,7 +500,7 @@ peak HBM per device (GiB): <one value per GPU>
 - The trainer stops with `FloatingPointError` if the loss is not finite.
 
 Give every run a time limit, sized from an earlier run, as the repository's
-training skill (`.cursor/skills/jax_titan_training`) asks; a hung run does not
+training skill (`.agents/skills/jax_titan_training`) asks; a hung run does not
 end by itself (section 11). Untested on SPUR:
 
 ```bash
